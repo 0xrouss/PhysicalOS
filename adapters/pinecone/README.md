@@ -31,6 +31,29 @@ python3 adapters/pinecone/deploy.py
 
 El proceso corre en primer plano por SSH, con registros visibles. Pulsa Ctrl+C para pararlo. En el servidor, la capacidad aparece `unavailable` al arrancar y pasa a `ready` tras capturar y decodificar un JPEG en MaixPy. Tras un fallo de cámara, pasa a `unavailable` y se vuelve a comprobar. El heartbeat continúa durante captura y subida. Cada operación obtiene un JPEG nuevo y un `frame_seq`. Si la subida sufre un fallo transitorio, se intentan hasta tres envíos del mismo cuerpo, con pausas de 1 y 2 s. El servidor puede conciliar un resultado tardío de una sesión vigente.
 
+## Detección y OCR local
+
+Copia `capture.py`, `local_vision.py`, `manifest.py` y `manifest.json` a la misma carpeta de la PineaCam por el SSH verificado de su perfil. En esa carpeta, con el Python de MaixPy, ejecuta:
+
+```sh
+python3 local_vision.py detect /ruta/foto.jpg
+python3 local_vision.py ocr /ruta/texto.jpg
+```
+
+Cada comando admite varios JPEG y reutiliza el modelo en un proceso separado. Si necesitas generar una imagen en la placa, ejecuta `python3 capture.py /tmp/foto.jpg` con la cámara libre. `manifest.json` distingue la captura HTTP admitida de las herramientas locales y documenta los modelos, dependencias y recursos. El adaptador de §10 sigue registrando `vision.capture.v1`. La integración MCP de detección y OCR requiere ampliar el contrato del núcleo.
+
+En un ensayo anterior con la PineaCam 2 por USB y un receptor de prueba, YOLOv5s detectó tres personas y un autobús en 22,2 ms, y PP-OCR devolvió tres líneas en 94,2 ms, incluida `TEST 2026` con score 0,925. Los tiempos corresponden a inferencia, sin captura ni transporte. SmolVLM cargó los pesos y devolvió una descripción vacía. Este cambio de integración se verificó sin hardware.
+
+## ModelBest desde el Mac
+
+`modelbest.py` ofrece un cliente local para MiniCPM-V, MiniCPM-OCR y VoxCPM. `ModelBest.from_config()` lee `MODELBEST_API_KEY` del entorno o del archivo ignorado `.env` junto al cliente. Conserva la clave en el Mac. El paquete SSH de la cámara excluye la clave y el cliente.
+
+```sh
+adapters/pinecone/.venv/bin/python adapters/pinecone/dev/test_modelbest.py -v TestModelBest.test_request_shapes
+```
+
+La prueba comprueba los tres formatos de petición en local. Para ejercitar también las llamadas reales con material sintético, ejecuta el comando sin seleccionar el método y con la clave configurada.
+
 ## Demo con dos PineaCam
 
 Esta variante de §3.3 usa la segunda PineaCam como cámara y mantiene M5 para la entrada física. Provisiona en el servidor dos identidades físicas con tokens distintos, por ejemplo `pinecone-01` y `pinecone-02`. Copia `.env.example` a `.env.pinecone-01` y `.env.pinecone-02`, aplica `chmod 600` y guarda en cada archivo el ID, token, etiqueta y `PINECONE_EXPECTED_ETH_MAC` de esa cámara. El diagnóstico imprime la MAC de `eth0`. Ambas unidades probadas comparten hostname y clave SSH de fábrica, pero tienen MAC distintas. El perfil comprueba la MAC antes de copiar, arrancar o capturar. Conserva cada ID si cambian los puertos USB o las direcciones.

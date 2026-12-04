@@ -710,6 +710,8 @@ El adaptador captura una vez por operación, mantiene el JPEG mientras necesita 
 
 El [adaptador PineaCam](adapters/pinecone/README.md) incluye diagnóstico y despliegue por SSH, con perfiles separados para dos cámaras USB o Wi-Fi.
 
+La [detección y OCR experimentales](adapters/pinecone/README.md#detección-y-ocr-local) se ejecutan como herramientas locales en la cámara. El catálogo MCP v1 mantiene la captura JPEG.
+
 ### 13.2 M5Stack CoreS3-Lite
 
 La placa incorpora ESP32-S3, Wi-Fi de 2,4 GHz, cámara GC0308 de 0,3 MP y pantalla táctil. Verificar que la unidad es CoreS3-Lite y no otro modelo cuyo nombre se parezca. Utilizar pinout e inicialización oficiales del modelo exacto. [S8]

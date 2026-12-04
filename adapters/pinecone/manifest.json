@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "adapter_kind": "pinecone",
+  "hardware": "OpenBMB PineaCam / Sipeed MaixCAM2",
+  "capabilities": [
+    {
+      "name": "vision.capture.v1",
+      "execution": "local",
+      "dependencies": ["MaixPy", "camera"],
+      "self_test": "capture_and_decode_jpeg",
+      "resources": ["camera"],
+      "properties": {"max_width": 640, "max_height": 480, "output_mime_types": ["image/jpeg"]}
+    }
+  ],
+  "local_tools": [
+    {
+      "name": "vision.detect.v1",
+      "execution": "local",
+      "model_path": "/root/models/yolov5s.mud",
+      "dependencies": ["MaixPy", "AX630C NPU", "/root/models/yolov5s.mud"],
+      "self_test": "infer_on_probe_jpeg",
+      "resources": {"frame": ["camera", "npu"], "evidence": ["npu"]},
+      "properties": {"model": "yolov5s", "execution": "local"}
+    },
+    {
+      "name": "vision.ocr.v1",
+      "execution": "local",
+      "model_path": "/root/models/pp_ocr_en.mud",
+      "dependencies": ["MaixPy", "AX630C NPU", "/root/models/pp_ocr_en.mud"],
+      "self_test": "infer_on_probe_jpeg",
+      "resources": {"frame": ["camera", "npu"], "evidence": ["npu"]},
+      "properties": {"model": "pp_ocr_en", "execution": "local"}
+    }
+  ]
+}
