@@ -106,3 +106,65 @@ def test_warm_openclaw_streams_only_the_current_turn(monkeypatch):
         assert metrics["tool_names"] == ["physical_os__physical_execute"]
 
     asyncio.run(exercise())
+
+
+def test_openclaw_failures_fall_back_to_the_local_agent(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    monkeypatch.delenv("VOICE_LLM_BASE_URL", raising=False)
+    args = SimpleNamespace(profile="simulation", agent="openclaw", openclaw_agent="main", openclaw_local=True,
+                           fallback="auto", openclaw_timeout=None)
+    bridge = Bridge(args, None, None)
+    calls = []
+    failure = [agent.ToolError("[OpenClaw interruption] provider unavailable")]
+    reachable = [True]
+
+    async def decide(text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None,
+                     backend=None, key=None):
+        calls.append((backend, key))
+        if backend is None and failure:
+            raise failure[0]
+        return "Simulación: Foto capturada."
+
+    async def model_reachable():
+        return reachable[0]
+
+    monkeypatch.setattr(bridge, "decide", decide)
+    monkeypatch.setattr(agent, "model_reachable", model_reachable)
+    monkeypatch.setattr(agent, "model_failed", lambda: None)
+    metrics = {}
+    reply = asyncio.run(bridge.choose("Haz una foto", "es", "t1", None, metrics))
+    assert reply == "Modo local. Simulación: Foto capturada."
+    assert calls == [(None, None), ("offline", "voice:t1:fallback")]
+    assert metrics["fallback"] == "ToolError"
+
+    # A refusal from PhysicalOS (MISSION_BUSY, stale epoch) is not a model outage.
+    calls.clear()
+    failure[0] = agent.PhysicalError("MISSION_BUSY")
+    with pytest.raises(agent.PhysicalError):
+        asyncio.run(bridge.choose("Haz una foto", "es", "t2", None, {}))
+    assert calls == [(None, None)]
+
+    # Without the model provider the turn skips OpenClaw instead of waiting for a timeout.
+    calls.clear()
+    reachable[0] = False
+    assert asyncio.run(bridge.choose("Haz una foto", "es", "t3", None, {})).startswith("Modo local.")
+    assert calls == [("offline", "voice:t3:fallback")]
+
+    args.fallback = "none"
+    reachable[0] = True
+    failure[0] = agent.ToolError("down")
+    with pytest.raises(agent.ToolError):
+        asyncio.run(bridge.choose("Haz una foto", "es", "t4", None, {}))
+
+
+def test_spoken_inventory_skips_technical_capability_names(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+
+    devices = [{"label": "SIMULATED reBot Arm", "capabilities": [
+        {"name": "arm.gripper.v1", "health": "ready"}, {"name": "arm.pick.v1", "health": "ready"},
+    ]}]
+    assert agent.inventory_reply(devices, "es") == "reBot Arm puede accionar la pinza."

@@ -39,6 +39,19 @@ uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --opencla
 
 El perfil aísla el estado de la demo y carga un prompt dedicado al equipo. OpenClaw consulta el inventario real y decide e invoca la capacidad MCP. El puente comprueba el estado devuelto por PhysicalOS antes de anunciar el resultado. `--reply-wav` guarda la voz sintetizada en silencio. Omítelo para reproducirla en el Mac.
 
+### Plan B sin modelo
+
+Con `--agent openclaw`, el puente cambia solo a un agente local cuando OpenClaw no puede responder. Antes de cada turno comprueba por TCP el `baseUrl` del proveedor del perfil de OpenClaw (1,5 s). Si no responde, si el Gateway no arranca o no tiene `MODELBEST_API_KEY`, o si no hay una acción en 15 s con `--openclaw-warm` (35 s por turno local), cancela la misión del turno y repite la orden con el plan B. Después de un fallo, omite OpenClaw durante 30 s.
+
+`--fallback auto` usa el LLM local de `--agent llm` cuando `VOICE_LLM_BASE_URL` y `VOICE_LLM_MODEL` están configurados y, si no, los comandos fijos de la demo: foto, «¿qué ves?», mover a la izquierda, abrir la pinza e inventario. La respuesta empieza por «Modo local», el feed de la UI muestra el backend de la decisión y `details.fallback` el motivo. `--fallback none` desactiva el cambio y `--openclaw-timeout` ajusta la espera. Un rechazo de PhysicalOS, como `MISSION_BUSY`, no activa el plan B.
+
+| Fallo ensayado | Antes | Con plan B |
+| --- | --- | --- |
+| Proveedor inalcanzable, turno local | 52,1 s y «No pude completar la solicitud» | 2,7 s, foto capturada |
+| Proveedor que acepta la conexión y no responde, Gateway caliente | 48 s | 16,2 s |
+| Gateway sin `MODELBEST_API_KEY` | «No pude confirmar una acción» | 2,1 s |
+| Gateway parado | El puente terminaba con un error | 2,7 s |
+
 ### Demo con Gateway caliente
 
 Con las variables de arriba en las dos terminales, arranca el Gateway antes de la demo. Usa una copia del perfil en el directorio de estado para que los archivos de mantenimiento de OpenClaw queden allí.
