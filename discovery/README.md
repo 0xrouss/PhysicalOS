@@ -71,6 +71,8 @@ Provisiona una cámara y arranca el servidor y el demonio. Conecta la PineaCam c
 
 Si retiras el último dispositivo USB, macOS puede devolver un inventario vacío. Discovery lo interpreta como una desconexión y sigue buscando nuevas conexiones.
 
+En el ensayo con PineaCam, un reenchufe en caliente dejó el dispositivo USB sin enumerar en IOKit y la interfaz `enX` no reapareció. Si ocurre, mantén el cable de datos conectado y apaga y enciende la cámara. Cuando macOS vuelva a mostrar `maixcam2` y asigne una IPv4 al enlace USB, discovery identifica la misma cámara por MAC y la registra en una nueva época. El ensayo conservó la vista ya validada durante la desconexión y pasó de la época 1 a la 2 después de reiniciar la cámara.
+
 Para Wi-Fi, arranca discovery con el perfil configurado y enciende la PineaCam con alimentación independiente. Comprueba en `physical_list` que el mismo ID publica `vision.capture.v1` con estado `ready`. Apágala, espera el timeout de heartbeat y comprueba que al volver a encenderla obtiene una época nueva.
 
 Para el StickS3, con la red y la identidad ya configuradas, conecta su cable USB, espera `registrado` y verifica las capacidades de pantalla en el servidor. Envía una instrucción seguida de una decisión simple y comprueba que el servidor reciba la respuesta del botón. Retira el cable para comprobar la detección de baja USB. Si otra persona está usando el puerto serie, espera a que libere el bloqueo.

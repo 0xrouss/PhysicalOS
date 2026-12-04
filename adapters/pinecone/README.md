@@ -31,6 +31,8 @@ python3 adapters/pinecone/deploy.py
 
 El proceso corre en primer plano por SSH, con registros visibles. Pulsa Ctrl+C para pararlo. En el servidor, la capacidad aparece `unavailable` al arrancar y pasa a `ready` tras capturar y decodificar un JPEG en MaixPy. Tras un fallo de cámara, pasa a `unavailable` y se vuelve a comprobar. El heartbeat continúa durante captura y subida. Cada operación obtiene un JPEG nuevo y un `frame_seq`. Si la subida sufre un fallo transitorio, se intentan hasta tres envíos del mismo cuerpo, con pausas de 1 y 2 s. El servidor puede conciliar un resultado tardío de una sesión vigente.
 
+Si la interfaz de red USB no reaparece al volver a enchufar la PineaCam, apaga y enciende la cámara con el cable de datos conectado. Se comprobó que este paso restaura la enumeración del dispositivo USB `maixcam2` y permite a discovery abrir una nueva época con el mismo ID. [Prueba física de discovery](../../discovery/README.md#prueba-física)
+
 ## Detección y OCR local
 
 Copia `capture.py`, `local_vision.py`, `manifest.py` y `manifest.json` a la misma carpeta de la PineaCam por el SSH verificado de su perfil. En esa carpeta, con el Python de MaixPy, ejecuta:
