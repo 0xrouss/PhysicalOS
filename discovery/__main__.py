@@ -233,11 +233,15 @@ def run(adapters, state, observe):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observe", action="store_true", help="Identifica y registra eventos USB sin desplegar.")
+    parser.add_argument("--server-port", type=int, help="Puerto HTTP del servidor Physical OS.")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("El inventario USB requiere macOS.")
     try:
-        adapters = Adapters(read_env(HERE / ".env"))
+        settings = read_env(HERE / ".env")
+        if args.server_port is not None:
+            settings["DISCOVERY_SERVER_PORT"] = str(args.server_port)
+        adapters = Adapters(settings)
         STATE.mkdir(mode=0o700, exist_ok=True)
         with (STATE / "daemon.lock").open("w") as lock:
             try:

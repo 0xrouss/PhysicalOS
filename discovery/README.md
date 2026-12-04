@@ -5,9 +5,18 @@ El demonio revisa el árbol USB de IOKit una vez por segundo. Asocia cada interf
 ## Arranque
 
 1. Desde la raíz del repo, ejecuta `uv run physical-os init`. El archivo local de dispositivos contiene tokens distintos. Usa identidades con `simulated: false`, `virtual: false` y el catálogo del adaptador. Para añadir `pinecone-02`, provisiona su token propio y `vision.capture.v1`.
-2. Ejecuta `uv run physical-os serve --profile physical --host 0.0.0.0` para que el Mac sea accesible por USB o Wi-Fi. Usa `DISCOVERY_SERVER_PORT` si el listener tiene otro puerto.
-3. Ejecuta `install -m 600 discovery/.env.example discovery/.env` la primera vez. Rellena las identidades y tokens en `discovery/.env`. El demonio busca los adaptadores en el checkout actual. Las variables `*_REPO` permiten apuntar a otros checkouts.
-4. En otra terminal ejecuta `uv run --with mpremote==1.27.0 python -m discovery`. Añade `--observe` para identificar sin desplegar. Termina una instancia antes de iniciar otra en ese checkout. Para mantenerlo como LaunchAgent, usa el comando con la ruta absoluta de `uv`, la raíz del checkout como `WorkingDirectory` y `RunAtLoad`.
+2. Ejecuta `install -m 600 discovery/.env.example discovery/.env` la primera vez. Rellena las identidades y tokens en `discovery/.env`. El demonio busca los adaptadores en el checkout actual. Las variables `*_REPO` permiten apuntar a otros checkouts.
+3. Desde una sesión de usuario de macOS, instala el LaunchAgent. Si ya arrancaste el servidor o discovery manualmente, termina esas instancias primero.
+
+```sh
+uv run python -m discovery.service install
+uv run python -m discovery.service status
+uv run python -m discovery.service uninstall
+```
+
+El agente se activa al instalarlo y en los siguientes inicios de sesión. Arranca Physical OS con el perfil físico y espera a `/healthz` antes de arrancar discovery. Mantiene ambos procesos juntos y reinicia el servicio si uno termina. Usa la configuración local del checkout, escucha por defecto en `0.0.0.0:8000` y admite `install --host DIRECCIÓN --port PUERTO`. Los dos procesos usan el mismo puerto. Los logs se guardan en `~/Library/Logs/PhysicalOS/stdout.log` y `stderr.log`. Tras desinstalar se conservan los logs y la configuración.
+
+Para trabajar en primer plano, ejecuta `uv run physical-os serve --profile physical --host 0.0.0.0` y, en otra terminal, `uv run --with mpremote==1.27.0 python -m discovery`. Si cambias el puerto del servidor, usa `DISCOVERY_SERVER_PORT` en `discovery/.env` o `--server-port` en la CLI. Añade `--observe` para identificar sin desplegar.
 
 ### PineaCam
 
@@ -26,6 +35,8 @@ Configura la red Wi-Fi de 2,4 GHz y la IPv4 LAN del **Mac** en esa red. El USB s
 Cada JSON de `manifests/` declara `schema_version`, el `adapter_kind` del §10, la coincidencia USB (`match`), el campo usado para resolver la identidad, la ruta del despliegue y las capacidades admitidas por el núcleo. Los adaptadores envían Bearer, registro, heartbeat y operaciones HTTP. El demonio registra por separado la confirmación de registro y el resultado de la autoprueba. Consulta `physical_list` para confirmar el estado publicado por heartbeat.
 
 Los informes de dispositivos desconocidos se guardan en `discovery/.state/unknown/`. Incluyen VID, PID, fabricante, producto, serial, ubicación, interfaz y resultados de sondeo disponibles. En una red desconocida sólo se escucha el saludo SSH del par anunciado por DHCP. En serie desconocida se escuchan marcadores de REPL/AT sin enviar comandos. Un candidato reconocido que está esperando IP o falla el acceso genera un informe al cambiar su estado y vuelve a intentar el sondeo.
+
+Discovery es el servicio determinista. Detecta, identifica por manifiesto y emparejamiento local, y despliega adaptadores conocidos que se registran con Physical OS. Para hardware desconocido publica el informe JSON de diagnóstico. La skill de OpenClaw consume ese informe para investigar el dispositivo y preparar su soporte. El servicio realiza el despliegue cuando dispone de un manifiesto admitido y de una identidad provisionada.
 
 La configuración persistente vive en `discovery/.env`, ignorado por Git. Los perfiles que exigen los scripts upstream se generan en directorios temporales privados y el demonio los retira al arrancar el adaptador o al terminar el proceso. Las credenciales quedan fuera de los informes y del log.
 
