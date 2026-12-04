@@ -245,6 +245,118 @@
           }
         }
       }
+    },
+    {
+      "name": "arm.move_pose.v1",
+      "self_test": "Load the official Seeed DM model and verify the paired supported home",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "position_m",
+          "rpy_rad"
+        ],
+        "properties": {
+          "position_m": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          },
+          "rpy_rad": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "joints_rad",
+          "gripper_rad",
+          "stages"
+        ],
+        "properties": {
+          "joints_rad": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "items": {
+              "type": "number"
+            }
+          },
+          "gripper_rad": {
+            "type": "number"
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "arm.pick.v1",
+      "self_test": "Plan all fixed-target stages with the official DM geometry and verified local gripper endpoints",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "target_id",
+          "position_m"
+        ],
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "position_m": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "joints_rad",
+          "gripper_rad",
+          "stages"
+        ],
+        "properties": {
+          "joints_rad": {
+            "type": "array",
+            "minItems": 6,
+            "maxItems": 6,
+            "items": {
+              "type": "number"
+            }
+          },
+          "gripper_rad": {
+            "type": "number"
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
     }
   ]
 }

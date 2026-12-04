@@ -76,6 +76,24 @@ En el ensayo con ese perfil, el primer retorno corto cambió el encoder de salid
 
 Ejecuta `uv run --locked pytest -q tests/test_seeed_rebot.py tests/test_discovery_macos.py` para ensayar el recorrido discovery → registro → lectura MCP con un brazo simulado y el decodificador UART sin hardware.
 
+## Perfil continuo con el SDK de Seeed
+
+Instala [reBotArm_control_py](https://github.com/Seeed-Projects/reBotArm_control_py/tree/131dcf2c252802be54903e3f14c3222e16ce4125) en un entorno Python 3.11 independiente con Pinocchio 4.1.0 y MotorBridge 0.6.1. Configura `REBOT_SDK_ROOT` con la ruta del checkout fijado, `REBOT_SDK_PYTHON` con la ruta al `python` de ese entorno y `REBOT_SDK_PROFILE` con la ruta a un JSON local. Usa el home emparejado y el apoyo pasivo descritos arriba. Añade al permiso de la identidad del seguidor las capacidades que se vayan a registrar y consulta sus esquemas en `physical_list` al arrancar el perfil.
+
+| Capacidad en el perfil SDK | Argumentos |
+| --- | --- |
+| `arm.move_joints.v1` | `joints_rad`, las seis consignas absolutas en el orden de los ejes |
+| `arm.move_pose.v1` | `position_m` y `rpy_rad` de `end_link` respecto a la base |
+| `arm.home.v1` | `{}`, usa la referencia completa guardada |
+| `arm.gripper.v1` | `action` con `open` o `close` |
+| `arm.pick.v1` | `target_id` y `position_m`, coincidentes con el objetivo local verificado |
+
+El JSON local contiene `speed_rad_s` entre 0,05 y 0,22 y `arm_effort_nm` con seis máximos de par observados. Para publicar la pinza, añade `gripper` con `open_rad`, `close_rad` y `contact_nm`, medidos y comprobados en el montaje. Para publicar el agarre, añade también `pick` con `target_id`, `position_m`, `rpy_rad` y `table_z_m`. `position_only: true` permite resolver el agarre sin imponer orientación y `return_to_start: true` selecciona la postura inicial medida como retorno. Verifica esa postura como pose apoyada antes de usar la opción. Las posiciones están en el marco de la base del URDF DM. El presupuesto de `PHYSICAL_OS_CAPTURE_TIMEOUT_MS` debe cubrir el plan completo, incluida la pinza y el asentamiento, antes de habilitar los motores.
+
+El SDK calcula la cinemática y la trayectoria cartesiana de `move_pose`. El agarre usa la IK del SDK y tramos interpolados en espacio articular. Se valida la altura de las mordazas de cada muestra con la malla DM y el plano local. En una sola operación, los seis ejes permanecen en POS_VEL durante la aproximación, el descenso, el cierre, la elevación de 5 cm, la devolución, la apertura y el retorno. La pinza usa FORCE_POS al 10 % y el adaptador devuelve un error si cierra hasta su extremo sin confirmar contacto. Tras confirmar que los motores están deshabilitados, restaura los registros temporales de la pinza. Ante fallo de seguimiento o pérdida de feedback, se deshabilitan los ejes sobre el apoyo pasivo. El perfil POS_VEL usa el control de fábrica. La compensación de gravedad del SDK requiere MIT.
+
+En el montaje físico se obtuvieron siete lecturas y un JPEG nuevo por MCP. Con la postura medida, la planificación articular sin motores habilitados encontró una aproximación al punto de prueba con `end_link` en `[0.20972, 0.03254, 0.020]` m. El agarre físico queda pendiente de medir los dos extremos de la pinza, confirmar el objetivo de la pieza en el plano de la mesa y ensayar la secuencia completa sobre el apoyo. `uv run --locked pytest -q tests/test_rebot_sdk_motion.py` verifica la ejecución continua y el paro con motores simulados.
+
 ## Monitor de puente XCAN-USB
 
 El monitor independiente publica la presencia del puente USB‑CAN `XCAN-USB` (`0c72:000c`) en macOS y ofrece telemetría Damiao por MCP.
