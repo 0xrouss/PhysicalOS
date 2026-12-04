@@ -99,3 +99,18 @@ def test_full_mission_reaches_three_of_three(fixture):
 def test_fixture_without_condition_type_fails():
     with pytest.raises(ValueError):
         parse_fixture({"fixture_id": "x", "object_id": "o", "views": {"a": {}}})
+
+
+def test_fixture_with_shared_marker_fails():
+    views = {
+        "front": {"type": "aruco_marker", "dictionary": D, "marker_id": 10},
+        "back": {"type": "aruco_marker", "dictionary": D, "marker_id": 10},
+    }
+    with pytest.raises(ValueError, match="share marker 10"):
+        parse_fixture({"fixture_id": "x", "object_id": "o", "views": views})
+
+
+def test_aruco_view_without_marker_id_fails():
+    views = {"front": {"type": "aruco_marker", "dictionary": D}}
+    with pytest.raises(ValueError, match="marker_id"):
+        parse_fixture({"fixture_id": "x", "object_id": "o", "views": views})

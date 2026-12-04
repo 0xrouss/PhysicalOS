@@ -52,9 +52,13 @@ def printable_marker(
     label_h = _mm_to_px(LABEL_MM, dpi)
     canvas = np.full((side + 2 * margin + label_h, side + 2 * margin), 255, np.uint8)
     canvas[margin : margin + side, margin : margin + side] = marker_image(dictionary, marker_id, side)
+    # The label sits in its own band below the quiet zone, so the margin stays white.
     scale = label_h / 60
     (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
-    org = ((canvas.shape[1] - tw) // 2, margin + side + margin // 2 + th)
+    if tw > canvas.shape[1] - 2 * margin:
+        scale *= (canvas.shape[1] - 2 * margin) / tw
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 2)
+    org = ((canvas.shape[1] - tw) // 2, side + 2 * margin + (label_h + th) // 2)
     cv2.putText(canvas, label, org, cv2.FONT_HERSHEY_SIMPLEX, scale, 0, max(1, round(scale * 2)), cv2.LINE_AA)
     return canvas
 
@@ -126,14 +130,19 @@ def render_scene(
     """BGR image with markers drawn as (dictionary, id, (cx, cy), px) on white cards."""
     w, h = size
     img = np.full((h, w, 3), background, np.uint8)
+    placed: list[tuple[int, int, int, int]] = []
     for dictionary, marker_id, (cx, cy), px in markers:
         margin = max(2, round(px * QUIET_ZONE))
         card = np.full((px + 2 * margin, px + 2 * margin), 255, np.uint8)
         card[margin : margin + px, margin : margin + px] = marker_image(dictionary, marker_id, px)
         x0, y0 = cx - card.shape[1] // 2, cy - card.shape[0] // 2
-        if x0 < 0 or y0 < 0 or x0 + card.shape[1] > w or y0 + card.shape[0] > h:
+        x1, y1 = x0 + card.shape[1], y0 + card.shape[0]
+        if x0 < 0 or y0 < 0 or x1 > w or y1 > h:
             raise ValueError("marker does not fit in the image")
-        img[y0 : y0 + card.shape[0], x0 : x0 + card.shape[1]] = card[:, :, None]
+        if any(x0 < bx1 and bx0 < x1 and y0 < by1 and by0 < y1 for bx0, by0, bx1, by1 in placed):
+            raise ValueError("markers overlap; use a smaller marker_px or fewer views")
+        placed.append((x0, y0, x1, y1))
+        img[y0:y1, x0:x1] = card[:, :, None]
     return img
 
 
