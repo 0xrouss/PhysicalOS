@@ -1,4 +1,4 @@
-"""Run the PhysicalOS USB discovery daemon on macOS."""
+"""Run the PhysicalOS USB and Wi-Fi discovery daemon on macOS."""
 
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -101,6 +101,20 @@ class Attachment:
             if marker:
                 log(name, f"{device_id} → {marker}")
 
+    def record_probe_failure(self, state, evidence):
+        if evidence == self.last_evidence:
+            return
+        self.last_evidence = evidence
+        if self.interface.transport == "wifi":
+            log(self.interface.name, evidence.get("ssh") or evidence["error"])
+        else:
+            report(state, self.interface, evidence)
+
+    def retry_later(self):
+        self.retry_at = monotonic() + RETRY_SECONDS
+        if self.interface.transport == "wifi":
+            self.probe = None
+
     def stop(self):
         if self.future is not None:
             self.future.cancel()
@@ -125,16 +139,24 @@ class Attachment:
         self.deployed = False
 
 
+def identity_running(active, device_id):
+    return any(item.process and item.probe.device_id == device_id for item in active.values())
+
+
 def advance(attachment, adapters, executor, state, active, observe):
     interface = attachment.interface
+    wifi = interface.transport == "wifi"
     if attachment.process:
         attachment.drain(adapters)
         if (status := attachment.process.poll()) is None:
             return
         log(interface.name, f"{attachment.probe.device_id} → adaptador detenido ({status}); reintento programado")
         attachment.stop()
-        attachment.retry_at = monotonic() + RETRY_SECONDS
+        attachment.retry_later()
     if monotonic() < attachment.retry_at:
+        return
+    if wifi and attachment.future is None and identity_running(active, interface.name):
+        attachment.retry_later()
         return
     if attachment.probe is None:
         if attachment.future is None:
@@ -145,30 +167,31 @@ def advance(attachment, adapters, executor, state, active, observe):
             probe = attachment.future.result()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             probe = None
-            evidence = {"error": type(error).__name__}
-            if evidence != attachment.last_evidence:
-                report(state, interface, evidence)
-                attachment.last_evidence = evidence
+            attachment.record_probe_failure(state, {"error": type(error).__name__})
         attachment.future = None
         if probe is None or probe.retry:
-            if probe and probe.evidence != attachment.last_evidence:
-                report(state, interface, probe.evidence)
-                attachment.last_evidence = probe.evidence
-            attachment.retry_at = monotonic() + RETRY_SECONDS
+            if probe:
+                attachment.record_probe_failure(state, probe.evidence)
+            attachment.retry_later()
             return
         attachment.probe = probe
         if not probe.device_id:
             report(state, interface, probe.evidence)
             return
-        log(interface.name, f"identificado como {probe.manifest['hardware']} ({probe.device_id})")
+        if not wifi or probe.evidence != attachment.last_evidence:
+            link = " por Wi-Fi" if wifi else ""
+            log(interface.name, f"identificado{link} como {probe.manifest['hardware']} ({probe.device_id})")
+        if wifi:
+            attachment.last_evidence = probe.evidence
 
     probe = attachment.probe
     if observe or not probe.device_id:
+        if wifi:
+            attachment.retry_later()
         return
-    if any(other is not attachment and other.process and other.probe.device_id == probe.device_id
-           for other in active.values()):
+    if identity_running(active, probe.device_id):
         log(interface.name, f"{probe.device_id} → identidad activa en otra interfaz")
-        attachment.retry_at = monotonic() + RETRY_SECONDS
+        attachment.retry_later()
         return
     try:
         if interface.transport == "serial":
@@ -176,7 +199,7 @@ def advance(attachment, adapters, executor, state, active, observe):
                 SERIAL_LOCK.mkdir(mode=0o700)
             except FileExistsError:
                 log(interface.name, f"{probe.device_id} → puerto reservado por otra sesión")
-                attachment.retry_at = monotonic() + RETRY_SECONDS
+                attachment.retry_later()
                 return
             attachment.serial_locked = True
         attachment.stage = TemporaryDirectory(prefix="deploy-", dir=state)
@@ -188,7 +211,7 @@ def advance(attachment, adapters, executor, state, active, observe):
     except (OSError, ValueError) as error:
         log(interface.name, f"{probe.device_id} → error al preparar el despliegue ({error})")
         attachment.stop()
-        attachment.retry_at = monotonic() + RETRY_SECONDS
+        attachment.retry_later()
         return
     log(interface.name, f"{probe.device_id} → desplegando adaptador")
     attachment.lines = SimpleQueue()
@@ -205,14 +228,15 @@ def run(adapters, state, observe):
         try:
             while not stop.is_set():
                 try:
-                    snapshot = usb_snapshot()
+                    snapshot = usb_snapshot() | adapters.wifi_targets
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     if not scan_failed:
                         log("USB", f"inventario temporalmente no disponible ({type(error).__name__})")
                     scan_failed = True
-                    stop.wait(1)
-                    continue
-                scan_failed = False
+                    snapshot = {key: item.interface for key, item in active.items()
+                                if item.interface.transport != "wifi"} | adapters.wifi_targets
+                else:
+                    scan_failed = False
                 for connection in active.keys() - snapshot.keys():
                     attachment = active.pop(connection)
                     device_id = attachment.probe.device_id if attachment.probe else ""
@@ -221,9 +245,11 @@ def run(adapters, state, observe):
                 for connection, interface in snapshot.items():
                     if connection not in active:
                         active[connection] = Attachment(interface)
-                        log(interface.name, f"conectado {interface.product or interface.transport} "
-                                            f"({interface.vid or '?'}:{interface.pid or '?'})")
-                    advance(active[connection], adapters, executor, state, active, observe)
+                        if interface.transport != "wifi":
+                            log(interface.name, f"conectado {interface.product or interface.transport} "
+                                                f"({interface.vid or '?'}:{interface.pid or '?'})")
+                    if not scan_failed or interface.transport == "wifi":
+                        advance(active[connection], adapters, executor, state, active, observe)
                 stop.wait(1)
         finally:
             for attachment in active.values():
@@ -232,7 +258,7 @@ def run(adapters, state, observe):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--observe", action="store_true", help="Identifica y registra eventos USB sin desplegar.")
+    parser.add_argument("--observe", action="store_true", help="Identifica dispositivos USB y Wi-Fi sin desplegar.")
     parser.add_argument("--server-port", type=int, help="Puerto HTTP del servidor Physical OS.")
     args = parser.parse_args()
     if sys.platform != "darwin":
