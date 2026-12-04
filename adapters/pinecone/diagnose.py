@@ -10,7 +10,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from capture import WIDTH, HEIGHT, check_jpeg
-from ssh_target import HERE, add_ssh_options, camera_config, hostname_guard, ssh_command, ssh_target
+from ssh_target import HERE, add_ssh_options, camera_config, camera_guard, ssh_command, ssh_target
 
 MIN_MEAN_LUMINANCE = 32
 
@@ -34,7 +34,7 @@ def main():
         argv, python = ssh_target(args, values)
         remote = f"""
 set -eu
-{hostname_guard(values)}
+{camera_guard(values)}
 umask 077
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' 0

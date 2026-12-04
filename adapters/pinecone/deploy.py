@@ -9,7 +9,7 @@ import sys
 import tarfile
 from uuid import uuid4
 
-from ssh_target import HERE, add_ssh_options, camera_config, hostname_guard, ssh_command, ssh_target
+from ssh_target import HERE, add_ssh_options, camera_config, camera_guard, ssh_command, ssh_target
 
 DEVICE_VARIABLES = ("PHYSICAL_OS_DEVICE_URL", "PHYSICAL_OS_DEVICE_ID",
                     "PHYSICAL_OS_DEVICE_TOKEN", "PHYSICAL_OS_DEVICE_LABEL")
@@ -55,7 +55,7 @@ def main():
 umask 077
 base="$HOME/.local/share/physical-os-pinecone"
 """
-        base += hostname_guard(values)
+        base += camera_guard(values)
         upload = base + f"""
 mkdir -p "$base"
 staging=$(mktemp -d "$base/.incoming.XXXXXXXX")

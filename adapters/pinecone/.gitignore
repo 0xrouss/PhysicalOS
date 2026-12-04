@@ -3,4 +3,4 @@
 !.env.example
 .venv/
 __pycache__/
-pinecone-diagnostic.jpg
+pinecone-diagnostic*.jpg

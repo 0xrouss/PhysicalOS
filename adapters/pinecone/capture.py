@@ -46,6 +46,9 @@ def diagnose():
     from importlib.metadata import PackageNotFoundError, version
 
     print("Kernel:", " ".join(os.uname()), flush=True)
+    eth_mac = Path("/sys/class/net/eth0/address")
+    if eth_mac.is_file():
+        print("MAC eth0:", eth_mac.read_text().strip(), flush=True)
     os_release = Path("/etc/os-release")
     if os_release.is_file():
         for line in os_release.read_text().splitlines():

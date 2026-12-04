@@ -124,18 +124,29 @@ def ssh_target(args, values, *, start_host=None):
     return argv, shlex.quote(remote_python)
 
 
-def hostname_guard(values):
+def camera_guard(values):
     expected = values.get("PINECONE_EXPECTED_HOSTNAME") or ""
-    if not expected:
-        return ""
-    if not valid_hostname(expected):
+    expected_mac = (values.get("PINECONE_EXPECTED_ETH_MAC") or "").lower()
+    if expected and not valid_hostname(expected):
         raise ValueError("PINECONE_EXPECTED_HOSTNAME debe ser el hostname de Linux de la cámara.")
-    return f"""actual=$(hostname)
+    if expected_mac and not re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", expected_mac):
+        raise ValueError("PINECONE_EXPECTED_ETH_MAC debe ser una dirección MAC de eth0.")
+    guard = ""
+    if expected:
+        guard = f"""actual=$(hostname)
 if [ "$actual" != {shlex.quote(expected)} ]; then
     printf 'PineaCam inesperada: hostname %s, se esperaba %s.\n' "$actual" {shlex.quote(expected)} >&2
     exit 64
 fi
 """
+    if expected_mac:
+        guard += f"""actual=$(cat /sys/class/net/eth0/address 2>/dev/null || true)
+if [ "$actual" != {shlex.quote(expected_mac)} ]; then
+    printf 'PineaCam inesperada: MAC eth0 %s, se esperaba %s.\n' "${{actual:-desconocida}}" {shlex.quote(expected_mac)} >&2
+    exit 64
+fi
+"""
+    return guard
 
 
 def ssh_command(argv, remote, tty=False):

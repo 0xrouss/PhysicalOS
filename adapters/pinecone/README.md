@@ -33,9 +33,9 @@ El proceso corre en primer plano por SSH, con registros visibles. Pulsa Ctrl+C p
 
 ## Demo con dos PineaCam
 
-Esta variante de §3.3 usa la segunda PineaCam como cámara y mantiene M5 para la entrada física. Provisiona en el servidor dos identidades físicas con tokens distintos, por ejemplo `pinecone-01` y `pinecone-02`. Copia `.env.example` a `.env.pinecone-01` y `.env.pinecone-02`, aplica `chmod 600` y guarda en cada archivo el ID, token, etiqueta y `PINECONE_EXPECTED_HOSTNAME` de esa cámara. El diagnóstico imprime el hostname en la línea del kernel. El perfil comprueba ese nombre antes de copiar o capturar. Asigna los IDs por unidad y consérvalos si cambian los puertos USB o las direcciones.
+Esta variante de §3.3 usa la segunda PineaCam como cámara y mantiene M5 para la entrada física. Provisiona en el servidor dos identidades físicas con tokens distintos, por ejemplo `pinecone-01` y `pinecone-02`. Copia `.env.example` a `.env.pinecone-01` y `.env.pinecone-02`, aplica `chmod 600` y guarda en cada archivo el ID, token, etiqueta y `PINECONE_EXPECTED_ETH_MAC` de esa cámara. El diagnóstico imprime la MAC de `eth0`. Ambas unidades probadas comparten hostname y clave SSH de fábrica, pero tienen MAC distintas. El perfil comprueba la MAC antes de copiar, arrancar o capturar. Conserva cada ID si cambian los puertos USB o las direcciones.
 
-Configura la Wi-Fi del evento en **Settings → WiFi Settings** de cada cámara, con el Mac en la misma red y acceso entre clientes. Guarda el hostname Wi-Fi (con `.local` si funciona el descubrimiento) o la IP Wi-Fi de cada cámara en su `PINECONE_START_HOST`. Pon la misma URL LAN del servidor central en `PHYSICAL_OS_DEVICE_URL` de ambos perfiles. La red y su contraseña se configuran en el dispositivo. [Guía de conexión MaixCAM2](https://en.wiki.sipeed.com/maixpy/doc/en/README_MaixCAM2.html)
+Configura la Wi-Fi del evento en **Settings → WiFi Settings** de cada cámara, con el Mac en la misma red y acceso entre clientes. Guarda la IP Wi-Fi de cada cámara en su `PINECONE_START_HOST`. También puedes usar un hostname si es único en la red. Pon la misma URL LAN del servidor central en `PHYSICAL_OS_DEVICE_URL` de ambos perfiles. La red y su contraseña se configuran en el dispositivo. [Guía de conexión MaixCAM2](https://en.wiki.sipeed.com/maixpy/doc/en/README_MaixCAM2.html)
 
 Conecta la primera cámara por USB de datos y copia el adaptador. Sustituye `enX` por la interfaz de la cámara que estás preparando.
 
@@ -54,6 +54,8 @@ adapters/pinecone/.venv/bin/python adapters/pinecone/dev/mock_server.py
 El script arranca en loopback un simulador de §10 y lanza el adaptador con `dev/fixture-simulated.jpg`, rotulada **SIMULATED**. Utiliza una identidad simulada distinta y un token efímero. Prueba registro, salud, ACK, JPEG multipart, heartbeat durante subida, pérdida de respuesta tras almacenar la imagen, reenvío idéntico, comando duplicado, error de captura y renovación de época. La prueba del Mac terminó con `PASS: 3 ACKs, 2 JPEGs, 1 identical retry, 1 capture failure, epochs 1→2`.
 
 La PineaCam física se probó por USB en Ubuntu 22.04 LTS aarch64, kernel 4.19.125 y MaixPy 4.12.6 (`maixcam2-2026-11-20-maixpy-v4.12.6`). El diagnóstico final guardó un JPEG de 640×480 y 20 177 bytes con luminancia media de 91/255. Tras el despliegue por SSH, un servidor de prueba en el Mac recibió el heartbeat durante la captura, un ACK y un JPEG físico de 640×480 y 54 312 bytes con `frame_seq=1`. Queda integrar con el servidor central y comprobar los marcadores de la misión.
+
+En la prueba con dos PineaCam conectadas a la vez, macOS les asignó interfaces en subredes USB distintas. El servidor de prueba registró `pinecone-01` y `pinecone-02` a la vez, recibió heartbeats durante ambas capturas y decodificó dos JPEG de 640×480 (50 091 y 65 326 bytes). El diagnóstico con el perfil de la segunda cámara contra la interfaz de la primera se rechazó antes de capturar. La conexión simultánea por Wi-Fi queda pendiente de probar en la red del evento.
 
 ## Detalles por acordar con el núcleo
 
