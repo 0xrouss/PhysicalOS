@@ -730,6 +730,8 @@ El repositorio antiguo `M5CoreS3` se declara deprecated y remite a M5Unified y M
 
 Primero demostrar captura y JPEG con la red activada. Después añadir pantalla y respuesta táctil. La UI presenta textos breves y botones grandes. La operación de mostrar un prompt termina pronto; una interacción pendiente no mantiene ocupado el recurso cámara.
 
+La variante [StickS3 con UIFlow2/MicroPython](firmware/m5_stick_s3/README.md) cubre la interacción con botones. Se provisiona como `stick-01` con las tres capacidades de pantalla de §8 y se comunica por HTTP sobre Wi-Fi.
+
 ### 13.3 Lamp, opcional
 
 El adaptador viviría en el portátil y traduciría las capacidades del bridge de lampOS a los contratos del runtime. El bridge publica servicios y topics; algunas peticiones de gesto se aceptan primero y terminan mediante un evento posterior. No tratar aceptación como finalización. [S4]
