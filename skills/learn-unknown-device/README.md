@@ -1,6 +1,6 @@
 # Aprender un dispositivo USB en OpenClaw
 
-Si el checkout de PhysicalOS es el workspace del agente, OpenClaw carga la skill desde `<workspace>/skills`. Para otro workspace, añade la ruta absoluta de `PhysicalOS/skills` a la lista existente `skills.load.extraDirs` de `~/.openclaw/openclaw.json`.
+Instálala desde la raíz del repo con `openclaw skills install ./skills/learn-unknown-device` ([skills del repo](../README.md)). Si el checkout de PhysicalOS es el workspace del agente, OpenClaw carga la skill desde `<workspace>/skills`. Para otro workspace, añade la ruta absoluta de `PhysicalOS/skills` a la lista existente `skills.load.extraDirs` de `~/.openclaw/openclaw.json`.
 
 ```json5
 {
