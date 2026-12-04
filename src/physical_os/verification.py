@@ -6,9 +6,11 @@ detection live in ``physical_os.vision``; mission state (active, mode, session,
 ``eligible_for_progress``) is checked by the mission service before it calls
 ``evaluate_view``.
 
-App templates declare one *condition* per view. A condition has a ``type`` that
-selects a verifier from ``VERIFIERS``. The demo app uses ``aruco_marker``; new
-apps add verifiers without changing the mission rules (README section 1).
+App templates declare one *condition* per view. A condition has a ``type``. That
+type selects two plug-ins: an observer (in ``physical_os.vision``, extracts what
+the evidence shows) and a verifier (here, in ``VERIFIERS``, decides from the
+observation). The demo app uses ``aruco_marker``. A new check type registers one
+of each under the same name; the mission rules do not change (README section 1).
 """
 
 from __future__ import annotations
@@ -40,35 +42,39 @@ class Reason(StrEnum):
 
 @dataclass(frozen=True)
 class Observation:
-    """What the server observed in one image. Produced once, stored with the evidence."""
+    """What an observer extracted from one piece of evidence. Stored with the evidence.
 
-    detected_markers: tuple[int, ...] = ()
-    marker_dictionary: str | None = None
+    ``data`` belongs to the condition type that produced it, for example
+    ``{"detected_markers": [10, 11], "dictionary": "DICT_4X4_50"}`` for
+    ``aruco_marker``. Verifiers read it; the mission rules never look inside.
+    """
+
+    condition_type: str | None = None
+    data: Mapping[str, Any] = field(default_factory=dict)
     width: int | None = None
     height: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "detected_markers": list(self.detected_markers),
-            "marker_dictionary": self.marker_dictionary,
-            "width": self.width,
-            "height": self.height,
-        }
+        return {"condition_type": self.condition_type, **dict(self.data), "width": self.width, "height": self.height}
 
 
 @dataclass(frozen=True)
 class Verdict:
     accepted: bool
     reason: Reason
-    detected_markers: tuple[int, ...] = ()
+    observed: Mapping[str, Any] = field(default_factory=dict)
     details: Mapping[str, Any] = field(default_factory=dict)
 
     def to_validation(self) -> dict[str, Any]:
-        """Shape stored in ``Evidence.validation`` and returned to devices and MCP."""
+        """Shape stored in ``Evidence.validation`` and returned to devices and MCP.
+
+        ``observed`` is the observation data, so for aruco_marker this keeps the
+        agreed shape ``{"accepted", "reason", "detected_markers", ...}``.
+        """
         return {
             "accepted": self.accepted,
             "reason": None if self.accepted else self.reason.value,
-            "detected_markers": list(self.detected_markers),
+            **dict(self.observed),
             **dict(self.details),
         }
 
@@ -119,6 +125,8 @@ def parse_fixture(data: Mapping[str, Any]) -> Fixture:
 
 
 class Verifier(Protocol):
+    """Decides from an observation whether one condition is met. Pure: no I/O."""
+
     def verify(self, observation: Observation, condition: Mapping[str, Any]) -> Verdict: ...
 
 
@@ -131,16 +139,15 @@ class ArucoMarkerVerifier:
 
     def verify(self, observation: Observation, condition: Mapping[str, Any]) -> Verdict:
         expected = int(condition["marker_id"])
-        found = observation.detected_markers
-        if (
-            observation.marker_dictionary is not None
-            and observation.marker_dictionary != condition["dictionary"]
-        ):
-            return Verdict(False, Reason.UNSUPPORTED_CONDITION, found)
+        data = observation.data
+        observed = {"detected_markers": list(data.get("detected_markers", []))}
+        if data.get("dictionary") not in (None, condition["dictionary"]):
+            return Verdict(False, Reason.UNSUPPORTED_CONDITION, observed)
+        found = observed["detected_markers"]
         if expected in found:
-            return Verdict(True, Reason.ACCEPTED, found, {"matched_marker": expected})
+            return Verdict(True, Reason.ACCEPTED, observed, {"matched_marker": expected})
         reason = Reason.WRONG_MARKER if found else Reason.MARKER_NOT_FOUND
-        return Verdict(False, reason, found, {"expected_marker": expected})
+        return Verdict(False, reason, observed, {"expected_marker": expected})
 
 
 VERIFIERS: dict[str, Verifier] = {"aruco_marker": ArucoMarkerVerifier()}
@@ -161,17 +168,18 @@ def evaluate_view(
     The caller checks mission state first (active, mode, eligible_for_progress,
     session) and writes the result in one transaction.
     """
-    found = observation.detected_markers
+    observed = dict(observation.data)
+    observed.pop("dictionary", None)
     condition = fixture.condition(target_view)
     if condition is None:
-        return Verdict(False, Reason.UNKNOWN_VIEW, found)
+        return Verdict(False, Reason.UNKNOWN_VIEW, observed)
     if target_view in accepted_views:
-        return Verdict(False, Reason.VIEW_ALREADY_ACCEPTED, found)
+        return Verdict(False, Reason.VIEW_ALREADY_ACCEPTED, observed)
     if sha256 in used_hashes:
-        return Verdict(False, Reason.EVIDENCE_ALREADY_USED, found)
+        return Verdict(False, Reason.EVIDENCE_ALREADY_USED, observed)
     verifier = VERIFIERS.get(condition["type"])
-    if verifier is None:
-        return Verdict(False, Reason.UNSUPPORTED_CONDITION, found)
+    if verifier is None or observation.condition_type not in (None, condition["type"]):
+        return Verdict(False, Reason.UNSUPPORTED_CONDITION, observed)
     return verifier.verify(observation, condition)
 
 
