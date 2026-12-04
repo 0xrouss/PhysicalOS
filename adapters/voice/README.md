@@ -22,7 +22,24 @@ uv run python -m adapters.voice --token-dir "$SIM_DIR" --agent offline --mic --s
 
 Autoriza el micrófono en macOS para la terminal que lanza `ffmpeg`. También puedes usar `--wav archivo.wav`, `--language es|en` para fijar el idioma y `--url` para cambiar el puerto. `--agent offline` usa los comandos fijos de la demo con los proveedores simulados anunciados en MCP. `--mic`, `--wav` y `--text` reproducen la respuesta en el Mac.
 
-El backend predeterminado usa un agente OpenClaw. Configura el MCP del agente según [README §16.3](../../README.md#163-configuración-openclaw), apuntando la URL y el token del agente al mismo servidor que el puente. Comprueba `openclaw mcp doctor physical_os --probe`. Lanza el puente con `--openclaw-agent <id>` y quita `--agent offline`. El puente llama a `openclaw agent` por Gateway, o usa el runtime local con `--openclaw-local`. Las preguntas de inventario consultan `physical_list` en el puente y se responden con una sola frase, incluso si el agente remoto no interviene. [Referencia de OpenClaw](https://docs.openclaw.ai/cli/agent).
+### OpenClaw con ModelBest
+
+El perfil de la demo usa OpenClaw 2026.12.2 con MiniCPM5-15B-A2.5B. Guarda `MODELBEST_API_KEY` en el `.env` local. Desde la raíz del repo, con `openclaw` en el PATH y el simulador de arriba activo:
+
+```sh
+export OPENCLAW_CONFIG_PATH="$PWD/adapters/voice/openclaw.modelbest.json"
+export OPENCLAW_STATE_DIR="$HOME/.cache/physicalos-openclaw-voice"
+export PHYSICAL_OS_OPENCLAW_PROMPT_PLUGIN="$PWD/adapters/voice/openclaw-voice-prompt"
+export PHYSICAL_OS_MCP_URL=http://127.0.0.1:8000/mcp
+export PHYSICAL_OS_MCP_TOKEN="$(cat "$SIM_DIR/mcp-token")"
+uv run --env-file .env openclaw mcp doctor physical_os --probe
+uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --openclaw-local \
+  --language es --wav orden.wav --reply-wav respuesta.wav
+```
+
+El perfil aísla el estado de la demo y carga un prompt dedicado al equipo. OpenClaw consulta el inventario real y decide e invoca la capacidad MCP. El puente comprueba el estado devuelto por PhysicalOS antes de anunciar el resultado. `--reply-wav` guarda la voz sintetizada en silencio. Omítelo para reproducirla en el Mac.
+
+Para los comandos del brazo, registra en el mismo servidor un [reBot en simulación cinemática](../seeed_arm/README.md#simulación) que anuncie `arm.nudge.v1` y `arm.gripper.v1`. Para usar otro agente existente, sigue la [configuración MCP](../../README.md#163-configuración-openclaw) y pasa `--openclaw-agent <id>`. El Gateway se usa cuando se omite `--openclaw-local`. [Referencia de OpenClaw](https://docs.openclaw.ai/cli/agent).
 
 El agente LLM independiente usa `--agent llm` con `VOICE_LLM_BASE_URL` y `VOICE_LLM_MODEL`. Para un proveedor remoto, guarda también `VOICE_LLM_API_KEY` en el `.env` local. El endpoint debe servir Chat Completions con salida JSON (`json_schema` en loopback, `json_object` en remoto). El modelo selecciona la capacidad y el puente valida sus argumentos y elige un proveedor que la anuncie.
 
@@ -74,7 +91,20 @@ Para una foto física, arranca PhysicalOS con perfil físico, una cámara físic
 
 `ready_ms` mide del PCM recibido o texto ingresado hasta el WAV listo. El Mac imprime `playback_complete_ms` tras `afplay`. La transferencia USB y la latencia acústica del Stick se miden con la prueba física.
 
-### Recorrido medido en el Mac
+### Recorrido con OpenClaw y MiniCPM5
+
+Cuatro grabaciones sintéticas en español pasaron por Whisper, OpenClaw 2026.12.2 con MiniCPM5-15B-A2.5B, MCP, los adaptadores simulados de cámara y reBot, y TTS del Mac. El tiempo hasta WAV se mide desde el audio de entrada ya grabado.
+
+| Entrada | Llamada MCP observada | Respuesta | WAV listo | Duración de la voz |
+| --- | --- | --- | ---: | ---: |
+| ¿Qué hardware tengo? | `physical_list` | Tengo una cámara que captura y detecta, un brazo que mueve y agarra, y una pantalla que muestra y pregunta. | 10,74 s | 6,44 s |
+| Haz una foto | `vision.capture.v1` en `pinecone-01` | Simulación: Foto capturada. | 15,81 s | 2,25 s |
+| Mueve el brazo a la izquierda | `arm.nudge.v1` en `sim-rebot`, 1 cm | Simulación: Movimiento completado. | 13,31 s | 2,56 s |
+| Abre la pinza | `arm.gripper.v1` en `sim-rebot`, `open` | Simulación: Acción de la pinza completada. | 18,83 s | 2,90 s |
+
+Las tres operaciones terminaron en `succeeded` con claves `voice:` y los turnos quedaron en el feed de la UI. Las salidas son WAV mono de 16 kHz. El ensayo usa el prompt dedicado de la demo con las tres herramientas MCP expuestas directamente.
+
+### Ensayos previos con agentes alternativos
 
 Audio de entrada generado localmente para hacer repetible el ensayo, Whisper multilingüe, dispositivos de `adapters.sim`, agente `offline` y salida de audio reproducida por el Mac.
 
@@ -93,4 +123,4 @@ Con Qwen local por `--agent llm`, la misma captura de audio completó `op_b3cf18
 
 Con el [simulador cinemático del reBot](../seeed_arm/README.md#simulación), el LLM eligió `arm.nudge.v1` con `{"direction":"left","cm":1}` en español y `arm.gripper.v1` con `{"action":"open"}` en inglés. MCP confirmó ambas operaciones.
 
-OpenClaw 2026.12.2 superó el probe MCP. En este Mac el backend Codex agotó la espera de inferencia y el modelo Qwen pequeño generó llamadas de herramientas como texto bajo OpenClaw. La prueba de punta a punta con LLM se realizó con el agente independiente.
+VoxCPM2 entregó el audio de «Simulación: foto capturada» en 863 ms, incluidos los fragmentos SSE. La voz del Mac tardó 666 ms para la misma frase. Whisper reconoció las dos muestras. La demo usa la voz local para evitar la latencia de red en la síntesis.

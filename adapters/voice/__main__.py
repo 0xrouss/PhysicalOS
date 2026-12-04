@@ -76,7 +76,11 @@ class Bridge:
                 operations.extend(latest)
                 if running.done():
                     break
-            await running
+            try:
+                await running
+            except (agent.ToolError, TimeoutError):
+                if not operations:
+                    raise
             if operations:
                 snapshot = await self.wait_operation(operations[-1]["operation_id"])
                 return agent.result_reply(snapshot, language, self.args.profile)
@@ -92,16 +96,21 @@ class Bridge:
 
     async def choose(self, text, language, turn_id, publish):
         profile = self.args.profile
-        devices = [
-            d for d in (await self.call("physical_list", online_only=True))["devices"]
-            if d["simulated"] == (profile == "simulation")
-        ]
+        backend = self.args.agent
         if agent.discovery(text):
+            if backend == "openclaw":
+                reply, tools = await agent.openclaw(text, language, None, turn_id, self.args.openclaw_agent,
+                                                    profile, self.args.openclaw_local)
+                if "physical_os__physical_list" not in tools:
+                    raise agent.ToolError("OpenClaw did not confirm a live inventory read")
+                await publish("decision", "physical_list", backend=backend)
+                return reply
+            devices = await self.inventory()
             await publish("decision", "physical_list", backend="inventory")
             return agent.inventory_reply(devices, language)
 
-        backend = self.args.agent
         if backend != "openclaw":
+            devices = await self.inventory()
             choice = (await agent.llm_choice(text, devices) if backend == "llm"
                       else agent.offline_choice(text, devices))
             if not choice or not choice.get("capability"):
@@ -118,7 +127,7 @@ class Bridge:
                 raise agent.ToolError("Selected provider is unavailable")
             await publish("decision", name, backend=backend, device_id=device["device_id"], arguments=arguments)
 
-        mission = await self.call("physical_execute", action="mission.create", idempotency_key=turn_id + "-mission",
+        mission = await self.call("physical_execute", action="mission.create", idempotency_key=f"voice:{turn_id}:mission",
                                   template_id="document_three_views", fixture_id="three_faces_v1",
                                   mode=profile, goal_text=text)
         mission_id = mission["mission_id"]
@@ -127,13 +136,19 @@ class Bridge:
                 return await self.openclaw_turn(text, language, mission, turn_id, publish)
             return await self.invoke(mission_id, turn_id, name, device, arguments, publish, language)
         finally:
-            await self.call("physical_execute", action="mission.cancel", idempotency_key=turn_id + "-close",
+            await self.call("physical_execute", action="mission.cancel", idempotency_key=f"voice:{turn_id}:close",
                             mission_id=mission_id, reason="Voice turn ended")
+
+    async def inventory(self):
+        return [
+            device for device in (await self.call("physical_list", online_only=True))["devices"]
+            if device["simulated"] == (self.args.profile == "simulation")
+        ]
 
     async def invoke(self, mission_id, turn_id, name, device, arguments, publish, language):
         device_id = device["device_id"]
         operation = await self.call(
-            "physical_execute", action="capability.invoke", idempotency_key=turn_id + "-invoke",
+            "physical_execute", action="capability.invoke", idempotency_key=f"voice:{turn_id}:invoke",
             mission_id=mission_id, device_id=device_id, connection_epoch=device["connection_epoch"],
             capability=name, arguments=arguments,
         )
@@ -213,6 +228,8 @@ class Bridge:
                         for offset in range(0, len(wav), 768):
                             await send("audio", data=base64.b64encode(wav[offset:offset + 768]).decode())
                         await send("audio_end")
+                    elif self.args.reply_wav:
+                        self.args.reply_wav.write_bytes(wav)
                     else:
                         path = directory / "reply.wav"
                         path.write_bytes(wav)
@@ -368,10 +385,13 @@ def main():
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--token-dir", type=Path, help="directory printed by adapters.sim")
     parser.add_argument("--no-speech", action="store_true")
+    parser.add_argument("--reply-wav", type=Path, help="save the synthesized reply instead of playing it on the Mac")
     args = parser.parse_args()
     args.url = args.url.rstrip("/")
     if not 0.5 <= args.seconds <= 10:
         parser.error("--seconds must be between 0.5 and 10")
+    if args.reply_wav and (args.usb or args.no_speech):
+        parser.error("--reply-wav requires Mac input and speech synthesis")
     if args.agent == "offline" and args.profile != "simulation":
         parser.error("The offline demo agent is available in simulation only")
     if args.agent == "openclaw" and not shutil.which("openclaw"):

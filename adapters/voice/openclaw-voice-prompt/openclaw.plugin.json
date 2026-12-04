@@ -1,0 +1,7 @@
+{
+  "id": "physicalos-voice-prompt",
+  "name": "PhysicalOS Voice Prompt",
+  "description": "Dedicated instructions for the PhysicalOS voice agent.",
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false }
+}
