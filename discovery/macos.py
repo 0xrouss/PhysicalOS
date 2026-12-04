@@ -6,7 +6,11 @@ import ipaddress
 from pathlib import Path
 import plistlib
 import re
+from select import select
 import subprocess
+
+
+SERIAL_LOCK = Path("/tmp/sticks3-usb.lock")
 
 
 @dataclass(frozen=True)
@@ -88,14 +92,15 @@ def usb_ipv4(name, *, maixcam):
 
 def ssh_banner(interface, peer):
     """Read the DHCP peer's SSH greeting without authenticating or sending commands."""
-    try:
-        greeting = output(["/usr/bin/nc", "-4", "-n", "-b", interface,
-                           "-G", "2", "-w", "2", peer, "22"], timeout=3)
-    except subprocess.TimeoutExpired as error:
-        greeting = error.stdout or b""
-    except subprocess.CalledProcessError as error:
-        greeting = error.stdout
-    match = re.search(rb"(?m)^SSH-[ -~]{1,200}", greeting[:512])
+    with subprocess.Popen(["/usr/bin/nc", "-4", "-n", "-b", interface,
+                           "-G", "2", "-w", "2", peer, "22"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        try:
+            ready, _, _ = select([process.stdout], [], [], 3)
+            greeting = process.stdout.read1(512) if ready else b""
+        finally:
+            process.terminate()
+    match = re.search(rb"(?m)^SSH-[ -~]{1,200}", greeting)
     return match[0].decode() if match else None
 
 

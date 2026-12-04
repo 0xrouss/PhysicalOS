@@ -159,13 +159,16 @@ No añadir un broker de mensajes, Redis, una cola distribuida o un segundo backe
 | --- | --- |
 | OpenClaw a Physical OS | MCP Streamable HTTP en `http://127.0.0.1:8000/mcp`. |
 | Navegador del operador | Interfaz local en `http://127.0.0.1:8000/`. |
-| Pinecone y M5 al portátil | Peticiones HTTP salientes a la dirección LAN del portátil. |
+| PineaCam al portátil | Peticiones HTTP salientes a la IPv4 del Mac en el enlace USB o en la LAN. |
+| M5 al portátil | Peticiones HTTP salientes a la IPv4 del Mac en la LAN. |
 | Physical OS a Lamp, opcional | Adaptador en el portátil usando el bridge de lampOS. |
 | Physical OS a dimOS, opcional | Cliente de las capacidades MCP que exponga la integración validada. |
 
 Pinecone y M5 no necesitan ejecutar un servidor MCP. Implementan nuestro protocolo de dispositivos. Lamp ya utiliza un puente Foxglove WebSocket con servicios y eventos; las APIs de ese puente no son el protocolo MCP de Physical OS. [S4]
 
 El runtime recibe imágenes y telemetría mediante los adaptadores. OpenClaw solicita acciones de alto nivel y recibe observaciones seleccionadas. No se envía vídeo continuo al modelo ni se utiliza MCP como bucle de control de motores.
+
+En macOS, el demonio de [descubrimiento USB](discovery/README.md) identifica y despliega adaptadores de hardware provisionado al conectar sus interfaces. El daemon registra las bajas USB localmente. Los adaptadores se registran con el protocolo §10 y el servidor determina su presencia por heartbeat.
 
 ## 5. Stack y organización del código
 
@@ -870,6 +873,8 @@ uv run physical-os serve --profile physical --host 0.0.0.0
 
 En modo físico no se crean cámaras simuladas automáticamente. Si no hay hardware, se muestra un catálogo vacío de cámaras y un bloqueo explícito.
 
+En el Mac, prepara `discovery/.env` con las identidades provisionadas y arranca `python3 -m discovery` en otra terminal. El log sigue identificación, despliegue y registro. Las opciones para observar sin desplegar y probar la reconexión están en la [guía de descubrimiento USB](discovery/README.md).
+
 Comandos de validación que deberá proporcionar el repositorio:
 
 ```bash
@@ -985,6 +990,7 @@ Trabajar en cortes pequeños que produzcan un recorrido comprobable. Las pruebas
 - Completar cámara, pantalla y táctil en M5.
 - Confirmar que no cambian los nombres de herramientas ni las reglas de misión.
 - Mantener responsive la pantalla del M5 mientras hay capturas o esperas humanas.
+- Comprobar el despliegue al conectar el hardware en macOS y la pérdida de presencia por heartbeat al retirar el USB.
 
 **Salida:** tres vistas obtenidas de hardware y aprobación humana registrada.
 
@@ -1088,7 +1094,8 @@ Las decisiones rutinarias de estructura o librerías auxiliares pueden resolvers
 | Visión, alcance y contratos propios | Definidos en este archivo. |
 | OpenClaw como cliente MCP | Documentado oficialmente; falta ensayo en el equipo del proyecto. |
 | SDK Python MCP 2.3.0 | Release y documentación revisadas; falta fijar instalación local y prueba conjunta. |
-| Pinecone y MaixPy | Ruta documentada; acceso a la unidad prestada no comprobado. |
+| PineaCam y MaixPy | Una unidad PineaCam física (`pinecone-02`) en `en9` fue detectada por USB, identificada por SSH y desplegada automáticamente. Se registró en un receptor de integración §10 en el Mac, pasó la autoprueba JPEG y confirmó `vision.capture.v1=ready` por heartbeat. |
+| StickS3 y descubrimiento macOS | El árbol USB de macOS enumeró el dispositivo físico `StickS3_UiFlow2_` (`303a:832b`) en `/dev/cu.usbmodem2101`. |
 | CoreS3-Lite y JPEG por software | Hardware y formatos documentados; firmware del proyecto por implementar. |
 | Reconocimiento de los marcadores | Algoritmo documentado; montaje y fotografías reales pendientes. |
 | Código y pruebas de Physical OS | Aún no implementados en el momento de crear este README. |

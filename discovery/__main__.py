@@ -18,7 +18,7 @@ from threading import Event, Thread
 from time import monotonic
 
 from .adapters import Adapters, HERE, Probe, read_env
-from .macos import Interface, usb_snapshot
+from .macos import Interface, SERIAL_LOCK, usb_snapshot
 
 
 STATE = HERE / ".state"
@@ -27,6 +27,7 @@ RETRY_SECONDS = 10
 
 def log(interface, message):
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    message = re.sub(r"[\x00-\x1f\x7f-\x9f]", "?", message)
     print(f"{stamp} {interface}: {message}", flush=True)
 
 
@@ -60,6 +61,7 @@ class Attachment:
     stage: TemporaryDirectory = None
     lines: SimpleQueue = None
     deployed: bool = False
+    serial_locked: bool = False
 
     def drain(self, adapters):
         if self.lines is None:
@@ -118,6 +120,9 @@ class Attachment:
                 pass
         if self.stage:
             self.stage.cleanup()
+        if self.serial_locked:
+            SERIAL_LOCK.rmdir()
+            self.serial_locked = False
         self.process = self.stage = self.lines = None
         self.deployed = False
 
@@ -167,8 +172,16 @@ def advance(attachment, adapters, executor, state, active, observe):
         log(interface.name, f"{probe.device_id} → identidad activa en otra interfaz")
         attachment.retry_at = monotonic() + RETRY_SECONDS
         return
-    attachment.stage = TemporaryDirectory(prefix="deploy-", dir=state)
     try:
+        if interface.transport == "serial":
+            try:
+                SERIAL_LOCK.mkdir(mode=0o700)
+            except FileExistsError:
+                log(interface.name, f"{probe.device_id} → puerto reservado por otra sesión")
+                attachment.retry_at = monotonic() + RETRY_SECONDS
+                return
+            attachment.serial_locked = True
+        attachment.stage = TemporaryDirectory(prefix="deploy-", dir=state)
         argv, env = adapters.launch(interface, probe, Path(attachment.stage.name))
         attachment.process = subprocess.Popen(
             argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

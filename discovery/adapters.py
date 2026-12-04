@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from .macos import serial_banner, ssh_banner, usb_ipv4
+from .macos import SERIAL_LOCK, serial_banner, ssh_banner, usb_ipv4
 
 
 HERE = Path(__file__).resolve().parent
@@ -98,12 +98,19 @@ class Adapters:
         )), {})
         if manifest.get("identity") == "eth0_mac":
             return self.pinecone_probe(interface, manifest)
-        if manifest.get("identity") == "usb_serial":
-            device_id = self.pairings.get(("USB_SERIAL", interface.serial), "")
-            if device_id:
-                return self.stick_probe(interface, manifest, device_id)
         if interface.transport == "serial":
-            return Probe({}, {"serial": serial_banner(interface.name)})
+            try:
+                SERIAL_LOCK.mkdir(mode=0o700)
+            except FileExistsError:
+                return Probe(manifest, {"serial": "puerto reservado por otra sesión"}, retry=True)
+            try:
+                if manifest.get("identity") == "usb_serial":
+                    device_id = self.pairings.get(("USB_SERIAL", interface.serial), "")
+                    if device_id:
+                        return self.stick_probe(interface, manifest, device_id)
+                return Probe({}, {"serial": serial_banner(interface.name)})
+            finally:
+                SERIAL_LOCK.rmdir()
         local, peer = usb_ipv4(interface.name, maixcam=False)
         return Probe({}, {"local_ipv4": local, "dhcp_peer": peer,
                           "ssh_banner": ssh_banner(interface.name, peer) if peer else None})
