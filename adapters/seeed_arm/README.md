@@ -85,7 +85,7 @@ Instala [reBotArm_control_py](https://github.com/Seeed-Projects/reBotArm_control
 | `arm.move_joints.v1` | `joints_rad`, las seis consignas absolutas en el orden de los ejes |
 | `arm.move_pose.v1` | `position_m` y `rpy_rad` de `end_link` respecto a la base |
 | `arm.home.v1` | `{}`, usa la referencia completa guardada |
-| `arm.gripper.v1` | `action` con `open` o `close` |
+| `arm.gripper.v1` | `action` con `open`, `close` o `percent`; para `percent`, añade `percent` de 0 a 100 |
 | `arm.pick.v1` | `target_id` y `position_m`, coincidentes con el objetivo local verificado |
 
 El JSON local contiene `speed_rad_s` entre 0,05 y 0,22 y `arm_effort_nm` con seis máximos de par observados. Para publicar la pinza, añade `gripper` con `open_rad`, `close_rad` y `contact_nm`, medidos y comprobados en el montaje. Para publicar el agarre, añade también `pick` con `target_id`, `position_m`, `rpy_rad` y `table_z_m`. `position_only: true` permite resolver el agarre sin imponer orientación y `return_to_start: true` selecciona la postura inicial medida como retorno. Verifica esa postura como pose apoyada antes de usar la opción. Las posiciones están en el marco de la base del URDF DM. El presupuesto de `PHYSICAL_OS_CAPTURE_TIMEOUT_MS` debe cubrir el plan completo, incluida la pinza y el asentamiento, antes de habilitar los motores.
@@ -93,6 +93,61 @@ El JSON local contiene `speed_rad_s` entre 0,05 y 0,22 y `arm_effort_nm` con sei
 El SDK calcula la cinemática y la trayectoria cartesiana de `move_pose`. El agarre usa la IK del SDK y tramos interpolados en espacio articular. Se valida la altura de las mordazas de cada muestra con la malla DM y el plano local. En una sola operación, los seis ejes permanecen en POS_VEL durante la aproximación, el descenso, el cierre, la elevación de 5 cm, la devolución, la apertura y el retorno. La pinza usa FORCE_POS al 10 % y el adaptador devuelve un error si cierra hasta su extremo sin confirmar contacto. Tras confirmar que los motores están deshabilitados, restaura los registros temporales de la pinza. Ante fallo de seguimiento o pérdida de feedback, se deshabilitan los ejes sobre el apoyo pasivo. El perfil POS_VEL usa el control de fábrica. La compensación de gravedad del SDK requiere MIT.
 
 En el montaje físico se obtuvieron siete lecturas y un JPEG nuevo por MCP. Con la postura medida, la planificación articular sin motores habilitados encontró una aproximación al punto de prueba con `end_link` en `[0.20972, 0.03254, 0.020]` m. La prueba de sentido con el SDK cerró las mordazas al pasar de 2,606 a 3,093 rad, con los seis ejes del brazo sostenidos. La búsqueda de extremos mostró que una mordaza se abrió mientras la otra se acercaba al centro al llegar a 6,773 rad. La asimetría persistió al volver a 4,187 rad. Quedó pendiente revisar el accionamiento de ambas mordazas, medir los extremos válidos y ensayar la secuencia completa sobre la pieza. `uv run --locked pytest -q tests/test_rebot_sdk_motion.py` verifica la ejecución continua y el paro con motores simulados.
+
+## Acciones para OpenClaw y otros clientes MCP
+
+El seguidor anuncia sus capacidades por dispositivo en `physical_list`. Consulta `health`, `input_schema`, `output_schema` y `properties.description`. Crea una misión mediante `physical_execute` con `action: mission.create`, `template_id: document_three_views`, `fixture_id: three_faces_v1`, `goal_text`, `mode` y una clave de idempotencia. Invoca cada capacidad con `action: capability.invoke`, `mission_id`, `device_id`, `connection_epoch`, `capability`, `arguments` y una clave nueva. Usa `physical_status` con el ID de operación hasta el estado terminal. Para la UI, los eventos `operation.*` incluyen el ID que permite leer ese resultado. Los movimientos devuelven `joints_rad`, `gripper_rad` y las etapas ejecutadas. El sobre del resultado incluye `simulated`.
+
+| Frase | Capacidad | Argumentos |
+| --- | --- | --- |
+| «Lee los siete encoders» | `arm.state.v1` | `{}` |
+| «¿Dónde está la pinza?» | `arm.tool_state.v1` | `{}`. Devuelve `position_m` y `rpy_rad` de `end_link`, `joints_rad`, `gripper_rad` y `gripper_percent` si hay extremos configurados. |
+| «Abre la pinza», «ciérrala», «ábrela al 35 %» | `arm.gripper.v1` | `{"action":"open"}`, `{"action":"close"}` o `{"action":"percent","percent":35}`. 0 es cierre y 100 es apertura. |
+| «Gira el motor 3 cinco grados» | `arm.move_joint.v1` | `{"joint":3,"delta_deg":5}`. Ejes 1–6, paso firmado de hasta 15°. |
+| «Gira la muñeca cinco grados» | `arm.wrist_rotate.v1` | `{"delta_deg":5}`. Aplica el giro al eje 6. |
+| «Mueve el brazo a la izquierda dos centímetros», «sube el brazo un centímetro» | `arm.nudge.v1` | `{"direction":"left","cm":2}` o `{"direction":"up","cm":1}`. `forward/back` siguen ±X, `left/right` ±Y y `up/down` ±Z respecto a la base. Paso de hasta 5 cm. |
+| «Ve a reposo», «mira hacia abajo», «apunta a la izquierda» | `arm.pose.v1` | `{"name":"rest"}`, `{"name":"look_down"}` o `{"name":"point_left"}`. El simulador también ofrece `home`, `wave` (pose estática) y `point_right`. El esquema del brazo físico enumera las poses enseñadas. |
+| «Lleva la pinza al punto 0,28, −0,03, 0,50 m» | `arm.move_to.v1` | `{"x":0.28,"y":-0.03,"z":0.50}`. Coordenadas absolutas en metros respecto a la base. La orientación puede cambiar. |
+| «Ve a inicio» | `arm.home.v1` | `{}` |
+| «Lleva los ejes a estos ángulos absolutos» | `arm.move_joints.v1` | `joints_rad` en orden del eje 1 al 6. |
+| «Lleva la pinza a este punto con esta orientación» | `arm.move_pose.v1` | `position_m` y `rpy_rad`, cada uno con tres componentes. |
+| «Recoge y devuelve la pieza de la prueba» | `arm.pick.v1` | `target_id` y `position_m` publicados en `properties.target`. Eleva la pieza 5 cm, vuelve al objetivo y la suelta. |
+| «Detén el brazo» | `arm.stop.v1` | `{}`. Cancela una entrega pendiente o solicita interrumpir la activa aunque el brazo figure ocupado. `interrupt_requested` indica que se solicitó la interrupción activa. Comprueba también el estado terminal de esa operación. En hardware este paro inhibe los movimientos hasta reiniciar el adaptador. |
+
+### Simulación
+
+Con las rutas `REBOT_SDK_ROOT` y `REBOT_SDK_PYTHON` del SDK DM configuradas, este comando levanta PhysicalOS en loopback, registra el seguidor cinemático y ejecuta todas las frases de la checklist con el SDK MCP sobre HTTP. Usa almacenamiento temporal y cierra el servidor al acabar.
+
+```sh
+uv run --locked python -m adapters.seeed_arm.rehearsal --simulate
+```
+
+Para dejar el brazo disponible a OpenClaw o a la UI, ejecuta `uv run --locked physical-os init`, añade al archivo de credenciales una identidad `sim-rebot` con token propio, `simulated: true`, `virtual: false` y las 13 capacidades de la tabla. Desde la raíz del repo, con las mismas rutas del SDK exportadas, inicia el servidor y el adaptador en procesos separados:
+
+```sh
+uv run --locked physical-os serve --profile simulation
+```
+
+```sh
+# Exporta PHYSICAL_OS_DEVICE_TOKEN con el token de sim-rebot.
+PHYSICAL_OS_DEVICE_ID=sim-rebot PHYSICAL_OS_DEVICE_LABEL="reBot simulado" \
+  PHYSICAL_OS_DEVICE_URL=http://127.0.0.1:8000 \
+  uv run --locked python -m adapters.seeed_arm.discovered follower --simulate-dm
+```
+
+Configura OpenClaw con `http://127.0.0.1:8000/mcp` y el token MCP, distinto del token del seguidor. El simulador usa Pinocchio, el URDF DM y las mallas oficiales para calcular las poses y comprobar el plano. Reproduce el agarre como secuencia cinemática sin un modelo de contacto. Los resultados llevan `simulated: true` y la misión debe usar el modo del brazo registrado. [Configuración MCP de OpenClaw](../../README.md#163-configuración-openclaw) · [Investigación y límites](RESEARCH.md)
+
+### Checklist física supervisada
+
+1. Con el brazo disponible, revisa alimentación, apoyo pasivo para la deshabilitación y el barrido de cables y eslabones. Confirma las lecturas de cada eje, el sentido y la referencia del URDF con la postura real. Mantén un corte de alimentación accesible.
+2. Configura el perfil SDK y el home emparejado descritos arriba. Añade al JSON local `control.joint_limits_rad` con seis pares medidos, mín/máx, `control.table_z_m` con el plano respecto de la base y `control.poses_rad` con seis radianes por cada postura enseñada. El adaptador toma `home` del archivo emparejado y las demás posturas del perfil. La pinza y el agarre se publican solo al configurar sus extremos y el objetivo revisados. En este montaje quedan pendientes la reparación de la desalineación y la comprobación de extremos.
+3. Añade a la identidad física del seguidor las capacidades del perfil configurado y arranca el servidor y discovery según las secciones anteriores. Ejecuta la checklist desde la raíz del repo. Lee cada acción y aprueba solo las que correspondan al espacio y soporte verificados. La checklist empieza con lecturas, usa pasos articulares de 1° y desplazamientos de 1 cm, y termina con home, el agarre si está disponible, y el paro. El paro de software está sujeto al enlace y al watchdog.
+
+```sh
+uv run --locked python -m adapters.seeed_arm.rehearsal --physical rebot-follower
+```
+
+El ensayo automatizado con el URDF se activa con `REBOT_SDK_ROOT` y `REBOT_SDK_PYTHON` al ejecutar `uv run --locked pytest -q tests/test_rebot_sdk_motion.py`.
 
 ## Monitor de puente XCAN-USB
 

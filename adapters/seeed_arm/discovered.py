@@ -1,4 +1,4 @@
-"""Expose read-only reBot peripherals launched by PhysicalOS discovery."""
+"""Expose reBot peripherals and the optional DM controller."""
 
 import argparse
 import asyncio
@@ -17,14 +17,14 @@ from discovery.macos import usb_snapshot
 from physical_os.models import CaptureArgs, Command, Registration
 
 from . import active_can, leader, motion, pose
-from .sdk_motion import SDKMotion
+from .sdk_motion import REBOT_KIND, SDKMotion, STOP, TOOL_STATE
 from .__main__ import DEVICE_ID, INPUT_SCHEMA, post
 from .telemetry import JOINTS as FOLLOWER_JOINTS
 
 
 STATE = "arm.state.v1"
 CAMERA = "vision.capture.v1"
-KINDS = {"follower": "seeed_b601_dm", "leader": "seeed_rebot_102", "wrist": "seeed_rebot_wrist"}
+KINDS = {"follower": REBOT_KIND, "leader": "seeed_rebot_102", "wrist": "seeed_rebot_wrist"}
 DEVICES = {
     "follower": ("usb", "0c72", "000c", "XCAN-USB"),
     "leader": ("serial", "1a86", "7523", "USB Serial"),
@@ -136,6 +136,7 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
     def motion_caps(declare=False):
         return [
             {"name": operation, "health": "ready" if operation in motion_health else "unavailable",
+             "properties": actuator.properties(operation) if isinstance(actuator, SDKMotion) else {},
              **({"input_schema": schema, "output_schema": actuator.result_schema(operation)
                  if isinstance(actuator, SDKMotion) else motion.RESULT} if declare else {})}
             for operation, schema in motion_contracts.items()
@@ -157,15 +158,43 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
         last_error = None
         return result
 
+    async def poll():
+        data = (await post(client, path + "/poll", session))["command"]
+        if data is None:
+            return None
+        command = Command.model_validate(data)
+        if (command.device_id != device_id or command.boot_id != boot
+                or command.capability not in {name, *motion_contracts}
+                or command.connection_epoch != registration.connection_epoch):
+            raise ValueError("Unexpected reBot command")
+        return command
+
+    async def stop_operation(command, *, interrupted):
+        nonlocal motion_inhibited
+        operation = f"{path}/operations/{command.operation_id}"
+        # Request interruption before network acknowledgements can delay it.
+        actuator.stop()
+        motion_inhibited = not simulated
+        await post(client, operation + "/ack", session)
+        await post(client, operation + "/result", {**session, "result": {"interrupt_requested": interrupted}})
+
     async def sdk_operation(command):
-        interval = registration.heartbeat_interval_ms / 1000
+        interval = min(registration.poll_interval_ms / 1000, 0.1)
         budget = command.execution_timeout_ms / 1000 - 0.8
+        actuator.prepare()
         task = asyncio.create_task(asyncio.to_thread(actuator.run, command.capability, command.arguments, budget))
+        heartbeat = monotonic()
         try:
             while not task.done():
                 await asyncio.wait([task], timeout=interval)
-                if not task.done():
+                if not task.done() and monotonic() >= heartbeat:
                     await post(client, path + "/heartbeat", {**session, "capabilities": [capability(), *motion_caps()]})
+                    heartbeat = monotonic() + registration.heartbeat_interval_ms / 1000
+                if not task.done() and STOP in motion_health:
+                    if stop := await poll():
+                        if stop.capability != STOP:
+                            raise OSError("Only an arm stop may be delivered during a running command")
+                        await stop_operation(stop, interrupted=not task.done())
             return await task
         finally:
             if not task.done():
@@ -193,9 +222,11 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
                     probe = None
                 if not ready and probe is None and monotonic() >= next_probe:
                     probe = asyncio.create_task(sample("front"))
-                if actuator and ready and not motion_inhibited:
+                if actuator and ready and (not motion_inhibited or isinstance(actuator, SDKMotion)):
                     try:
                         motion_health = await asyncio.to_thread(actuator.available)
+                        if motion_inhibited:
+                            motion_health &= {STOP, TOOL_STATE}
                     except (OSError, ValueError):
                         motion_health = set()
                 else:
@@ -203,13 +234,12 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
                 await post(client, path + "/heartbeat", {**session, "capabilities": [capability(), *motion_caps()]})
                 next_heartbeat = monotonic() + registration.heartbeat_interval_ms / 1000
 
-            data = (await post(client, path + "/poll", session))["command"]
-            if data is not None:
-                command = Command.model_validate(data)
-                if (command.device_id != device_id or command.boot_id != boot
-                        or command.capability not in {name, *motion_contracts}
-                        or command.connection_epoch != registration.connection_epoch):
-                    raise ValueError("Unexpected reBot command")
+            command = await poll()
+            if command is not None:
+                if command.capability == STOP:
+                    await stop_operation(command, interrupted=False)
+                    next_heartbeat = 0
+                    continue
                 view = CaptureArgs.model_validate(command.arguments).target_view if name == CAMERA else None
                 if command.capability == STATE and command.arguments:
                     raise ValueError("arm.state.v1 expects empty arguments")
@@ -224,11 +254,16 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
                         else:
                             reading = await asyncio.to_thread(actuator.run, command.capability, command.arguments)
                         outcome = {"result": reading}
-                    except (OSError, ValueError, httpx.HTTPError) as error:
+                    except ValueError as error:
+                        if not isinstance(actuator, SDKMotion):
+                            motion_inhibited = True
+                            motion_health.clear()
+                        outcome = {"error": {"code": "REBOT_INVALID_TARGET", "message": str(error), "retryable": False}}
+                    except (OSError, httpx.HTTPError) as error:
                         print(f"self-test unavailable: reBot movement stopped: {error}", flush=True)
                         outcome = {"error": {"code": "REBOT_MOTION_STOPPED", "message": str(error), "retryable": False}}
-                        motion_health = set()
-                        motion_inhibited = True
+                        motion_health &= {STOP, TOOL_STATE}
+                        motion_inhibited = not simulated
                     await post(client, operation + "/result", {**session, **outcome})
                     next_heartbeat = 0
                     continue
@@ -265,13 +300,23 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=KINDS)
-    parser.add_argument("--simulate", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--simulate", action="store_true", help="Use the existing read-only peripheral fixtures")
+    mode.add_argument("--simulate-dm", action="store_true", help="Run the official kinematic DM follower")
     parser.add_argument("--motorbridge-channel", default="PCAN_USBBUS1", choices=["PCAN_USBBUS1"])
     args = parser.parse_args()
     try:
-        reader = device_reader(args.role, args.motorbridge_channel, args.simulate)
+        simulated = args.simulate or args.simulate_dm
+        reader = device_reader(args.role, args.motorbridge_channel, simulated)
         actuator = None
-        if args.role == "follower" and not args.simulate and os.environ.get("REBOT_MOTION_APPROVED") == "1":
+        if args.simulate_dm:
+            if args.role != "follower":
+                raise ValueError("The DM model applies to the follower peripheral")
+            from .simulation import SimulatedMotion
+
+            actuator = SimulatedMotion(os.environ["REBOT_SDK_ROOT"], os.environ["REBOT_SDK_PYTHON"])
+            reader = lambda _: joint_state(actuator.positions())
+        if args.role == "follower" and not simulated and os.environ.get("REBOT_MOTION_APPROVED") == "1":
             if os.environ.get("REBOT_READ_APPROVED") != "1":
                 raise ValueError("The read-only self-test requires local approval before arming movement")
 
@@ -311,7 +356,7 @@ async def main():
             trust_env=False, timeout=4,
         ) as client:
             await run(client, reader, args.role, os.environ["PHYSICAL_OS_DEVICE_ID"],
-                      os.environ["PHYSICAL_OS_DEVICE_LABEL"], args.simulate, actuator)
+                      os.environ["PHYSICAL_OS_DEVICE_LABEL"], simulated, actuator)
     except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"reBot configuration error: {error}\n")
     except httpx.HTTPStatusError as error:

@@ -1,7 +1,9 @@
 import asyncio
 from contextlib import suppress
+import os
 from pathlib import Path
 import socket
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -94,20 +96,31 @@ def test_one_sdk_session_holds_all_axes_and_restores_the_gripper(monkeypatch, fa
 def test_registered_sdk_pick_runs_as_one_mcp_operation(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT))
     from adapters.seeed_arm import discovered
-    from adapters.seeed_arm.sdk_motion import CONTRACTS, PICK, SDKMotion
+    from adapters.seeed_arm.sdk_motion import CONTRACTS, PICK, SDKMotion, STOP
 
     class SimulatedSDK(SDKMotion):
         def __init__(self):
             self.calls = []
+            self.interrupted = Event()
 
         def contract(self):
-            return {PICK: CONTRACTS[PICK]}
+            return {name: CONTRACTS[name] for name in (PICK, STOP)}
 
         def available(self):
-            return {PICK}
+            return {PICK, STOP}
+
+        def prepare(self):
+            self.interrupted.clear()
+
+        def stop(self):
+            self.interrupted.set()
 
         def run(self, capability, values, budget_s):
             self.calls.append((capability, values, budget_s))
+            if values["target_id"] == "interrupt":
+                if not self.interrupted.wait(2):
+                    raise RuntimeError("MCP stop was never delivered")
+                raise OSError("Interrupted during simulated pick")
             return {"joints_rad": [0] * 6, "gripper_rad": 0, "stages": ["approach", "close", "lift", "open", "home"]}
 
     monkeypatch.chdir(tmp_path)
@@ -117,7 +130,7 @@ def test_registered_sdk_pick_runs_as_one_mcp_operation(tmp_path, monkeypatch):
     settings = Settings.load("simulation")
     device_id, token = "sim-rebot-sdk", "sim-rebot-sdk-token"
     settings.devices[device_id] = {"token": token, "simulated": True, "virtual": False,
-                                   "capabilities": [discovered.STATE, PICK]}
+                                   "capabilities": [discovered.STATE, PICK, STOP]}
     sdk = SimulatedSDK()
     arguments = {"target_id": "test-part", "position_m": [0.2, 0.0, 0.02]}
 
@@ -167,6 +180,27 @@ def test_registered_sdk_pick_runs_as_one_mcp_operation(tmp_path, monkeypatch):
                         assert status["result"]["result"]["stages"][-1] == "home"
                         assert len(sdk.calls) == 1
                         assert sdk.calls[0][:2] == (PICK, arguments)
+                        delivery = {"action": "capability.invoke", "mission_id": mission["mission_id"], "device_id": device_id,
+                                    "connection_epoch": providers[0]["connection_epoch"]}
+                        moving = await call("physical_execute", {**delivery, "idempotency_key": "pick-to-stop",
+                            "capability": PICK, "arguments": {**arguments, "target_id": "interrupt"}})
+                        while len(sdk.calls) < 2:
+                            await asyncio.sleep(0.01)
+                        stop = await call("physical_execute", {**delivery, "idempotency_key": "stop",
+                            "capability": STOP, "arguments": {}})
+                        while True:
+                            stopped = (await call("physical_status", {"operation_id": stop["operation_id"],
+                                                                       "wait_ms": 100}))["snapshot"]
+                            if stopped["state"] not in {"accepted", "running"}:
+                                break
+                        assert stopped["result"]["result"] == {"interrupt_requested": True}
+                        while True:
+                            interrupted = (await call("physical_status", {"operation_id": moving["operation_id"],
+                                                                           "wait_ms": 100}))["snapshot"]
+                            if interrupted["state"] not in {"accepted", "running"}:
+                                break
+                        assert interrupted["state"] == "failed"
+                        assert sdk.interrupted.is_set()
                     finally:
                         adapter.cancel()
                         with suppress(asyncio.CancelledError):
@@ -177,3 +211,13 @@ def test_registered_sdk_pick_runs_as_one_mcp_operation(tmp_path, monkeypatch):
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
         asyncio.run(exercise(listener))
+
+
+def test_official_dm_model_and_all_actions_over_mcp(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from adapters.seeed_arm.rehearsal import simulate
+
+    sdk, python = os.environ.get("REBOT_SDK_ROOT"), os.environ.get("REBOT_SDK_PYTHON")
+    if not (sdk and python):
+        pytest.skip("Set REBOT_SDK_ROOT and REBOT_SDK_PYTHON to run the official DM model")
+    asyncio.run(simulate(sdk, python))
