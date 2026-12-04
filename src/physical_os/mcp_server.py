@@ -1,33 +1,151 @@
-"""Streamable HTTP with the official SDK and the same validated wire objects as HTTP."""
+"""PhysicalOS tools over the official Streamable HTTP transport."""
+
+import asyncio
+import base64
 
 from mcp.server import Server
-from mcp_types import CallToolResult, ListToolsResult, TextContent, Tool, ToolAnnotations
+from mcp_types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
-from .models import ListInput
-from .storage import Problem, packed
+from .models import ListInput, StatusInput, execute_input
+from .storage import Problem, packed, utc_now
+
+
+INSTRUCTIONS = """Use physical_list, physical_execute and physical_status to fulfil the mission.
+Choose an available provider and use its current connection_epoch. Observe each capture and trust
+accepted_views and missing_views from the server. Record changes of plan with mission.note.
+While waiting for a response or new capacity, use physical_status with your last next_event_id
+as after_event_id and wait_ms up to 10000. Relist devices when availability changes. Cancel an
+obsolete human instruction after a new observation has verified the needed view. If it is still
+needed, request an appropriate change in setup. Preserve the mission ID if hardware disappears.
+Once the views are verified, request approval and wait for the human decision. If you cannot
+continue, pause with a reason. Do not repeat an uncertain action automatically. Distinguish
+SIMULATED observations from physical evidence."""
+
+
+def execute_schema():
+    schema = execute_input.json_schema()
+    # MCP hosts require an object at the root. The action union still enforces each
+    # branch's required and incompatible fields at the server and in JSON Schema.
+    definitions = schema["$defs"]
+    fields = {}
+    actions = []
+    for action, branch in schema.pop("discriminator")["mapping"].items():
+        actions.append(action)
+        variants = [definitions[branch.rsplit("/", 1)[1]]] if isinstance(branch, str) else [
+            definitions[ref.rsplit("/", 1)[1]] for ref in branch["discriminator"]["mapping"].values()
+        ]
+        for variant in variants:
+            for name, field in variant["properties"].items():
+                choices = fields.setdefault(name, [])
+                if field not in choices:
+                    choices.append(field)
+    properties = {name: choices[0] if len(choices) == 1 else {"anyOf": choices} for name, choices in fields.items()}
+    properties["action"] = {"type": "string", "enum": actions}
+    # Provider-constrained JSON function schemas need a top-level type even
+    # when the precise object type is expressed by a union of action schemas.
+    for name in ("arguments", "capability"):
+        properties[name]["type"] = "object" if name == "arguments" else "string"
+    return {**schema, "type": "object", "properties": properties, "additionalProperties": False,
+            "required": ["action", "idempotency_key"]}
+
+
+def _read_evidence(path):
+    from .vision import model_copy
+    if not path.is_file():
+        raise Problem("NO_VALID_EVIDENCE", "The image file is missing", status=404)
+    return model_copy(path.read_bytes())
+
+
+def _events(store, request, cursor):
+    if request.mission_id is not None:
+        condition = "(mission_id=? OR (mission_id IS NULL AND (type LIKE 'device.%' OR type LIKE 'capability.%')))"
+        identifier = request.mission_id
+    else:
+        condition, identifier = "operation_id=?", request.operation_id
+    events = store.rows(f"SELECT * FROM events WHERE event_id>? AND {condition} ORDER BY event_id LIMIT 101",
+                        (cursor, identifier))
+    more = len(events) > 100
+    return events[:100], events[99]["event_id"] if more else max(cursor, store.cursor()), more
+
+
+async def status(runtime, request: StatusInput):
+    store = runtime.store
+    after = request.after_event_id or 0
+    deadline = asyncio.get_running_loop().time() + request.wait_ms / 1000
+    while True:
+        wake = store.changed
+        if request.mission_id is not None:
+            snapshot = runtime.missions.snapshot(request.mission_id)
+        else:
+            operation = runtime.operations.get(request.operation_id)
+            evidence = store.rows("SELECT * FROM evidences WHERE operation_id=?", (request.operation_id,))
+            snapshot = {key: value for key, value in operation.items() if key != "completion_hash"}
+            snapshot["evidences"] = [{key: value for key, value in row.items() if key != "storage_path"} for row in evidence]
+        events, cursor, more = _events(store, request, after)
+        remaining = deadline - asyncio.get_running_loop().time()
+        if events or remaining <= 0:
+            break
+        try:
+            await asyncio.wait_for(wake.wait(), remaining)
+        except TimeoutError:
+            pass
+
+    media = []
+    if request.include_images:
+        if not evidence:
+            raise Problem("NO_VALID_EVIDENCE", "The operation has no image", snapshot["state"] in {"accepted", "running", "unknown"})
+        photo = await asyncio.to_thread(_read_evidence, store.files / evidence[0]["storage_path"])
+        media.append(ImageContent(type="image", mime_type="image/jpeg", data=base64.b64encode(photo).decode("ascii")))
+    return {
+        "schema_version": 1, "ok": True, "snapshot": snapshot, "events": events, "next_event_id": cursor, "has_more": more,
+        "registry_revision": store.revision(), "server_time": utc_now(),
+    }, media
 
 
 def build_mcp(runtime):
+    reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     tools = {
-        "physical_list": Tool(name="physical_list", description="List available devices, capabilities and busy resources.",
-                              input_schema=ListInput.model_json_schema(), annotations=ToolAnnotations(read_only_hint=True)),
+        "physical_list": Tool(name="physical_list", description="List devices, capability health and busy resources.",
+                              input_schema=ListInput.model_json_schema(), annotations=reads),
+        "physical_execute": Tool(
+            name="physical_execute",
+            description="Create or control a mission, capture a view, show or clear guidance, or request human approval. "
+                        "For capability.invoke, provide mission_id, device_id, current connection_epoch, capability and arguments. "
+                        "A capture uses arguments.target_view front, side or back. A new intent needs a new idempotency_key.",
+            input_schema=execute_schema(),
+            annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
+        ),
+        "physical_status": Tool(name="physical_status", description="Read a mission or operation and events after a cursor. "
+                                "Request include_images on an operation to see the JPEG.",
+                                input_schema=StatusInput.model_json_schema(), annotations=reads),
     }
 
     async def list_tools(context, params):
         return ListToolsResult(tools=list(tools.values()))
 
     async def call_tool(context, params):
+        media = []
         try:
-            if params.name != "physical_list":
+            args = params.arguments or {}
+            if params.name == "physical_list":
+                result = runtime().registry.inventory(ListInput.model_validate(args))
+            elif params.name == "physical_execute":
+                if args.get("action") == "capability.invoke" and args.get("capability") not in {
+                    "vision.capture.v1", "ui.display.v1", "ui.prompt.v1",
+                }:
+                    raise Problem("UNSUPPORTED_CAPABILITY", "Choose an agent-invocable capability", status=422)
+                result = runtime().missions.execute(execute_input.validate_python(args))
+            elif params.name == "physical_status":
+                result, media = await status(runtime(), StatusInput.model_validate(args))
+            else:
                 raise Problem("INVALID_ARGUMENT", "Unknown tool", status=422)
-            result = runtime().registry.inventory(ListInput.model_validate(params.arguments or {}))
         except ValidationError as error:
             result = Problem("INVALID_ARGUMENT", error.errors(include_input=False)[0]["msg"], status=422).response()
         except Problem as error:
             result = error.response()
-        return CallToolResult(content=[TextContent(type="text", text=packed(result))],
+        return CallToolResult(content=[TextContent(type="text", text=packed(result)), *media],
                               structured_content=result, is_error=not result["ok"])
 
-    return Server("PhysicalOS", version="0.1.0", on_list_tools=list_tools, on_call_tool=call_tool,
-                  get_tool_input_schema=lambda name: tools[name].input_schema if name in tools else None)
+    return Server("PhysicalOS", version="0.1.0", instructions=INSTRUCTIONS,
+                  on_list_tools=list_tools, on_call_tool=call_tool)

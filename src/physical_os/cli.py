@@ -13,7 +13,7 @@ import uvicorn
 
 from .app import create_app
 from .device_api import SIMULATORS, simulation_state
-from .storage import Settings, init_config
+from .storage import Problem, Settings, init_config
 
 
 def main():
@@ -21,6 +21,8 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init")
     commands.add_parser("doctor")
+    fixtures = commands.add_parser("fixtures")
+    fixtures.add_subparsers(dest="fixtures_command", required=True).add_parser("generate")
     serve = commands.add_parser("serve")
     serve.add_argument("--profile", choices=["physical", "simulation"])
     serve.add_argument("--host")
@@ -45,6 +47,17 @@ def main():
             uvicorn.run(create_app(settings), host=settings.host, port=settings.port, workers=1, proxy_headers=False)
             return
         settings = Settings.load()
+        if args.command == "fixtures":
+            from .markers import generate_markers, render_view_image
+            from .missions import fixture_for
+            fixture = fixture_for("three_faces_v1")
+            output = settings.data_dir / "fixtures"
+            output.mkdir(parents=True, exist_ok=True)
+            for view in fixture.views:
+                (output / f"{view}.jpg").write_bytes(render_view_image(fixture, view))
+            generate_markers(fixture, output / "print")
+            print(f"SIMULATED JPEGs and printable markers are in {output}")
+            return
         if args.command == "sim":
             state = simulation_state(settings.data_dir, args.device)
             if args.online or args.offline:
@@ -66,7 +79,7 @@ def main():
         else:
             report["database"] = "awaiting first serve"
         print(json.dumps(report, indent=2))
-    except (ValueError, OSError, sqlite3.Error) as error:
+    except (ModuleNotFoundError, Problem, ValueError, OSError, sqlite3.Error) as error:
         parser.exit(1, f"physical-os: {error}\n")
 
 
