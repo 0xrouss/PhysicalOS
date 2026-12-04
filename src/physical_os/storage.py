@@ -251,8 +251,8 @@ class Storage:
         values = [packed(v) if k in _JSON and v is not None else v for k, v in fields.items()]
         self.db.execute(f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' for _ in values)})", values)
 
-    def event(self, kind: str, *, mission_id=None, device_id=None, operation_id=None, **payload):
-        self.insert("events", type=kind, mission_id=mission_id, device_id=device_id, operation_id=operation_id,
+    def event(self, event_type: str, *, mission_id=None, device_id=None, operation_id=None, **payload):
+        self.insert("events", type=event_type, mission_id=mission_id, device_id=device_id, operation_id=operation_id,
                     created_at=utc_now(), payload=payload)
         self._notify = True
 

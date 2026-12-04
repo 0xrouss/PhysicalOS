@@ -7,24 +7,29 @@ import os
 from pathlib import Path
 import tempfile
 
-import cv2
-import numpy as np
-
 from .models import DeviceResult, FrameInspection, ImageMetadata, Session
 from .registry import Registry, resource
 from .storage import CAMERA, Problem, Settings, Storage, new_id, packed, utc_now
 
 
 def inspect_image(data: bytes, metadata: ImageMetadata) -> FrameInspection:
-    if not data.startswith(b"\xff\xd8"):
-        raise Problem("NO_VALID_EVIDENCE", "Expected a JPEG image", status=422)
+    from .missions import fixture_for
+    fixture = fixture_for("three_faces_v1")
+    from .verification import Reason
     try:
-        frame = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    except cv2.error as error:
-        raise Problem("NO_VALID_EVIDENCE", "Could not decode JPEG", status=422) from error
-    if frame is None or frame.shape[:2] != (metadata.height, metadata.width):
-        raise Problem("NO_VALID_EVIDENCE", "Invalid JPEG or mismatched dimensions", status=422)
-    return FrameInspection(width=metadata.width, height=metadata.height, detected_markers=[])
+        from .vision import ImageRejected, decode_jpeg, observe
+    except ModuleNotFoundError as error:
+        raise Problem("NO_VALID_EVIDENCE", "Install the image verification module", True, 503) from error
+
+    try:
+        decoded = decode_jpeg(data)
+    except ImageRejected as error:
+        code = "PAYLOAD_TOO_LARGE" if error.reason == Reason.IMAGE_TOO_LARGE else "NO_VALID_EVIDENCE"
+        raise Problem(code, str(error), status=413 if code == "PAYLOAD_TOO_LARGE" else 422) from error
+    if (decoded.width, decoded.height) != (metadata.width, metadata.height):
+        raise Problem("NO_VALID_EVIDENCE", "JPEG dimensions disagree with metadata", status=422)
+    facts = observe(decoded, fixture.marker_dictionaries())
+    return FrameInspection.model_validate(facts.to_dict())
 
 
 def save_file(folder: Path, name: str, data: bytes) -> Path:
@@ -46,6 +51,7 @@ class Operations:
         self.store, self.registry, self.settings = store, registry, settings
         self.inspect = inspect_image
         self.validate_view: Callable[[dict, dict, FrameInspection], dict] | None = None
+        self.on_presentation_failure: Callable[[dict, str], None] | None = None
 
     def get(self, op_id: str) -> dict:
         row = self.store.one("SELECT * FROM operations WHERE operation_id=?", (op_id,))
@@ -111,12 +117,20 @@ class Operations:
                 mission = self.store.one("SELECT status FROM missions WHERE mission_id=?", (op["mission_id"],))
                 prompt = self.store.one("SELECT * FROM interactions WHERE display_operation_id=?", (op["operation_id"],))
                 cap = op["capability"]
+                if cap == "ui.clear.v1" and self.store.one(
+                    """SELECT 1 FROM operations WHERE device_id=? AND connection_epoch=?
+                       AND state IN ('running','unknown') AND capability!='vision.capture.v1'""",
+                    (device_id, session.connection_epoch),
+                ):
+                    continue
                 expected = "awaiting_approval" if prompt and prompt["kind"] == "approval" else "active"
                 ready = any(c["name"] == cap and c["health"] == "ready" for c in device["capabilities"])
                 if not ready or (cap != "ui.clear.v1" and mission["status"] != expected) or (
                     cap == "ui.prompt.v1" and (not prompt or prompt["state"] != "pending" or prompt["expires_at"] <= utc_now())
                 ):
                     self.transition(op, "cancelled")
+                    if self.on_presentation_failure:
+                        self.on_presentation_failure(op, "presentation_unavailable")
                     continue
                 timeout = self.settings.capture_ms if cap == CAMERA else self.settings.display_ms
                 self.store.db.execute("UPDATE operations SET state='running', dispatched_at=?, deadline_at=? WHERE operation_id=?",
@@ -168,6 +182,8 @@ class Operations:
             response = {"ok": True, "operation_id": op_id, "state": "failed" if body.error else "succeeded"}
             if body.error:
                 self.transition(op, "failed", error=body.error.model_dump(), digest=digest)
+                if self.on_presentation_failure:
+                    self.on_presentation_failure(op, "device_error")
                 return response
             if op["capability"] == CAMERA:
                 raise Problem("NO_VALID_EVIDENCE", "Complete a capture by uploading its JPEG", status=422)
