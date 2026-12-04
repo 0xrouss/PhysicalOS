@@ -23,6 +23,19 @@ En el equipo probado se leyeron las siete posiciones del B601-DM y un JPEG de mu
 
 ## Movimiento supervisado del seguidor
 
+### Guardar una referencia de reposo local
+
+Con discovery en solo lectura y los siete motores deshabilitados, deja el brazo estable en la pose que quieras conservar. Este comando comprueba la identidad emparejada, lee dos veces los siete encoders y guarda tanto las posiciones de motor usadas para las consignas como las posiciones medidas en los ejes de salida. El archivo queda en el estado local de discovery. La captura no cambia el cero de ningún motor.
+
+```sh
+REBOT_READ_APPROVED=1 uv run --locked --extra seeed-arm python -m adapters.seeed_arm.pose \
+  rebot-follower --output discovery/.state/rebot-follower-home.json
+```
+
+Para un arranque con movimiento autorizado, fija `REBOT_HOME_FILE` a ese archivo en vez de `REBOT_BASE_REFERENCE_RAD`. El adaptador comprueba el ID y la ubicación USB y usa la referencia del primer eje en `arm.home.v1`. Los otros seis valores quedan disponibles para comprobar futuras trayectorias del montaje.
+
+En el montaje de la demo, el eje de la pinza registró 2,532 rad en el motor y 2,566 rad en su encoder de salida. La diferencia entre ambas lecturas es de unos 2° y ambas son positivas. La conversión a grados no explica el signo opuesto al rango de Seeed. La configuración de LeRobot multiplica la consigna de apertura por −6 y presupone el cero del motor en su propia referencia de cierre. Estas lecturas no bastan para identificar los extremos mecánicos ni para confirmar un desfase de calibración. Verifica a la vista el sentido y las posiciones reales antes de configurar apertura y cierre. [Configuración y comprobación del cero de Seeed](https://github.com/Seeed-Projects/lerobot-robot-seeed-b601/blob/main/lerobot_robot_seeed_b601/seeed_b601_follower.py)
+
 El perfil de demostración puede mover la base alrededor de una referencia local verificada. `arm.move_joints.v1` aplica un desplazamiento de hasta 0,02 rad a la base con `{"delta_rad": 0.017}`. `arm.home.v1` con `{}` vuelve a esa misma referencia si queda a un paso. `arm.gripper.v1` admite el mismo desplazamiento en el motor de la pinza si tiene una referencia propia y un watchdog verificado. El homing de este perfil mueve sólo la base y usa la referencia existente del motor.
 
 Autoriza en la credencial del seguidor las capacidades de movimiento del manifiesto y reinicia el servidor si cambian. Tras la aprobación explícita del operador con la zona despejada y el corte de 24 V al alcance, inicia discovery con `REBOT_READ_APPROVED=1`, `REBOT_MOTION_APPROVED=1` y las referencias verificadas. `REBOT_BASE_REFERENCE_RAD` habilita la base y `REBOT_GRIPPER_REFERENCE_RAD` habilita la pinza. Puedes configurar una sola referencia para armar únicamente ese motor.
