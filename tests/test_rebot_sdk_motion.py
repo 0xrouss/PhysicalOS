@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import suppress
+from pathlib import Path
 import socket
 from types import SimpleNamespace
 
@@ -14,12 +15,14 @@ from mcp.client.streamable_http import streamable_http_client
 from physical_os.app import create_app
 from physical_os.storage import Settings, init_config
 
-from adapters.seeed_arm import discovered, sdk_worker as worker
-from adapters.seeed_arm.sdk_motion import CONTRACTS, PICK, SDKMotion
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("failure", [None, "lost_feedback", "empty_gripper"])
 def test_one_sdk_session_holds_all_axes_and_restores_the_gripper(monkeypatch, failure):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from adapters.seeed_arm import sdk_worker as worker
+
     events = []
     now = [0.0]
     monkeypatch.setattr(worker, "monotonic", lambda: now[0])
@@ -89,6 +92,10 @@ def test_one_sdk_session_holds_all_axes_and_restores_the_gripper(monkeypatch, fa
 
 
 def test_registered_sdk_pick_runs_as_one_mcp_operation(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from adapters.seeed_arm import discovered
+    from adapters.seeed_arm.sdk_motion import CONTRACTS, PICK, SDKMotion
+
     class SimulatedSDK(SDKMotion):
         def __init__(self):
             self.calls = []
