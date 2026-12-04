@@ -1,0 +1,128 @@
+import pytest
+from vision_helpers import blurred, dim, jpeg, noise_jpeg, scene, tilted
+
+from physical_os.markers import render_view_image
+from physical_os.verification import Reason, load_fixture
+from physical_os.vision import (
+    MODEL_COPY_MAX_BYTES,
+    ImageRejected,
+    decode_jpeg,
+    detect_markers,
+    model_copy,
+    verify_capture,
+)
+
+
+@pytest.fixture
+def fixture():
+    return load_fixture("three_faces_v1")
+
+
+# --- image checks (README 11.2, 18.1) ---
+
+
+def test_decode_reports_real_size_and_hash():
+    d = decode_jpeg(jpeg(scene(10)))
+    assert (d.width, d.height) == (640, 480)
+    assert len(d.sha256) == 64
+
+
+def test_corrupt_jpeg_is_rejected():
+    data = jpeg(scene(10))
+    with pytest.raises(ImageRejected) as exc:
+        decode_jpeg(data[:2] + b"\x00" * 200)
+    assert exc.value.reason is Reason.INVALID_IMAGE
+
+
+def test_non_jpeg_is_rejected():
+    with pytest.raises(ImageRejected) as exc:
+        decode_jpeg(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
+    assert exc.value.reason is Reason.INVALID_IMAGE
+
+
+def test_too_many_bytes_is_rejected_before_decode():
+    with pytest.raises(ImageRejected) as exc:
+        decode_jpeg(b"\xff\xd8" + b"\x00" * (2 * 1024 * 1024))
+    assert exc.value.reason is Reason.IMAGE_TOO_LARGE
+
+
+def test_too_many_pixels_is_rejected():
+    with pytest.raises(ImageRejected) as exc:
+        decode_jpeg(jpeg(scene(10, size=(1600, 1200))))
+    assert exc.value.reason is Reason.IMAGE_TOO_LARGE
+
+
+# --- detection on realistic captures ---
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: scene(11),
+        lambda: scene(11, size=(320, 240), px=70),
+        lambda: scene(11, px=40),
+        lambda: tilted(scene(11)),
+        lambda: blurred(scene(11)),
+        lambda: dim(scene(11)),
+    ],
+    ids=["clean", "320x240", "40px", "tilted", "blurred", "dim"],
+)
+def test_marker_detects_in_hard_captures(make):
+    assert detect_markers(decode_jpeg(jpeg(make(), quality=70)).image) == (11,)
+
+
+def test_noise_has_no_markers():
+    assert detect_markers(decode_jpeg(noise_jpeg(quality=60)).image) == ()
+
+
+# --- end to end: bytes -> verdict ---
+
+
+def test_front_capture_is_accepted(fixture):
+    r = verify_capture(render_view_image(fixture, "front"), fixture, "front", {}, set())
+    assert r.verdict.accepted
+    assert r.observation.detected_markers == (10,)
+    assert (r.width, r.height) == (640, 480)
+
+
+def test_same_bytes_twice_cannot_fill_a_second_view(fixture):
+    data = render_view_image(fixture, "side", extra_views=["front"], marker_px=120)
+    first = verify_capture(data, fixture, "side", {}, set())
+    assert first.verdict.accepted
+    again = verify_capture(data, fixture, "front", {"side": "ev1"}, {first.sha256})
+    assert again.verdict.reason is Reason.EVIDENCE_ALREADY_USED
+
+
+def test_side_capture_showing_front_is_wrong_marker(fixture):
+    r = verify_capture(render_view_image(fixture, "front"), fixture, "side", {}, set())
+    assert r.verdict.reason is Reason.WRONG_MARKER
+    assert r.verdict.to_validation()["detected_markers"] == [10]
+
+
+def test_corrupt_capture_gives_rejected_verdict_not_exception(fixture):
+    r = verify_capture(b"\xff\xd8garbage", fixture, "front", {}, set())
+    assert not r.verdict.accepted and r.verdict.reason is Reason.INVALID_IMAGE
+    assert r.sha256 is None
+
+
+def test_same_image_from_two_cameras_gives_same_result(fixture):
+    data = render_view_image(fixture, "back")
+    a = verify_capture(data, fixture, "back", {}, set())
+    b = verify_capture(data, fixture, "back", {}, set())
+    assert a == b
+
+
+# --- model copy (README 9.3) ---
+
+
+def test_small_image_is_returned_unchanged():
+    data = jpeg(scene(10))
+    assert model_copy(data) is data
+
+
+def test_big_image_is_shrunk_under_limit():
+    data = noise_jpeg(size=(1280, 960), quality=100)
+    assert len(data) > MODEL_COPY_MAX_BYTES
+    out = model_copy(data)
+    assert len(out) <= MODEL_COPY_MAX_BYTES
+    assert decode_jpeg(out).width <= 1280
