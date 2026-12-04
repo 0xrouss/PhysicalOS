@@ -924,7 +924,7 @@ uv run python -m adapters.seeed_arm.sdk_setup   # una vez: SDK DM fijado en ~/.c
 uv run physical-os demo                         # --port, --meshcat, --no-browser
 ```
 
-El navegador recibe un código de un solo uso en el fragmento de la URL, que caduca a los dos minutos, y lo cambia por el token de operador. El brazo `rebot-arm-01` es el adaptador `adapters/seeed_arm` con el modelo cinemático DM y sus 13 capacidades. Sin el SDK, la demo arranca sin el brazo y lo indica en la terminal.
+El navegador recibe un código de un solo uso en el fragmento de la URL, que caduca a los dos minutos, y lo cambia por el token de operador. El brazo `rebot-arm-01` es el adaptador `adapters/seeed_arm` con el modelo cinemático DM y sus 17 capacidades, incluida la biblioteca de gestos. Sin el SDK, la demo arranca sin el brazo y lo indica en la terminal.
 
 Con hardware, `uv run physical-os` sirve MCP, la API de dispositivos y la consola en `http://127.0.0.1:8000/`. Pega el token de `uv run physical-os token`. La pantalla muestra cada dispositivo con estado, época, transporte, datos y todas sus capacidades, el registro de acciones con resultados (fotos, cajas de detección, texto OCR, articulaciones), el brazo reBot sobre el URDF oficial animado con la telemetría del heartbeat, la transcripción de voz y la aprobación humana. Cada capacidad tiene un botón para lanzarla a mano. Las acciones manuales abren una misión de consola; cuando OpenClaw crea su misión, el servidor cancela esa sesión de consola (`superseded_by_agent`) en lugar de responder `MISSION_BUSY`. [Guía de la consola](src/physical_os/operator_assets/README.md)
 

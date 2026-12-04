@@ -10,6 +10,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 import socket
 from tempfile import TemporaryDirectory
+from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -23,7 +24,7 @@ from physical_os.app import create_app
 from physical_os.storage import Settings
 
 from . import discovered, motion
-from .sdk_motion import (CONTRACTS, DIRECTIONS, MOVE_JOINT, MOVE_POSE, MOVE_TO, NAMED_POSE,
+from .sdk_motion import (CONTRACTS, DIRECTIONS, GESTURE, MOVE_JOINT, MOVE_POSE, MOVE_TO, NAMED_POSE,
                          NUDGE, PICK, STOP, TOOL_STATE, WRIST)
 from .simulation import SimulatedMotion
 
@@ -144,7 +145,89 @@ async def exercise(url, token, device_id, *, simulated, wait_s=90):
         await run("Lee la postura final", TOOL_STATE, {})
 
 
-async def simulate(root, python):
+GESTURE_ORDER = ("home", "wave", "nod", "shake", "point_camera", "look_down", "stretch", "pick_front", "place_box",
+                 "pick_and_place")
+
+
+async def exercise_gestures(url, token, device_id, *, simulated, speed_scale=1.0, wait_s=60, names=None):
+    """Play every library gesture through MCP and time order → first motion → completion."""
+    async with (
+        httpx2.AsyncClient(headers={"Authorization": f"Bearer {token}"}, trust_env=False) as client,
+        streamable_http_client(url + "/mcp", http_client=client) as streams,
+        ClientSession(*streams) as session,
+    ):
+        async def call(tool, values):
+            reply = await session.call_tool(tool, values)
+            result = reply.structured_content
+            if reply.is_error or not result or not result.get("ok"):
+                raise ValueError(str(result or reply.content))
+            return result
+
+        async def device():
+            inventory = (await call("physical_list", {"online_only": True}))["devices"]
+            return next((item for item in inventory if item["device_id"] == device_id), None)
+
+        def joints(entry):
+            state = next((cap for cap in entry["capabilities"] if cap["name"] == discovered.STATE), {})
+            return [item["position_rad"] for item in (state.get("properties") or {}).get("joints", [])]
+
+        await session.initialize()
+        async with asyncio.timeout(20):
+            while True:
+                entry = await device()
+                if entry and any(cap["name"] == GESTURE and cap["health"] == "ready" for cap in entry["capabilities"]):
+                    break
+                await asyncio.sleep(0.1)
+        if entry["simulated"] != simulated:
+            raise ValueError("The requested device mode does not match the server identity")
+        capability = next(cap for cap in entry["capabilities"] if cap["name"] == GESTURE)
+        available = capability["input_schema"]["properties"]["name"]["enum"]
+        order = [name for name in (names or GESTURE_ORDER) if name in available]
+        order += [name for name in available if name not in order and not names]
+        mission = (await call("physical_execute", {"action": "mission.create", "idempotency_key": uuid4().hex,
+            "mode": "simulation" if simulated else "physical", "template_id": "document_three_views",
+            "fixture_id": "three_faces_v1", "goal_text": "Gestos del reBot B601-DM"}))["mission_id"]
+        print(f"MCP conectado · {device_id} · {len(available)} gestos · speed_scale={speed_scale}", flush=True)
+        measurements = []
+        for name in order:
+            arguments = {"name": name, "speed_scale": speed_scale}
+            if not simulated:
+                prompt = f"Gesto {name} a {speed_scale}× · zona despejada y corte a mano. Escribe ejecutar u omitir: "
+                if input(prompt).strip() != "ejecutar":
+                    continue
+            entry = await device()
+            before = joints(entry)
+            ordered = monotonic()
+            operation = (await call("physical_execute", {
+                "action": "capability.invoke", "idempotency_key": uuid4().hex, "mission_id": mission,
+                "device_id": device_id, "connection_epoch": entry["connection_epoch"], "capability": GESTURE,
+                "arguments": arguments}))["operation_id"]
+            moved = None
+            async with asyncio.timeout(wait_s):
+                while True:
+                    snapshot = (await call("physical_status", {"operation_id": operation, "wait_ms": 0}))["snapshot"]
+                    if moved is None and before:
+                        now = joints(await device())
+                        if now and max(abs(a - b) for a, b in zip(now, before)) > 0.002:
+                            moved = monotonic()
+                    if snapshot["state"] not in {"accepted", "running"}:
+                        break
+                    await asyncio.sleep(0.03)
+            done = monotonic()
+            if snapshot["state"] != "succeeded":
+                raise ValueError(f"Gesture {name}: {snapshot.get('error') or snapshot['state']}")
+            result = snapshot["result"]["result"]
+            row = {"name": name, "order_to_motion_ms": round((moved - ordered) * 1000) if moved else None,
+                   "adapter_start_ms": result.get("start_latency_ms"), "duration_s": result["duration_s"],
+                   "order_to_done_s": round(done - ordered, 2), "stages": result["stages"]}
+            measurements.append(row)
+            seen = f"{row['order_to_motion_ms']} ms" if moved else "—"
+            print(f"{name:15} orden→movimiento {seen:>8} · adaptador {row['adapter_start_ms']} ms · "
+                  f"gesto {row['duration_s']:.2f} s · orden→fin {row['order_to_done_s']:.2f} s", flush=True)
+        return measurements
+
+
+async def simulate(root, python, gestures_only=False, speed_scale=1.0, names=None):
     actuator = SimulatedMotion(root, python)
     device_id, device_token = "sim-rebot", token_urlsafe(32)
     with TemporaryDirectory(prefix="physicalos-rebot-sim-") as data, socket.create_server(("127.0.0.1", 0)) as listener:
@@ -167,6 +250,9 @@ async def simulate(root, python):
                     device, lambda _: discovered.joint_state(actuator.positions()), "follower", device_id,
                     "reBot B601-DM simulado", simulated=True, actuator=actuator))
                 try:
+                    if gestures_only:
+                        return await exercise_gestures(url, settings.mcp_token, device_id, simulated=True,
+                                                       speed_scale=speed_scale, names=names)
                     await exercise(url, settings.mcp_token, device_id, simulated=True)
                 finally:
                     adapter.cancel()
@@ -183,14 +269,23 @@ def main():
     mode.add_argument("--simulate", action="store_true")
     mode.add_argument("--physical", metavar="DEVICE_ID")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
+    parser.add_argument("--gestures", action="store_true", help="Play the gesture library instead of the checklist")
+    parser.add_argument("--speed-scale", type=float, default=1.0, help="Gesture speed, 0.1–1.0 of the factory speed")
+    parser.add_argument("--only", nargs="+", metavar="GESTURE", help="Play only these gestures")
     args = parser.parse_args()
     try:
         if args.simulate:
-            asyncio.run(simulate(os.environ["REBOT_SDK_ROOT"], os.environ["REBOT_SDK_PYTHON"]))
+            asyncio.run(simulate(os.environ["REBOT_SDK_ROOT"], os.environ["REBOT_SDK_PYTHON"],
+                                 gestures_only=args.gestures, speed_scale=args.speed_scale, names=args.only))
         else:
             settings = Settings.load("physical")
-            asyncio.run(exercise(args.url, settings.mcp_token, args.physical, simulated=False,
-                                 wait_s=settings.capture_ms / 1000 + 5))
+            if args.gestures:
+                asyncio.run(exercise_gestures(args.url, settings.mcp_token, args.physical, simulated=False,
+                                              speed_scale=args.speed_scale, names=args.only,
+                                              wait_s=settings.capture_ms / 1000 + 5))
+            else:
+                asyncio.run(exercise(args.url, settings.mcp_token, args.physical, simulated=False,
+                                     wait_s=settings.capture_ms / 1000 + 5))
     except (ValueError, OSError, KeyError, TimeoutError) as error:
         parser.exit(1, f"Checklist reBot: {error}\n")
 

@@ -26,7 +26,8 @@
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
         'arm.move_joint.v1': 'Turn joint', 'arm.pose.v1': 'Go to posture', 'arm.move_to.v1': 'Move to point',
         'arm.wrist_rotate.v1': 'Rotate wrist', 'arm.tool_state.v1': 'Read tool pose', 'arm.stop.v1': 'Stop arm',
-        'arm.gesture.v1': 'Gesture',
+        'arm.gesture.v1': 'Gesture', 'arm.record.v1': 'Record gesture', 'arm.replay.v1': 'Replay gesture',
+        'arm.gesture_calibrate.v1': 'Calibrate target',
     };
     const KINDS = {
         pinecone: 'PineaCam', seeed_b601_dm: 'reBot Arm B601-DM', seeed_rebot_102: 'reBot Arm 102 (leader)',
@@ -794,7 +795,8 @@
         });
         const caps = Object.fromEntries((device?.capabilities || []).map(c => [c.name, c]));
         const online = device?.status === 'online';
-        const sig = JSON.stringify([Object.values(caps).map(c => [c.name, c.health]), online, device?.connection_epoch]);
+        const sig = JSON.stringify([Object.values(caps).map(c => [c.name, c.health]), online, device?.connection_epoch,
+            caps['arm.replay.v1']?.properties?.recorded]);
         if (sig === ui.sig) return;
         ui.sig = sig;
         ui.controls.replaceChildren(...armControls(device, caps, online));
@@ -822,6 +824,14 @@
             caps['arm.state.v1'] && button('arm.state.v1', {}, 'Read joints'),
             caps['arm.tool_state.v1'] && button('arm.tool_state.v1', {}, 'Where is the tool?'));
         gestureRow(device, caps, ready, group);
+        const recorded = caps['arm.replay.v1']?.properties?.recorded || [];
+        group('Teach', 'three',
+            caps['arm.record.v1'] && form('arm.record.v1', 'Record…', { name: 'my_gesture', duration_s: 5 }),
+            recorded.map(name => button('arm.replay.v1', { name }, `▶ ${words(name)}`)),
+            caps['arm.gesture_calibrate.v1'] && [
+                button('arm.gesture_calibrate.v1', { target: 'pick', mode: 'here' }, 'Pick mark = here', 'btn', 'Store the current gripper posture as the pick_front grasp'),
+                button('arm.gesture_calibrate.v1', { target: 'box', mode: 'here' }, 'Box = here', 'btn', 'Store the current gripper posture as the place_box release'),
+                form('arm.gesture_calibrate.v1', 'Adjust target…', { target: 'pick', mode: 'offset', dx_cm: 0, dy_cm: 0, dz_cm: 0 })]);
         const grip = caps['arm.gripper.v1'];
         if (grip) {
             const props = grip.input_schema?.properties || {};

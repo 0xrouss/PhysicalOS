@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "look_down",
+  "title": "Mirar la mesa",
+  "description": "Tilt the wrist camera 60° down at the table in front of the arm and hold (hold_s adds time for a wrist photo), then park.",
+  "phrases": {"es": ["mira la mesa", "mira abajo", "mira hacia abajo"], "en": ["look down", "look at the table"]},
+  "check": {"duration_s": 3.6, "motion_s": 3.6, "peak_speed_rad_s": 2.19, "min_table_clearance_mm": 111.7, "samples": 180},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.2, "label": "look", "joints_rad": [-0.0, -1.3279, -1.4428, 1.162, 0.0, 0.0], "hold": true},
+    {"t": 2.4, "label": "hold", "joints_rad": [-0.0, -1.3279, -1.4428, 1.162, 0.0, 0.0]},
+    {"t": 3.6, "label": "rest", "pose": "home"}
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "wave",
+  "title": "Saludar",
+  "description": "Raise the gripper like a hand and wave side to side twice, then park.",
+  "phrases": {"es": ["saluda", "di hola", "saludar"], "en": ["wave", "say hi", "say hello"]},
+  "check": {"duration_s": 4.09, "motion_s": 4.09, "peak_speed_rad_s": 2.59, "min_table_clearance_mm": 111.7, "samples": 205},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.2, "label": "raise", "joints_rad": [0.0, -1.05, -1.8, -0.2, 0.0, 0.0]},
+    {"t": 1.55, "label": "wave_left", "joints_rad": [0.1, -1.05, -1.8, -0.2, 0.3, 0.0]},
+    {"t": 2.0, "label": "wave_right", "joints_rad": [-0.1, -1.05, -1.8, -0.2, -0.3, 0.0]},
+    {"t": 2.45, "label": "wave_left", "joints_rad": [0.1, -1.05, -1.8, -0.2, 0.3, 0.0]},
+    {"t": 2.75, "label": "raise", "joints_rad": [0.0, -1.05, -1.8, -0.2, 0.0, 0.0]},
+    {"t": 3.9, "label": "rest", "pose": "home"}
+  ]
+}

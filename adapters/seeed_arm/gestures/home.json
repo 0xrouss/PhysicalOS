@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "home",
+  "title": "Reposo",
+  "description": "Return to the folded, supported rest posture (also stops any held pose).",
+  "phrases": {"es": ["reposo", "descansa", "vuelve a casa", "pliégate"], "en": ["rest", "go home", "park"]},
+  "check": {"duration_s": 0.3, "motion_s": 0.3, "peak_speed_rad_s": 0.0, "min_table_clearance_mm": 111.7, "samples": 15},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 0.3, "label": "rest", "pose": "home"}
+  ]
+}

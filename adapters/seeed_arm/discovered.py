@@ -24,7 +24,7 @@ from .telemetry import JOINTS as FOLLOWER_JOINTS
 
 
 STATE = "arm.state.v1"
-TELEMETRY_S = 0.2
+TELEMETRY_S = 0.1
 CAMERA = "vision.capture.v1"
 KINDS = {"follower": REBOT_KIND, "leader": "seeed_rebot_102", "wrist": "seeed_rebot_wrist"}
 DEVICES = {

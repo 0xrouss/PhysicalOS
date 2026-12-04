@@ -33,6 +33,10 @@ Pide documentar el objeto sin fijar de antemano qué cámara verá cada cara. Re
 
 Para recuperar la misma misión después de reiniciar PhysicalOS, usa `physical_status` con su `mission_id`. Si está en `paused`, llama a `physical_execute` con `action: "mission.resume"`, el ID y una clave idempotente nueva. Comprueba las vistas guardadas y vuelve a pedir solo las pendientes con las épocas actuales. Una operación `unknown` sigue en el historial y el servidor conserva su incertidumbre.
 
+## Gestos del brazo
+
+El reBot ejecuta gestos con nombre por MCP, consola y voz. La calibración de la pieza y la caja en el venue y la checklist física de 10 minutos están en la [guía del brazo](../adapters/seeed_arm/README.md#gestos-con-nombre).
+
 ## Voz por USB
 
 La [guía de voz](../adapters/voice/README.md) incluye el ensayo en el Mac, los comandos para cargar el script del StickS3 y el feed de transcripción, decisión, acción y respuesta que consume la UI.

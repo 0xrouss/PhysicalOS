@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "name": "pick_and_place",
+  "title": "Coger y guardar",
+  "description": "Pick the object on the mark and drop it in the box in one continuous motion.",
+  "phrases": {"es": ["coge la pieza y déjala en la caja", "guarda la pieza en la caja"], "en": ["pick it and put it in the box"]},
+  "check": {"duration_s": 6.88, "motion_s": 6.88, "peak_speed_rad_s": 2.59, "min_table_clearance_mm": 20.0, "samples": 345},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 0.9, "label": "approach", "joints_rad": [-0.0, -1.7272, -1.2671, 1.1107, -0.0, 0.0001], "gripper_percent": 100},
+    {"t": 1.0, "label": "above", "joints_rad": [-0.0, -1.7272, -1.2671, 1.1107, -0.0, 0.0001], "gripper_percent": 100},
+    {"t": 1.6, "label": "lower", "joints_rad": [0.0, -1.8086, -1.1084, 0.8705, -0.0, 0.0001], "gripper_percent": 100},
+    {"t": 2.2, "label": "close", "joints_rad": [0.0, -1.8086, -1.1084, 0.8705, -0.0, 0.0001], "gripper_percent": 0},
+    {"t": 2.7, "label": "lift", "joints_rad": [-0.0, -1.7272, -1.2671, 1.1107, -0.0, 0.0001], "gripper_percent": 0},
+    {"t": 3.6, "label": "over_box", "joints_rad": [1.1656, -1.7205, -1.5837, 1.434, -0.0, 1.1658], "gripper_percent": 0},
+    {"t": 3.7, "label": "above_box", "joints_rad": [1.1656, -1.7205, -1.5837, 1.434, -0.0, 1.1658], "gripper_percent": 0},
+    {"t": 4.2, "label": "lower_box", "joints_rad": [1.1656, -1.7289, -1.3516, 1.1934, -0.0, 1.1657], "gripper_percent": 0},
+    {"t": 4.7, "label": "release", "joints_rad": [1.1656, -1.7289, -1.3516, 1.1934, -0.0, 1.1657], "gripper_percent": 100},
+    {"t": 5.2, "label": "retract", "joints_rad": [1.1656, -1.7205, -1.5837, 1.434, -0.0, 1.1658], "gripper_percent": 100},
+    {"t": 6.2, "label": "rest", "pose": "home", "gripper_percent": 0}
+  ]
+}

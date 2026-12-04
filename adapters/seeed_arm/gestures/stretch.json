@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "name": "stretch",
+  "title": "Estirarse",
+  "description": "Stretch fully upwards, twist the wrist and lean side to side, then park.",
+  "phrases": {"es": ["estírate", "despereza", "estira"], "en": ["stretch"]},
+  "check": {"duration_s": 4.83, "motion_s": 4.83, "peak_speed_rad_s": 2.59, "min_table_clearance_mm": 111.7, "samples": 242},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.5, "label": "up", "joints_rad": [0.0, -1.35, -2.45, 0.15, 0.0, 0.0]},
+    {"t": 2.0, "label": "twist_left", "joints_rad": [0.25, -1.35, -2.45, 0.15, 0.0, 0.6]},
+    {"t": 2.6, "label": "twist_right", "joints_rad": [-0.25, -1.35, -2.45, 0.15, 0.0, -0.6]},
+    {"t": 3.9, "label": "rest", "pose": "home"}
+  ]
+}

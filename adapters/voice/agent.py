@@ -27,7 +27,9 @@ CAPABILITIES = {
     "arm.nudge.v1": ("mover el brazo por pasos", "nudge the arm"),
     "arm.home.v1": ("volver a la posición inicial", "return home"),
     "arm.gripper.v1": ("accionar la pinza", "operate the gripper"),
+    "arm.gesture.v1": ("hacer gestos", "perform gestures"),
 }
+GESTURE = "arm.gesture.v1"
 
 
 def normalized(text):
@@ -129,8 +131,44 @@ def supports(device, name, arguments):
     return False
 
 
+def gesture_choice(text, devices):
+    """Match the longest gesture phrase that a ready arm declares in its gesture catalog."""
+    words = normalized(text)
+    best = None
+    for device in devices:
+        for cap in device["capabilities"]:
+            if cap["name"] != GESTURE or cap["health"] != "ready":
+                continue
+            for gesture in (cap.get("properties") or {}).get("gestures", []):
+                for phrase in [gesture["name"].replace("_", " "), *(p for group in (gesture.get("phrases") or {}).values()
+                                                                   for p in group)]:
+                    key = normalized(phrase)
+                    if re.search(rf"\b{re.escape(key)}\b", words) and (best is None or len(key) > best[0]):
+                        best = (len(key), dict(capability=GESTURE, device_id=device["device_id"],
+                                               arguments={"name": gesture["name"]}))
+    return best and best[1]
+
+
+def gesture_options(devices):
+    options = {}
+    for device in devices:
+        for cap in device["capabilities"]:
+            if cap["name"] != GESTURE or cap["health"] != "ready":
+                continue
+            for gesture in (cap.get("properties") or {}).get("gestures", []):
+                said = ", ".join((gesture.get("phrases") or {}).get("es", [])[:2])
+                intent = f"gesture {gesture['name']}" + (f" ({said})" if said else "")
+                options.setdefault(intent, []).append({
+                    "device_id": device["device_id"], "connection_epoch": device["connection_epoch"],
+                    "capability": GESTURE, "arguments": {"name": gesture["name"]},
+                })
+    return options
+
+
 def offline_choice(text, devices):
     """Recognize the fixed demo prompts using the live provider declarations."""
+    if gesture := gesture_choice(text, devices):
+        return gesture
     words = normalized(text)
     if re.search(r"foto|photo|picture", words):
         name, arguments = "vision.capture.v1", {"target_view": "front"}
@@ -169,7 +207,9 @@ async def llm_choice(text, devices):
         "{\"target_view\":\"front\"}, with side or back if requested. A question like What do you see or "
         "Qué ves requests vision.detect.v1 with {\"source\":\"frame\"}. For arm.nudge.v1 use the requested "
         "direction and cm=1 if the distance is unspecified. For arm.gripper.v1 use action=open if the "
-        "schema accepts it and opening was requested. Never guess arm direction, "
+        "schema accepts it and opening was requested. For a named arm gesture (wave, nod, shake, stretch, rest, look "
+        "down, point at the camera, pick up the part, put it in the box) use arm.gesture.v1 with the matching name "
+        "from its enum. Never guess arm direction, "
         "movement limits, calibration, a coordinate transform, or a camera observation. Return JSON with "
         "capability and arguments, or {\"capability\":null,\"arguments\":{}} if you cannot choose. The bridge selects "
         "a provider. Include device_id only when the speaker says an exact device ID from the inventory. "
@@ -244,6 +284,8 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
             "unless the user requests another view. For a scene description use vision.detect.v1 "
             "with source=frame. When advertised, use arm.nudge.v1 with the requested direction and "
             "cm=1 if no distance was specified, or arm.gripper.v1 with action=open to open the gripper. "
+            "For a named arm gesture (saluda, señala la cámara, coge la pieza, déjala en la caja, asiente, niega, "
+            "estírate, mira la mesa, reposo) use arm.gesture.v1 with the matching name from its enum. "
             "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
             "Keep the supplied mission unchanged."
         )
@@ -306,11 +348,13 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             ]
             for intent, (name, arguments) in templates.items()
         }
+        options.update(gesture_options(devices))
         goal = (
             "Choose the requested operation from the available calls below. If explicitly requested, "
             "call physical_os__physical_execute once with the chosen call fields plus "
             f"action=capability.invoke, mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke. "
             "Only change the example view or movement direction if the transcript asks for one. "
+            "Arm gestures are listed as 'gesture <name> (example phrases)'; pass their arguments unchanged. "
             "Do not call inventory or status tools. If unclear, ask without acting. "
             "After the tool returns, say a short acknowledgement and stop.\n"
             "Available calls: " + json.dumps(options, separators=(",", ":"))
@@ -339,6 +383,7 @@ def result_reply(snapshot, language, mode):
         "arm.move_joints.v1": ("Movimiento completado.", "Movement completed."),
         "arm.nudge.v1": ("Movimiento completado.", "Movement completed."),
         "arm.gripper.v1": ("Acción de la pinza completada.", "Gripper action completed."),
+        GESTURE: ("Gesto completado.", "Gesture completed."),
     }
     es, en = replies.get(name, ("Acción completada.", "Action completed."))
     if mode == "simulation":
