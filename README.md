@@ -752,6 +752,8 @@ Para el primer extra, elegir una sola función validada, como pronunciar una ins
 
 dimOS ofrece capacidades y acceso MCP que podemos reutilizar. Añadir un robot sólo si existe una rutina fiable, disponible y útil para la misma misión. Registrar exactamente qué hardware y configuración se han probado. La presencia de un modelo de robot en un tutorial no garantiza que estén disponibles su variante, compute o accesorios en el evento. [S3]
 
+El [adaptador del reBot B601-DM](adapters/seeed_arm/README.md) expone el estado del puente USB-CAN en macOS y permite leer telemetría Damiao en modo escucha.
+
 No implementar manipulación libre ni comandos directos de motores como parte de esta primera entrega.
 
 ## 14. Interfaz de producto
