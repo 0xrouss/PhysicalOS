@@ -20,7 +20,13 @@ obsolete human instruction after a new observation has verified the needed view.
 needed, request an appropriate change in setup. Preserve the mission ID if hardware disappears.
 Once the views are verified, request approval and wait for the human decision. If you cannot
 continue, pause with a reason. Do not repeat an uncertain action automatically. Distinguish
-SIMULATED observations from physical evidence."""
+SIMULATED observations from physical evidence.
+
+Every physical_execute call takes flat fields action and idempotency_key.
+For mission.create also send template_id="document_three_views", fixture_id="three_faces_v1", goal_text, and mode.
+To guide the operator, invoke ui.prompt.v1 with arguments={"prompt":"Turn the object","choices":[{"id":"ok","label":"OK"}]}.
+To request approval, send action="mission.request_approval", mission_id and device_id with the key.
+If input validation fails, use the reported field path before retrying."""
 
 
 def execute_schema():
@@ -91,6 +97,7 @@ async def status(runtime, request: StatusInput):
         except TimeoutError:
             pass
 
+    revision = store.revision()
     media = []
     if request.include_images:
         if not evidence:
@@ -99,8 +106,21 @@ async def status(runtime, request: StatusInput):
         media.append(ImageContent(type="image", mime_type="image/jpeg", data=base64.b64encode(photo).decode("ascii")))
     return {
         "schema_version": 1, "ok": True, "snapshot": snapshot, "events": events, "next_event_id": cursor, "has_more": more,
-        "registry_revision": store.revision(), "server_time": utc_now(),
+        "registry_revision": revision, "server_time": utc_now(),
     }, media
+
+
+def validation_message(error):
+    messages = []
+    for detail in error.errors(include_url=False, include_input=False, include_context=False)[:4]:
+        path = ".".join(str(part) for part in detail["loc"])
+        if detail["type"] == "missing":
+            messages.append(f"{path} is required")
+        elif detail["type"] == "extra_forbidden":
+            messages.append(f"{path} is not allowed for this action")
+        else:
+            messages.append(f"{path} has an invalid value. {detail['msg']}" if path else detail["msg"])
+    return ". ".join(messages)[:500]
 
 
 def build_mcp(runtime):
@@ -110,9 +130,16 @@ def build_mcp(runtime):
                               input_schema=ListInput.model_json_schema(), annotations=reads),
         "physical_execute": Tool(
             name="physical_execute",
-            description="Create or control a mission, capture a view, show or clear guidance, or request human approval. "
-                        "For capability.invoke, provide mission_id, device_id, current connection_epoch, capability and arguments. "
-                        "A capture uses arguments.target_view front, side or back. A new intent needs a new idempotency_key.",
+            description="Use flat fields action and idempotency_key for every request. "
+                        "mission.create requires template_id=document_three_views, fixture_id=three_faces_v1, goal_text and mode. "
+                        "capability.invoke requires mission_id, device_id, connection_epoch, capability and arguments. "
+                        "vision.capture.v1 arguments are {target_view: front, side or back}. "
+                        "ui.display.v1 arguments are {text}. ui.prompt.v1 arguments are {prompt, choices: [{id, label}]}. "
+                        "mission.note requires mission_id and text. mission.resume requires mission_id. "
+                        "mission.pause and mission.cancel require mission_id and reason. "
+                        "mission.request_approval requires mission_id and device_id. "
+                        "interaction.cancel requires mission_id, interaction_id and reason. "
+                        "Use a fresh key for a new request.",
             input_schema=execute_schema(),
             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True),
         ),
@@ -141,7 +168,7 @@ def build_mcp(runtime):
             else:
                 raise Problem("INVALID_ARGUMENT", "Unknown tool", status=422)
         except ValidationError as error:
-            result = Problem("INVALID_ARGUMENT", error.errors(include_input=False)[0]["msg"], status=422).response()
+            result = Problem("INVALID_ARGUMENT", validation_message(error), status=422).response()
         except Problem as error:
             result = error.response()
         return CallToolResult(content=[TextContent(type="text", text=packed(result)), *media],

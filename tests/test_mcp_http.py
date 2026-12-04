@@ -33,7 +33,7 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                 while not server.started:
                     await asyncio.sleep(0.01)
             auth = {"Authorization": "Bearer " + settings.mcp_token}
-            async with httpx2.AsyncClient(headers=auth) as client, streamable_http_client(url, http_client=client) as streams:
+            async with httpx2.AsyncClient(headers=auth, trust_env=False) as client, streamable_http_client(url, http_client=client) as streams:
                 async with ClientSession(*streams) as session:
                     await session.initialize()
                     tools = {tool.name: tool for tool in (await session.list_tools()).tools}
@@ -45,6 +45,9 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                     create = dict(action="mission.create", idempotency_key="create", mode="simulation",
                                   template_id="document_three_views", fixture_id="three_faces_v1", goal_text="Test native image")
                     Draft202012Validator(tools["physical_execute"].input_schema).validate(create)
+                    invalid_create = await session.call_tool("physical_execute", {k: v for k, v in create.items() if k != "goal_text"})
+                    assert invalid_create.is_error
+                    assert "goal_text is required" in invalid_create.structured_content["error"]["message"]
                     mission = (await session.call_tool("physical_execute", create)).structured_content["mission_id"]
                     action = dict(action="capability.invoke", idempotency_key="capture", mission_id=mission,
                                   device_id=provider["device_id"], connection_epoch=provider["connection_epoch"],
