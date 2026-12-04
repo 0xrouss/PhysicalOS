@@ -56,15 +56,19 @@ OBSERVED_GRIP_SCHEMA = {**STEP, "properties": {
 
 class Motion:
     def __init__(self, open_joints, base_reference, gripper_reference=None, *, temporary_gripper_watchdog=False,
-                 factory_base_demo=False, supported_home=None, factory_loaded_axes=False):
+                 factory_base_demo=False, supported_home=None, factory_loaded_axes=False,
+                 factory_loaded_speed=BASE_DEMO_SPEED):
         self.open_joints = open_joints
         self.temporary_gripper_watchdog = temporary_gripper_watchdog
         self.factory_base_demo = factory_base_demo
         self.factory_loaded_axes = factory_loaded_axes
+        self.factory_loaded_speed = factory_loaded_speed
         self.reference = {}
         self.supported_home = supported_home is not None
         if factory_loaded_axes and not self.supported_home:
             raise ValueError("The loaded-axis factory profile requires a supported local home")
+        if not 0.08 <= factory_loaded_speed <= BASE_DEMO_SPEED:
+            raise ValueError("The loaded-axis speed must be between 0.08 and 0.22 rad/s")
         if supported_home:
             self.reference.update({joint: supported_home[joint]["motor_rad"] for joint in AXIS_LIMITS})
         if base_reference is not None:
@@ -152,7 +156,8 @@ class Motion:
         observed_grip = joint == GRIPPER_JOINT and self.supported_home and self.factory_loaded_axes
         coordinated = factory_load or observed_grip
         max_step = BASE_DEMO_STEP if factory_base else SUPPORTED_STEP if supported_axis else OBSERVED_GRIP_STEP if observed_grip else MAX_STEP
-        speed = BASE_DEMO_SPEED if factory_base or factory_load else 0.16 if observed_grip else SUPPORTED_SPEED if supported_axis else SPEED
+        speed = (self.factory_loaded_speed if factory_load else BASE_DEMO_SPEED if factory_base else
+                 0.16 if observed_grip else SUPPORTED_SPEED if supported_axis else SPEED)
         with self.open_joints() as motors:
             motor = motors[joint]
             selected = {joint: motor}
