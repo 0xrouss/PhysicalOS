@@ -1,0 +1,52 @@
+---
+name: physical-os
+description: Use the physical body exposed by the PhysicalOS MCP server - list devices, run their capabilities, ask a human to approve, and adapt when hardware disconnects.
+metadata: { "openclaw": { "requires": { "config": ["mcp.servers.physical_os"] } } }
+---
+
+# Use the PhysicalOS body
+
+PhysicalOS presents cameras, displays, buttons, arms and other USB devices as one body with three MCP tools on the `physical_os` server: `physical_list`, `physical_execute` and `physical_status`. In OpenClaw they usually appear as `physical_os__physical_list`, `physical_os__physical_execute` and `physical_os__physical_status`. You decide what to do; PhysicalOS validates, executes, observes and stores the result. Never assume a device exists, faces a direction or succeeded: read it from the server.
+
+## 1. Discover the body
+
+Call `physical_list` with `{}` (online devices only) or `{"capability": "<name>"}` to filter by an exact capability name. For each device note `device_id`, `connection_epoch`, `status`, `simulated`, `virtual` and the capabilities with their `health`. Use only capabilities whose health is `ready`. Capabilities marked `declared_by_device: true` carry their own `input_schema` and `output_schema`; build `arguments` from that schema and read `properties.description` when present. `operator-ui` is the browser console, a virtual display for humans, not hardware. Keep simulated devices and their results clearly labelled as SIMULATED when you report them.
+
+Known core capabilities: `vision.capture.v1` (`{"target_view": "front"|"side"|"back"}`), `vision.detect.v1` and `vision.ocr.v1` (`{"source": "frame"}` or `{"source": "evidence", "evidence_id": "..."}`), `ui.display.v1` (`{"text": "..."}`), `ui.prompt.v1` (`{"prompt": "...", "choices": [{"id": "ok", "label": "OK"}]}`). Arm devices declare `arm.*` capabilities such as `arm.state.v1`, `arm.nudge.v1`, `arm.gripper.v1`, `arm.pose.v1`, `arm.home.v1` and `arm.stop.v1`.
+
+## 2. Open or resume a mission
+
+Every action runs inside one mission. Every `physical_execute` call takes flat fields: `action`, a fresh `idempotency_key`, and the fields of that action.
+
+- Choose the mode before creating: `simulation` if the providers you will use report `simulated: true`, otherwise `physical`. A physical mission rejects simulated cameras and arms with `NO_VALID_EVIDENCE`, and a simulation mission rejects a physical arm.
+- Create: `{"action": "mission.create", "idempotency_key": "...", "template_id": "document_three_views", "fixture_id": "three_faces_v1", "goal_text": "<the user's goal>", "mode": "<simulation|physical>"}`.
+- If it returns `MISSION_BUSY`, an agent mission already exists. Ask the user for its ID or read it from the console, then call `physical_status` with `{"mission_id": "..."}`. If the mission is `paused`, send `mission.resume`. If its mode does not match the providers and it has no accepted views, tell the user and, with their agreement, close it with `mission.cancel` before creating a new one.
+- Record any change of plan with `mission.note` (`mission_id`, `text`), one short sentence.
+
+## 3. Run a capability
+
+1. Send `{"action": "capability.invoke", "idempotency_key": "...", "mission_id": "...", "device_id": "...", "connection_epoch": <from physical_list>, "capability": "...", "arguments": {...}}`.
+2. The reply is only `accepted` with an `operation_id`. Poll `physical_status` with `{"operation_id": "...", "wait_ms": 10000}` until the state is `succeeded`, `failed`, `cancelled` or `unknown`.
+3. Read the device result in `snapshot.result.result` and its origin in `snapshot.result.simulated`. To see a photo, call `physical_status` with `{"operation_id": "...", "include_images": true}`; it returns a native image block.
+4. Report what happened in one or two sentences, quoting the server's result. `unknown` means the outcome is uncertain: say so, observe the state, and never claim it succeeded or did not happen. Do not repeat an uncertain or failed action automatically.
+
+Use a new idempotency key for each deliberate new action; reuse a key only to retry the same request after a transport error. A key reused with other arguments returns `IDEMPOTENCY_CONFLICT`.
+
+## 4. Ask a human
+
+- Guidance (for example, "turn the object"): invoke `ui.prompt.v1` on an online display (`stick-01`, `operator-ui` or another device that lists it) with explicit choices. Then wait with `physical_status` on the mission, using `after_event_id` = the last `next_event_id` and `wait_ms` up to 10000, until an `interaction.responded` event for that interaction arrives. If the prompt becomes obsolete, send `interaction.cancel` with `mission_id`, `interaction_id` and `reason`.
+- Approval of the mission result: send `{"action": "mission.request_approval", "idempotency_key": "...", "mission_id": "...", "device_id": "<display>"}`. The server creates the approve/reject choices. Wait for the human's answer. Never approve on the human's behalf and never treat a `ui.prompt.v1` answer as approval.
+- Before an action that moves an arm, closes a gripper or writes to a device, describe the exact device, action and expected effect, and ask the human with `ui.prompt.v1` (allow/deny) unless the user has just asked for that exact action. If the answer is deny, expired or missing, do not act.
+
+## 5. React to hardware changes
+
+The body can change while you work. A mission `physical_status` returns global availability events (`device.joined`, `device.offline`, `capability.health_changed`) next to the mission's own events.
+
+- After any of those events, or an error `DEVICE_OFFLINE`, `STALE_SESSION`, `CAPABILITY_UNAVAILABLE` or `DEVICE_BUSY`, call `physical_list` again before acting. A reconnected device keeps its `device_id` but has a new `connection_epoch`; always send the current one.
+- If the device you needed disappears, keep the mission and its evidence. Choose another ready device with the same capability, ask the human to reconnect or reposition hardware, or pause with `mission.pause` and a reason that says what is missing and how to continue.
+- A new device is new capability: say what it adds and use it if it helps the goal.
+- Stop the arm with `arm.stop.v1` (`{}`) as soon as the user says stop, or when something looks unsafe. It works even while the arm is busy.
+
+## Errors
+
+Errors come back with a stable `code`, a message and whether a retry makes sense. On `INVALID_ARGUMENT`, fix the reported field path before retrying. On `MISSION_NOT_ACTIVE`, read the mission state first. On `UNAUTHORIZED`, tell the user the MCP token is missing or wrong; do not guess credentials.
