@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -303,12 +304,16 @@ async def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--simulate", action="store_true", help="Use the existing read-only peripheral fixtures")
     mode.add_argument("--simulate-dm", action="store_true", help="Run the official kinematic DM follower")
+    parser.add_argument("--meshcat", action="store_true", help="Show the simulated DM joints and jaw in MeshCat")
     parser.add_argument("--motorbridge-channel", default="PCAN_USBBUS1", choices=["PCAN_USBBUS1"])
     args = parser.parse_args()
+    if args.meshcat and not args.simulate_dm:
+        parser.error("--meshcat requires --simulate-dm")
     try:
         simulated = args.simulate or args.simulate_dm
         reader = device_reader(args.role, args.motorbridge_channel, simulated)
         actuator = None
+        view = nullcontext()
         if args.simulate_dm:
             if args.role != "follower":
                 raise ValueError("The DM model applies to the follower peripheral")
@@ -316,6 +321,10 @@ async def main():
 
             actuator = SimulatedMotion(os.environ["REBOT_SDK_ROOT"], os.environ["REBOT_SDK_PYTHON"])
             reader = lambda _: joint_state(actuator.positions())
+            if args.meshcat:
+                from .meshcat_view import preview
+
+                view = preview(actuator.root, actuator.python)
         if args.role == "follower" and not simulated and os.environ.get("REBOT_MOTION_APPROVED") == "1":
             if os.environ.get("REBOT_READ_APPROVED") != "1":
                 raise ValueError("The read-only self-test requires local approval before arming movement")
@@ -350,13 +359,17 @@ async def main():
                     factory_loaded_axes=os.environ.get("REBOT_FACTORY_LOADED_AXES_APPROVED") == "1",
                     factory_loaded_speed=float(os.environ.get("REBOT_FACTORY_LOADED_SPEED_RAD_S", motion.BASE_DEMO_SPEED)),
                 )
-        async with httpx.AsyncClient(
-            base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
-            headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},
-            trust_env=False, timeout=4,
-        ) as client:
-            await run(client, reader, args.role, os.environ["PHYSICAL_OS_DEVICE_ID"],
-                      os.environ["PHYSICAL_OS_DEVICE_LABEL"], simulated, actuator)
+        with view as publish:
+            if publish:
+                actuator.preview = publish
+                actuator.show()
+            async with httpx.AsyncClient(
+                base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
+                headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},
+                trust_env=False, timeout=4,
+            ) as client:
+                await run(client, reader, args.role, os.environ["PHYSICAL_OS_DEVICE_ID"],
+                          os.environ["PHYSICAL_OS_DEVICE_LABEL"], simulated, actuator)
     except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"reBot configuration error: {error}\n")
     except httpx.HTTPStatusError as error:

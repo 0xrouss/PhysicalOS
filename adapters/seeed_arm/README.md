@@ -122,7 +122,18 @@ Con las rutas `REBOT_SDK_ROOT` y `REBOT_SDK_PYTHON` del SDK DM configuradas, est
 uv run --locked python -m adapters.seeed_arm.rehearsal --simulate
 ```
 
-Para dejar el brazo disponible a OpenClaw o a la UI, ejecuta `uv run --locked physical-os init`, añade al archivo de credenciales una identidad `sim-rebot` con token propio, `simulated: true`, `virtual: false` y las 13 capacidades de la tabla. Desde la raíz del repo, con las mismas rutas del SDK exportadas, inicia el servidor y el adaptador en procesos separados:
+El siguiente ejemplo prepara el entorno desde cero con rutas locales fuera del checkout de PhysicalOS.
+
+```sh
+export REBOT_SDK_ROOT=/ruta/local/reBotArm_control_py
+git clone https://github.com/Seeed-Projects/reBotArm_control_py "$REBOT_SDK_ROOT"
+git -C "$REBOT_SDK_ROOT" checkout 131dcf2c252802be54903e3f14c3222e16ce4125
+uv venv --no-project --python 3.11 /ruta/local/rebot-sdk-venv
+export REBOT_SDK_PYTHON=/ruta/local/rebot-sdk-venv/bin/python
+uv pip install --python "$REBOT_SDK_PYTHON" 'pin==4.1.0' 'motorbridge==0.6.1' 'meshcat==0.3.2' PyYAML
+```
+
+Para dejar el brazo disponible a OpenClaw o a la UI, ejecuta `uv run --locked physical-os init`, añade al archivo de credenciales una identidad `sim-rebot` con token propio, `simulated: true`, `virtual: false` y las 13 capacidades de la tabla. Desde la raíz del repo, con las mismas rutas del SDK exportadas, inicia el servidor y el adaptador en procesos separados.
 
 ```sh
 uv run --locked physical-os serve --profile simulation
@@ -136,6 +147,8 @@ PHYSICAL_OS_DEVICE_ID=sim-rebot PHYSICAL_OS_DEVICE_LABEL="reBot simulado" \
 ```
 
 Configura OpenClaw con `http://127.0.0.1:8000/mcp` y el token MCP, distinto del token del seguidor. El simulador usa Pinocchio, el URDF DM y las mallas oficiales para calcular las poses y comprobar el plano. Reproduce el agarre como secuencia cinemática sin un modelo de contacto. Los resultados llevan `simulated: true` y la misión debe usar el modo del brazo registrado. [Configuración MCP de OpenClaw](../../README.md#163-configuración-openclaw) · [Investigación y límites](RESEARCH.md)
+
+Añade `--meshcat` al adaptador `--simulate-dm` y abre la URL local que imprime. La vista 3D sigue las seis articulaciones y las dos mordazas mientras llegan órdenes por MCP.
 
 ### Checklist física supervisada
 
