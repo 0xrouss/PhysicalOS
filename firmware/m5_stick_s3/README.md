@@ -6,29 +6,39 @@ Esta variante de la §3.3 usa MicroPython sobre el UIFlow2 2.5.5 que ya lleva la
 
 ## Preparación y pruebas
 
-```sh
-python3 -m venv .venv
-.venv/bin/pip install mpremote==1.27.0
-export MPREMOTE="$PWD/.venv/bin/mpremote"
-python3 dev/smoke.py
-```
-
-Conecta el StickS3 mediante un cable USB-C de datos y usa `"$MPREMOTE" connect list` para obtener `PUERTO`. Esta prueba de pantalla y botones funciona sin Wi-Fi.
+Desde la raíz del repositorio, prueba el cliente HTTP del firmware en el servidor real con una pantalla simulada:
 
 ```sh
-"$MPREMOTE" connect PUERTO resume + run dev/check_buttons.py
+uv sync --group dev
+uv run python firmware/m5_stick_s3/dev/smoke.py
 ```
 
-Copia `config.example.json` a `config.json` y rellena la red de 2,4 GHz, la URL HTTP del Mac en la LAN (incluido el puerto), el ID y su token de dispositivo. Deja `wifi_password` vacío si el punto de acceso es abierto, incluso cuando tenga un portal de invitados. `config.json` está excluido de Git y el script lo copia por USB a la placa. Apunta la URL a un puerto libre para arrancar el simulador local.
+La prueba cubre mensajes, confirmación y cancelación de un prompt, aprobación de tres vistas verificadas, rechazo de una respuesta de revisión antigua y renovación de época. Para ensayar desde una terminal con MCP y sin StickS3, usa [Desarrollo sin hardware](../../README.md#desarrollo-sin-hardware).
+
+## Despliegue en StickS3
+
+Conecta el StickS3 mediante un cable USB-C de datos y usa `uv run --with mpremote==1.27.0 mpremote connect list` para obtener `PUERTO`. Esta prueba de pantalla y botones funciona sin Wi-Fi:
 
 ```sh
-dev/diagnose.sh PUERTO
+uv run --with mpremote==1.27.0 mpremote connect PUERTO resume + run firmware/m5_stick_s3/dev/check_buttons.py
 ```
 
-Espera `DEV heartbeat OK` y `DEV displayed approval`, luego pulsa **B** con **Approve** seleccionado. El simulador debe imprimir `DEV response review approve`. Pulsa Ctrl-C para terminar el ensayo. Para conectarlo a Physical OS, configura la URL y el token de ese servidor y ejecuta `dev/deploy.sh PUERTO`.
+Provisiona `stick-01` en el archivo de dispositivos del servidor con su token propio, `simulated: false`, `virtual: false` y las tres capacidades de pantalla. `physical-os init` incluye esta identidad física. Copia `config.example.json` a `config.json` dentro de esta carpeta con permisos 0600. Rellena la red de 2,4 GHz, la URL HTTP del Mac en la LAN (incluido el puerto), el ID y su token. Deja `wifi_password` vacío si el punto de acceso es abierto. `config.json` está excluido de Git y el script lo copia por USB a la placa.
+
+```sh
+uv run physical-os serve --profile physical --host 0.0.0.0
+```
+
+En otra terminal:
+
+```sh
+uv run --with mpremote==1.27.0 sh firmware/m5_stick_s3/dev/deploy.sh PUERTO
+```
+
+Cuando aparezca `Registered stick-01 epoch …`, consulta el registro por MCP y envía un prompt desde una misión activa. Pulsa **B** para enviar la opción seleccionada y verifica el evento `interaction.responded` en `physical_status`.
 
 ## Verificación en la unidad física
 
-La prueba USB ejecutó el dibujo de `Press A and B` y agotó la ventana sin registrar pulsaciones. Por Wi-Fi, el StickS3 se registró en el simulador del Mac y confirmó el heartbeat, una instrucción, una petición, su cancelación y la pantalla de aprobación. La prueba con una pulsación física y su respuesta HTTP sigue pendiente.
+En una prueba anterior, el StickS3 se registró por Wi-Fi con un receptor de prueba del Mac y confirmó el heartbeat, una instrucción, una petición, su cancelación y la pantalla de aprobación. La prueba USB ejecutó el dibujo de `Press A and B` y agotó la ventana sin registrar pulsaciones. Quedan pendientes la ejecución física con el servidor real y una respuesta HTTP originada por una pulsación física.
 
 El transporte del adaptador es HTTP por Wi-Fi. Si una red de invitados bloquea el tráfico entre el StickS3 y el Mac, conecta ambos a una red de 2,4 GHz que permita comunicación entre clientes. Para registrarse por USB haría falta añadir un transporte serie en el StickS3 y un puente al servidor HTTP en el Mac.

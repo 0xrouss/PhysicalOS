@@ -58,11 +58,8 @@ class ApiError(Exception):
 
 
 def error_code(payload):
-    while isinstance(payload, dict):
-        if isinstance(payload.get("code"), str):
-            return payload["code"]
-        payload = payload.get("error", payload.get("detail"))
-    return ""
+    error = payload.get("error")
+    return error.get("code", "") if isinstance(error, dict) else ""
 
 
 class Http:
@@ -78,7 +75,7 @@ class Http:
         except (OSError, ValueError, EOFError, asyncio.TimeoutError):
             raise ApiError()
         status = status if status >= 200 else 0
-        if not 200 <= status < 300 or response.get("ok") is False:
+        if not 200 <= status < 300:
             raise ApiError(status, error_code(response))
         return response
 
@@ -121,12 +118,13 @@ CAPABILITIES = ("ui.display.v1", "ui.prompt.v1", "ui.clear.v1")
 
 
 class Device:
-    def __init__(self, http, view, boot_id, device_id, label):
+    def __init__(self, http, view, boot_id, device_id, label, simulated=False):
         self.http = http
         self.view = view
         self.boot_id = boot_id
         self.device_id = device_id
         self.label = label
+        self.simulated = simulated
         self.root = "/v1/devices/" + segment(device_id)
         self.reset()
 
@@ -153,7 +151,7 @@ class Device:
         number_fields = ("connection_epoch", "heartbeat_interval_ms", "poll_interval_ms")
         if (reply.get("schema_version") != 1 or reply.get("device_id") != self.device_id
                 or reply.get("boot_id") != self.boot_id or reply.get("virtual") is not False
-                or reply.get("simulated") is not False or any(
+                or reply.get("simulated") is not self.simulated or any(
                     type(reply.get(key)) is not int or not 0 < reply[key] < (1 << 28)
                     for key in number_fields)):
             raise ApiError(400, "INVALID_REGISTRATION")
@@ -251,8 +249,7 @@ class Device:
             identifier = args.get("interaction_id")
             if not isinstance(identifier, str):
                 return self.invalid("Expected an interaction ID")
-            self.clear(identifier)
-            return {"result": {"displayed": True, "interaction_id": identifier}}
+            return {"result": {"cleared": self.clear(identifier), "interaction_id": identifier}}
         if capability == "ui.display.v1" and isinstance(args.get("text"), str):
             self.presentation = self.response = None
             self.view.show(args["text"], [])
@@ -289,6 +286,8 @@ class Device:
         if self.presentation and self.presentation["interaction_id"] == identifier:
             self.presentation = self.response = None
             self.view.status("Ready")
+            return True
+        return False
 
     async def respond(self):
         if not self.presentation:
