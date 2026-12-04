@@ -259,9 +259,13 @@ async def main():
                 paired_attachment("follower")
                 return active_can.MotorBridge(args.motorbridge_channel).open_joints()
 
+            base_reference = os.environ.get("REBOT_BASE_REFERENCE_RAD")
             grip_reference = os.environ.get("REBOT_GRIPPER_REFERENCE_RAD")
-            actuator = motion.Motion(open_paired_joints, float(os.environ["REBOT_BASE_REFERENCE_RAD"]),
-                                     float(grip_reference) if grip_reference else None)
+            actuator = motion.Motion(
+                open_paired_joints, float(base_reference) if base_reference else None,
+                float(grip_reference) if grip_reference else None,
+                temporary_gripper_watchdog=os.environ.get("REBOT_GRIPPER_WATCHDOG_APPROVED") == "1",
+            )
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
             headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},

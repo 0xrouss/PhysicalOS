@@ -15,15 +15,20 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
         mode = 2
         watchdog = 2000
         enabled = False
-        trace = []
+        def __init__(self):
+            self.trace = []
 
         def damiao_get_param_u32(self, register, timeout):
             return self.mode if register == motion.MODE_REGISTER else self.watchdog
 
         def damiao_write_param_u32(self, register, value):
-            assert not self.enabled and register == motion.MODE_REGISTER
-            self.mode = value
-            self.trace.append(("mode", value))
+            assert not self.enabled
+            if register == motion.MODE_REGISTER:
+                self.mode = value
+                self.trace.append(("mode", value))
+            elif register == motion.WATCHDOG_REGISTER:
+                self.watchdog = value
+                self.trace.append(("watchdog", value))
 
         def send_force_pos(self, target, speed, current):
             assert self.mode == motion.FORCE_POS and speed <= 0.10 and current <= 0.03
@@ -42,12 +47,12 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
 
     @contextmanager
     def open_joints():
-        yield {1: motor}
+        yield {1: motor, 7: motor}
 
     def feedback(motors, timeout=0):
         if motor.enabled:
             motor.position = motor.target
-        return {1: SimpleNamespace(pos=motor.position, vel=0.0, status_code=int(motor.enabled))}
+        return {joint: SimpleNamespace(pos=motor.position, vel=0.0, status_code=int(motor.enabled)) for joint in motors}
 
     monkeypatch.setattr(motion, "read_feedback", feedback)
     actuator = motion.Motion(open_joints, 0.17)
@@ -71,3 +76,19 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
     with pytest.raises(OSError, match="firmware CAN watchdog"):
         actuator.run(motion.MOVE, {"delta_rad": 0.017})
     assert motor.trace == []
+
+    gripper = motion.Motion(open_joints, 0.17, 0.17, temporary_gripper_watchdog=True)
+    assert gripper.available() == {motion.GRIPPER}
+    monkeypatch.setattr(motion, "read_feedback", feedback)
+    assert gripper.run(motion.GRIPPER, {"delta_rad": 0.008})["position_rad"] == pytest.approx(0.178)
+    assert motor.trace[0] == ("watchdog", 2000)
+    assert motor.trace[-3:] == ["disable", ("mode", 2), ("watchdog", 0)]
+
+    def disable_unconfirmed(motors, timeout=0):
+        return {} if "disable" in motor.trace else feedback(motors, timeout)
+
+    motor.trace.clear()
+    monkeypatch.setattr(motion, "read_feedback", disable_unconfirmed)
+    with pytest.raises(OSError, match="Could not confirm motor disable"):
+        gripper.run(motion.GRIPPER, {"delta_rad": -0.008})
+    assert motor.watchdog == 2000
