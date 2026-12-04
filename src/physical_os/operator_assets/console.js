@@ -4,7 +4,20 @@
     const $ = selector => document.querySelector(selector);
     const VIEWS = ['front', 'side', 'back'];
     const STAGES = [['connected', 'Connected'], ['identified', 'Identified'], ['deployed', 'Adapter deployed'],
-        ['registered', 'Registered'], ['capabilities', 'Capabilities']];
+        ['registered', 'Registered'], ['capabilities', 'Capabilities live']];
+    const TRANSPORTS = { network: 'USB network', usb: 'USB', serial: 'USB serial', wifi: 'Wi-Fi' };
+    const WHO = { agent: 'OpenClaw', voice: 'Voice', operator: 'Console', system: 'System' };
+    const STATE_TEXT = { succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled', running: 'Running…', accepted: 'Starting…', unknown: 'Unknown' };
+    // Server error codes in words the room understands; the raw code stays in detail mode.
+    const ERROR_TEXT = {
+        DEVICE_OFFLINE: 'is offline. Plug it back in and try again.',
+        DEVICE_BUSY: 'is busy with another action. Try again when it finishes.',
+        CAPABILITY_UNAVAILABLE: 'cannot do that right now.',
+        UNSUPPORTED_CAPABILITY: 'does not support that action.',
+        STALE_SESSION: 'reconnected. Try again.',
+        INVALID_ARGUMENT: 'rejected those settings.',
+        NO_VALID_EVIDENCE: 'has no verified photo to use.',
+    };
     const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 4, capabilities: 5 };
     const TITLES = {
         'vision.capture.v1': 'Capture photo', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text',
@@ -13,6 +26,7 @@
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
         'arm.move_joint.v1': 'Turn joint', 'arm.pose.v1': 'Go to posture', 'arm.move_to.v1': 'Move to point',
         'arm.wrist_rotate.v1': 'Rotate wrist', 'arm.tool_state.v1': 'Read tool pose', 'arm.stop.v1': 'Stop arm',
+        'arm.gesture.v1': 'Gesture',
     };
     const KINDS = {
         pinecone: 'PineaCam', seeed_b601_dm: 'reBot Arm B601-DM', seeed_rebot_102: 'reBot Arm 102 (leader)',
@@ -76,6 +90,8 @@
         return `${Math.round(s / 3600)} h ago`;
     }
     const rad = v => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}`;
+    const words = text => { const t = String(text).replace(/[_-]+/g, ' ').trim(); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+    const tech = (...children) => el('span', { class: 'tech' }, ...children);
 
     // ---------- API ----------
     async function api(path, body) {
@@ -135,7 +151,7 @@
                     headers: { Authorization: `Bearer ${token}` },
                 });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                link.dataset.state = 'live'; link.textContent = 'live';
+                link.dataset.state = 'live'; link.textContent = 'Live';
                 const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
                 let buffer = '';
                 while (true) {
@@ -152,7 +168,7 @@
             } catch (error) {
                 /* fall back to polling below */
             }
-            link.dataset.state = 'poll'; link.textContent = 'polling';
+            link.dataset.state = 'poll'; link.textContent = 'Reconnecting';
             await new Promise(resolve => setTimeout(resolve, 1500));
         }
     }
@@ -186,8 +202,11 @@
         return device.label.replace(/^SIMULATED\s+/i, '');
     }
     function deviceKind(device) {
-        const names = device.capabilities.map(c => c.name);
         if (device.adapter_kind === 'operator_ui') return 'operator';
+        return kindOf(device.capabilities.map(c => c.name));
+    }
+    const guessKind = text => /cam|pinecone/i.test(text) ? 'camera' : /arm|rebot/i.test(text) ? 'arm' : /stick|m5|screen/i.test(text) ? 'screen' : 'sensor';
+    function kindOf(names) {
         if (names.some(n => n.startsWith('arm.'))) return 'arm';
         if (names.includes('vision.capture.v1')) return 'camera';
         if (names.some(n => n.startsWith('ui.') || n.startsWith('audio.'))) return 'screen';
@@ -196,12 +215,9 @@
     const byId = id => S?.devices.find(d => d.device_id === id);
     function transport(device) {
         if (device.virtual) return ['Browser'];
-        if (device.simulated) {
-            const t = { network: 'USB network', usb: 'USB', serial: 'USB serial', wifi: 'Wi-Fi' }[device.transport];
-            return [t || 'Local'];
-        }
+        if (device.simulated) return [TRANSPORTS[device.transport] || 'Local'];
         const labels = [];
-        const attach = { network: 'USB network', usb: 'USB', serial: 'USB serial', wifi: 'Wi-Fi' }[device.transport];
+        const attach = TRANSPORTS[device.transport];
         if (attach) labels.push(attach);
         const peer = { host: 'Local adapter', usb: 'USB link', lan: device.transport === 'wifi' ? null : 'Wi-Fi/LAN link' }[device.peer];
         if (peer && !(attach && peer === 'Local adapter')) labels.push(peer);
@@ -209,11 +225,13 @@
     }
 
     // ---------- header ----------
+    const MISSION_TEXT = { active: 'Active', awaiting_approval: 'Awaiting approval', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled' };
     function renderHeader() {
         const profile = $('#profile');
         profile.hidden = false;
         profile.className = `profile ${S.profile}`;
-        profile.textContent = S.profile === 'simulation' ? 'SIMULATED' : 'PHYSICAL';
+        profile.textContent = S.profile === 'simulation' ? 'Simulation' : 'Hardware';
+        profile.title = S.profile === 'simulation' ? 'Simulated devices, fixture images and canned inference' : 'Real devices';
         const bar = $('#mission-bar');
         const mission = S.mission;
         const sig = JSON.stringify(mission ? [mission.mission_id, mission.status, mission.accepted_views, mission.goal_text] : null);
@@ -225,15 +243,17 @@
                 event.currentTarget.disabled = true;
                 try {
                     await api('/api/operator/control', { action, idempotency_key: crypto.randomUUID(), mission_id: mission?.mission_id, ...extra });
-                } catch (error) { toast(error.message); }
+                } catch (error) { toast(error.message, { error: true }); }
                 refreshSoon(0);
             },
         }, label);
+        const progress = done => el('span', { class: 'progress', title: `${done} of 3 views verified` },
+            VIEWS.map(v => el('i', { class: mission.accepted_views[v] ? 'on' : '' })), el('span', {}, `${done}/3 views`));
         if (!mission || ['completed', 'cancelled'].includes(mission.status)) {
             const doneViews = mission ? VIEWS.filter(v => mission.accepted_views[v]).length : 0;
-            bar.replaceChildren(
-                mission ? el('span', { class: `mission-state ${mission.status}` }, mission.status) : el('span', { class: 'mission-state' }, 'no mission'),
-                mission ? el('span', { class: 'progress' }, VIEWS.map(v => el('i', { class: mission.accepted_views[v] ? 'on' : '' })), ` ${doneViews}/3`) : '',
+            fill(bar,
+                mission ? el('span', { class: `mission-state ${mission.status}` }, MISSION_TEXT[mission.status] || words(mission.status)) : null,
+                mission ? progress(doneViews) : null,
                 el('span', { class: 'goal' }, mission ? mission.goal_text : 'Waiting for OpenClaw to start a mission'),
                 el('div', { class: 'mission-actions' }, control('New session', 'create')));
             return;
@@ -246,14 +266,14 @@
         if (mission.status === 'paused') actions.append(control('Resume', 'resume'));
         actions.append(control('Cancel', 'cancel', {}, 'btn warn'));
         bar.replaceChildren(
-            el('span', { class: `mission-state ${mission.status}` }, mission.status.replace('_', ' ')),
-            el('span', { class: 'progress' }, VIEWS.map(v => el('i', { class: mission.accepted_views[v] ? 'on' : '' })), ` ${done}/3`),
+            el('span', { class: `mission-state ${mission.status}` }, MISSION_TEXT[mission.status] || words(mission.status)),
+            progress(done),
             el('span', { class: 'goal', title: mission.goal_text }, mission.goal_text),
             actions);
     }
     function tick() {
         $('#clock').textContent = time(new Date().toISOString());
-        if (S) $('#agent-activity').textContent = S.last_agent_activity_at ? `Agent call ${ago(S.last_agent_activity_at)}` : 'No agent call yet';
+        if (S) $('#agent-activity').textContent = S.last_agent_activity_at ? `OpenClaw ${ago(S.last_agent_activity_at)}` : 'OpenClaw idle';
     }
 
     // ---------- plug & play ----------
@@ -279,28 +299,37 @@
             const sig = `${item.stage}|${item.updated_at}`;
             if (card.dataset.sig === sig) return card;
             card.dataset.sig = sig;
-            card.className = `attach ${item.stage === 'unknown' ? 'unknown' : ''} ${item.stage === 'disconnected' ? 'disconnected' : ''} ${item.stage === 'capabilities' ? 'done' : ''}`;
+            const failed = item.stage === 'error';
+            card.className = `attach ${item.stage === 'unknown' ? 'unknown' : ''} ${item.stage === 'disconnected' ? 'disconnected' : ''} ${item.stage === 'capabilities' ? 'done' : ''} ${failed ? 'failed' : ''}`;
             card.replaceChildren();
             const name = item.hardware ? item.hardware.replace(/^SIMULATED\s+/, '') : (item.product || 'USB device');
-            const transportName = { network: 'USB network', usb: 'USB', serial: 'USB serial', wifi: 'Wi-Fi' }[item.transport];
+            const via = TRANSPORTS[item.transport];
+            const sub = item.stage === 'disconnected' ? 'Unplugged'
+                : item.stage === 'unknown' ? 'New hardware, not recognised yet'
+                : item.stage === 'capabilities' ? `Ready${via ? ` · over ${via}` : ''}`
+                : `Plugged in${via ? ` over ${via}` : ''}`;
             card.append(el('div', { class: 'ident' },
-                el('b', {}, item.stage === 'disconnected' ? `${name} unplugged` : name),
-                el('span', { class: 'sub' }, [item.device_id, transportName, item.vid && `${item.vid}:${item.pid}`].filter(Boolean).join(' · ')),
-                item.hardware?.startsWith('SIMULATED') ? el('span', {}, el('span', { class: 'tag sim' }, 'SIMULATED')) : null));
+                el('span', { class: 'device-icon', html: `<svg viewBox="0 0 24 24">${ICONS[item.capabilities?.length ? kindOf(item.capabilities) : guessKind(`${name} ${item.device_id || ''}`)] || ICONS.sensor}</svg>` }),
+                el('b', {}, name),
+                el('span', { class: 'sub' }, sub),
+                tech([item.device_id, item.vid && `${item.vid}:${item.pid}`, item.hardware?.startsWith('SIMULATED') ? 'simulated' : ''].filter(Boolean).join(' · '))));
             if (item.stage === 'unknown') {
-                card.append(el('div', { class: 'note' }, 'Unknown device. Its report is ready for the learn-unknown-device skill.'));
+                card.append(el('div', { class: 'note' }, 'OpenClaw can learn this device with the learn-unknown-device skill.'));
             } else if (item.stage === 'disconnected') {
-                card.append(el('div', { class: 'note' }, 'Session closed. The server marks it offline after the heartbeat timeout.'));
+                card.append(el('div', { class: 'note' }, 'Its actions are withdrawn. The body keeps working without it.'));
             } else {
-                card.append(el('div', { class: 'stages' }, STAGES.map(([key, label], i) => {
+                card.append(el('ol', { class: 'stages', 'aria-label': 'Plug and play progress' }, STAGES.map(([key, label], i) => {
                     const k = i + 1;
                     const history = (item.history || []).find(h => h.stage === key || (key === 'deployed' && h.stage === 'deploying'));
-                    const cls = level >= k ? 'on' : Math.ceil(level) === k ? 'wait' : '';
-                    return el('div', { class: `stage ${cls} ${Math.ceil(level) === k && level >= k ? 'now' : ''}` }, label,
-                        el('small', {}, history ? `${time(history.at)}${history.detail ? ` · ${history.detail}` : ''}` : ''));
+                    const cls = level >= k ? 'on' : Math.floor(level) + 1 === k ? 'wait' : '';  // the next stage always shows it is in progress
+                    return el('li', { class: `stage ${cls} ${Math.ceil(level) === k && level >= k ? 'now' : ''}` }, el('span', { class: 'mark' }, label),
+                        el('small', { class: 'tech' }, history ? `${time(history.at)}${history.detail ? ` · ${history.detail}` : ''}` : ''));
                 })));
-                if (item.stage === 'error') card.append(el('div', { class: 'note' }, item.detail));
-                if (item.capabilities?.length) card.append(el('div', { class: 'caps' }, item.capabilities.map(c => el('span', { class: 'tag' }, c))));
+                if (failed) card.append(el('div', { class: 'note' }, item.detail || 'Setup failed.'));
+                if (item.capabilities?.length) {
+                    card.append(el('div', { class: 'caps' }, el('span', { class: 'lead' }, `${item.capabilities.length} new capabilit${item.capabilities.length === 1 ? 'y' : 'ies'}`),
+                        item.capabilities.map((c, i) => el('span', { class: 'chip', title: c, style: `animation-delay:${i * 90}ms` }, capTitle(c)))));
+                }
             }
             return card;
         }));
@@ -330,7 +359,8 @@
         const devices = [...S.devices].sort((a, b) => (a.status === 'online' ? 0 : 1) - (b.status === 'online' ? 0 : 1)
             || (a.virtual ? 1 : 0) - (b.virtual ? 1 : 0) || a.device_id.localeCompare(b.device_id));
         const now = Date.now();
-        $('#body-count').textContent = `${devices.filter(d => d.status === 'online').length} online · ${devices.length} known`;
+        const online = devices.filter(d => d.status === 'online').length;
+        $('#body-count').textContent = `${online} online${devices.length > online ? ` · ${devices.length - online} offline` : ''}`;
         const list = devices.map(device => {
             const id = device.device_id;
             const previous = lastStatus.get(id);
@@ -349,18 +379,23 @@
             const flash = flashes.get(id);
             node.className = `device ${device.status === 'online' ? '' : 'offline'} ${flash && flash.until > now ? flash.kind : ''}`;
             const busy = device.busy_resources || [];
+            const isOnline = device.status === 'online';
+            const sub = device.virtual ? 'This screen'
+                : isOnline ? transport(device).join(' · ')
+                : `Last seen ${ago(device.last_seen_at)}`;
+            const known = facts(device);
             fill(node.top,
                 el('div', { class: 'device-head' }, icon(deviceKind(device)),
-                    el('div', {}, el('div', { class: 'device-name' }, deviceName(device)), el('div', { class: 'device-id' }, id)),
-                    el('span', { class: 'status' }, device.status)),
-                el('div', { class: 'meta' },
-                    device.simulated ? el('span', { class: 'tag sim' }, 'SIMULATED') : null,
-                    device.virtual ? el('span', { class: 'tag virtual' }, 'virtual') : null,
-                    transport(device).map(t => el('span', { class: 'tag' }, t)),
-                    el('span', { class: 'tag' }, `epoch ${device.connection_epoch}`),
-                    el('span', { class: 'tag', title: device.boot_id }, `seen ${ago(device.last_seen_at)}`),
-                    busy.length ? el('span', { class: 'tag busy' }, `busy: ${busy.join(', ')}`) : null),
-                facts(device).length ? el('div', { class: 'data-row' }, facts(device).map(([k, v]) => el('div', { class: 'datum' }, el('b', {}, v), el('span', {}, k)))) : null);
+                    el('div', {}, el('div', { class: 'device-name' }, deviceShort(id)), el('div', { class: 'device-sub' }, sub)),
+                    el('span', { class: 'status' }, isOnline ? 'Online' : 'Offline')),
+                busy.length ? el('div', { class: 'busy-note' }, `Busy: ${busy.map(words).join(', ')}`) : null,
+                el('div', { class: 'meta tech' },
+                    el('span', {}, id),
+                    device.simulated ? el('span', {}, 'simulated') : null,
+                    device.virtual ? el('span', {}, 'virtual') : null,
+                    el('span', {}, `epoch ${device.connection_epoch}`),
+                    el('span', { title: device.boot_id }, `seen ${ago(device.last_seen_at)}`),
+                    known.map(([k, v]) => el('span', {}, `${k} ${v}`))));
             // Buttons are rebuilt only when they change, so a click never lands on a node replaced mid-press.
             const capsKey = JSON.stringify([device.status, device.virtual, device.connection_epoch, device.capabilities.map(c => [c.name, c.health, !!c.declared_by_device])]);
             if (node.caps.dataset.key !== capsKey) {
@@ -370,12 +405,13 @@
                     title: cap.properties?.description ? `${cap.name} · ${cap.properties.description}` : cap.name,
                     disabled: device.status !== 'online' || cap.health !== 'ready' || device.virtual,
                     onclick: () => openAction(byId(id) || device, (byId(id) || device).capabilities.find(c => c.name === cap.name) || cap),
-                }, el('span', { class: 'dot' }), capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared' }, 'declared') : null)));
+                }, capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared tech' }, 'declared') : null)));
             }
             return node;
         });
         if (!list.length) list.push(el('div', { class: 'empty' }, S.profile === 'physical'
-            ? 'No hardware yet. Plug a PineaCam, StickS3 or the reBot arm by USB.' : 'No simulated devices are online.'));
+            ? [el('b', {}, 'No hardware connected'), 'Plug a PineaCam, the StickS3 or the reBot arm into USB. It appears here on its own.']
+            : [el('b', {}, 'No devices yet'), 'Start the simulator, or type plug pinecone-02 in its terminal.']));
         sync($('#devices'), list);
         seenOnce = true;
     }
@@ -389,14 +425,13 @@
         $('#views').replaceChildren(...VIEWS.map(view => {
             const evidenceId = mission?.accepted_views?.[view];
             const evidence = mission?.evidences?.find(e => e.evidence_id === evidenceId);
-            const box = el('div', { class: `view ${evidenceId ? 'ok' : ''}` }, el('span', { class: 'label' }, `${view}${evidenceId ? ' ✓' : ''}`));
+            const box = el('div', { class: `view ${evidenceId ? 'ok' : ''}` }, el('span', { class: 'label' }, `${evidenceId ? '✓ ' : ''}${words(view)}`));
             if (evidenceId) {
                 image(evidenceId).then(img => box.prepend(el('img', { src: img.src, alt: `${view} view` }))).catch(() => {});
                 const marker = evidence?.validation?.matched_marker;
-                box.append(el('span', { class: 'marker' }, [marker !== undefined && marker !== null ? `marker ${marker}` : '', evidence ? deviceShort(evidence.device_id) : ''].filter(Boolean).join(' · ')));
-                if (evidence?.simulated) box.append(el('span', { class: 'tag sim', style: 'position:absolute;right:.5rem;top:.5rem' }, 'SIMULATED'));
+                box.append(el('span', { class: 'marker' }, [marker !== undefined && marker !== null ? `Marker ${marker}` : '', evidence ? deviceShort(evidence.device_id) : ''].filter(Boolean).join(' · ')));
             } else {
-                box.append(el('span', { class: 'pending' }, mission ? 'Pending' : 'No mission'));
+                box.append(el('span', { class: 'pending' }, mission ? 'Not verified yet' : 'No mission'));
             }
             return box;
         }));
@@ -405,8 +440,39 @@
 
     // ---------- summaries ----------
     function inner(op) { return op.result?.result ?? op.result; }
+    function failure(op) {
+        const reason = ERROR_TEXT[op.error?.code];
+        return reason ? `${deviceShort(op.device_id)} ${reason}` : (op.error?.message || op.error?.code || 'Failed');
+    }
+    function gestureName(op) {
+        const args = op.arguments || {};
+        const value = args.name ?? args.gesture ?? Object.values(args).find(v => typeof v === 'string');
+        return value === undefined ? '' : words(value);
+    }
+    // What the arm was told, in words; raw arguments and joint readings stay in detail mode.
+    function armAsked(capability, a) {
+        const deg = v => `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v)}°`;
+        switch (capability) {
+            case 'arm.nudge.v1': return a.direction ? `${words(a.direction)} ${a.cm ?? ''} cm`.replace('  ', ' ') : '';
+            case 'arm.pose.v1': return a.name ? words(a.name) : '';
+            case 'arm.move_joint.v1': return a.joint ? `J${a.joint} ${deg(a.delta_deg)}` : '';
+            case 'arm.wrist_rotate.v1': return a.delta_deg !== undefined ? `Wrist ${deg(a.delta_deg)}` : '';
+            case 'arm.gripper.v1': return a.action ? `${words(a.action)}${a.percent !== undefined ? ` ${a.percent} %` : ''}` : a.delta_rad !== undefined ? (a.delta_rad > 0 ? 'Open' : 'Close') : '';
+            case 'arm.home.v1': return 'Home';
+            case 'arm.stop.v1': return 'Stop';
+            case 'arm.move_to.v1': return ['x', 'y', 'z'].every(k => a[k] !== undefined) ? `To ${a.x}, ${a.y}, ${a.z} m` : '';
+            case 'arm.pick.v1': return a.target_id ? `Pick ${a.target_id}` : '';
+            default: return '';
+        }
+    }
+    // A capture the server refused is a failure for the audience even though the operation itself succeeded.
+    function opState(op) {
+        if (op.capability === 'vision.capture.v1' && op.state === 'succeeded' && op.validation && !op.validation.accepted) return ['failed', 'Rejected'];
+        return [op.state, STATE_TEXT[op.state] || words(op.state)];
+    }
     function summary(op) {
-        if (op.error) return op.error.message || op.error.code;
+        if (op.error) return failure(op);
+        if (op.capability === 'arm.gesture.v1') return gestureName(op);
         const args = op.arguments || {};
         const r = inner(op) || {};
         switch (op.capability) {
@@ -424,6 +490,8 @@
             default: {
                 if (Array.isArray(r.joints)) return r.joints.map(j => `J${j.joint_id} ${rad(j.position_rad)}`).join('  ');
                 if (op.capability.startsWith('arm.')) {
+                    const told = armAsked(op.capability, args);
+                    if (told) return told;
                     // Spell out what was asked, then the arm's reported state.
                     const asked = Object.entries(args).map(([k, v]) => Array.isArray(v)
                         ? `${k.replace(/_(rad|m)$/, '')} ${v.map(n => +Number(n).toFixed(3)).join(', ')}` : `${k.replace(/_/g, ' ')} ${v}`).join(' · ');
@@ -443,8 +511,8 @@
 
     // ---------- log ----------
     const EVENT_TEXT = {
-        'device.joined': e => `${deviceShort(e.device_id)} joined · epoch ${e.payload.connection_epoch}`,
-        'device.offline': e => `${deviceShort(e.device_id)} went offline${e.payload.reason ? ` (${e.payload.reason.replace(/_/g, ' ')})` : ''}`,
+        'device.joined': e => [`${deviceShort(e.device_id)} joined the body`, tech(` epoch ${e.payload.connection_epoch}`)],
+        'device.offline': e => [`${deviceShort(e.device_id)} went offline`, tech(e.payload.reason ? ` ${e.payload.reason}` : '')],
         'view.accepted': e => `View ${e.payload.view} accepted`,
         'mission.created': () => 'Mission created',
         'mission.paused': e => `Mission paused${e.payload.reason ? ` · ${e.payload.reason}` : ''}`,
@@ -454,7 +522,7 @@
         'mission.cancelled': e => `Mission cancelled${e.payload.reason ? ` · ${e.payload.reason.replace(/_/g, ' ')}` : ''}`,
         'agent.note': e => `Agent: ${e.payload.text}`,
         'interaction.responded': e => `Human answered “${e.payload.choice_id}”`,
-        'discovery.unknown': e => `Unknown USB device ${e.payload.vid || ''}:${e.payload.pid || ''} ${e.payload.product || ''}`,
+        'discovery.unknown': e => [`Unknown USB device ${e.payload.product || ''}`, tech(` ${e.payload.vid || ''}:${e.payload.pid || ''}`)],
     };
     function renderLog() {
         const ops = S.operations.map(op => ({ at: op.created_at, op }));
@@ -472,7 +540,8 @@
                 nodes.log.set(key, node);
             }
             if (item.event) {
-                node.className = `entry event-line ${node.dataset.enter ? 'enter' : ''}`;
+                const tone = { 'device.offline': 'bad', 'mission.cancelled': 'bad', 'device.joined': 'good', 'view.accepted': 'good', 'mission.completed': 'good' }[item.event.type] || '';
+                node.className = `entry event-line ${tone} ${node.dataset.enter ? 'enter' : ''}`;
                 node.replaceChildren(el('time', {}, time(item.at)), el('div', { class: 'what' }, EVENT_TEXT[item.event.type](item.event)));
                 return node;
             }
@@ -485,13 +554,13 @@
                 el('div', { class: 'what' }, capTitle(op.capability), el('span', { class: 'on' }, deviceShort(op.device_id))),
                 el('div', { class: 'detail', title: summary(op) }, summary(op)),
                 el('div', { class: 'row' },
-                    el('span', { class: `who ${op.requested_by}` }, op.requested_by),
-                    el('span', { class: `state ${op.state}` }, op.state),
-                    device?.simulated ? el('span', { class: 'tag sim' }, 'SIMULATED') : null,
-                    op.finished_at && op.dispatched_at ? el('span', { class: 'tag' }, `${Math.max(0, new Date(op.finished_at) - new Date(op.created_at))} ms`) : null));
+                    el('span', { class: `who ${op.requested_by}` }, WHO[op.requested_by] || words(op.requested_by)),
+                    el('span', { class: `state ${opState(op)[0]}` }, opState(op)[1]),
+                    device?.simulated ? tech('simulated') : null,
+                    op.finished_at && op.dispatched_at ? tech(`${Math.max(0, new Date(op.finished_at) - new Date(op.created_at))} ms`) : null));
             return node;
         });
-        if (!list.length) list.push(el('li', { class: 'empty' }, 'No actions yet. Ask OpenClaw for something, or press a capability on the left.'));
+        if (!list.length) list.push(el('li', { class: 'empty' }, 'No actions yet. Ask OpenClaw, or press a capability on the left.'));
         sync($('#log'), list);
     }
 
@@ -503,17 +572,25 @@
         const items = [...fromJournal, ...extra].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).slice(-30);
         const box = $('#voice');
         if (!items.length) {
-            box.replaceChildren(el('div', { class: 'empty' }, 'Hold a button on the StickS3 and speak. The transcript and the agent’s answer appear here.'));
+            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Say something to the StickS3'), 'Hold its button and speak. What it hears and OpenClaw’s answer appear here.'));
             return;
         }
-        const role = type => type === 'voice.transcription' ? ['user', 'Heard'] : type === 'voice.response' ? ['agent', 'Agent'] : ['step', type.replace('voice.', '')];
+        const role = type => type === 'voice.transcription' ? ['user', 'Heard'] : type === 'voice.response' ? ['agent', 'OpenClaw'] : ['step', ''];
         const before = box.lastElementChild;
-        sync(box, items.map(item => {
-            if (nodes.voice.has(item.id)) return nodes.voice.get(item.id);
+        // Only the newest exchange is full size; earlier turns step back so the room reads the current one.
+        const lastUser = items.map(i => i.type).lastIndexOf('voice.transcription');
+        sync(box, items.map((item, index) => {
+            let node = nodes.voice.get(item.id);
             const [cls, label] = role(item.type);
-            const text = item.text || (item.details ? JSON.stringify(item.details) : '');
-            const node = el('div', { class: `bubble ${cls}` }, el('small', {}, `${label} · ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`), text);
-            nodes.voice.set(item.id, node);
+            if (!node) {
+                const text = item.text || (item.details ? JSON.stringify(item.details) : '');
+                node = cls === 'step'
+                    ? el('div', { class: 'turn step', title: text }, el('div', { class: 'text' }, `→ ${text}`))
+                    : el('div', { class: `turn ${cls}` }, el('div', { class: 'who-said' }, label, tech(` ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`)),
+                        el('div', { class: 'text' }, text));
+                nodes.voice.set(item.id, node);
+            }
+            node.classList.toggle('old', cls !== 'step' && index < lastUser);
             return node;
         }));
         if (box.lastElementChild !== before) box.scrollTop = box.scrollHeight;
@@ -525,7 +602,7 @@
         const arms = S.devices.filter(d => deviceKind(d) === 'arm');
         const latest = S.operations.find(op => op.capability !== 'ui.prompt.v1' || op.requested_by !== 'system');
         const latestVisual = S.operations.find(op => visual(op) && op.state === 'succeeded');
-        const tabs = [['latest', 'Latest'], ['photo', 'Last photo'], ...arms.map(d => [`arm:${d.device_id}`, `${deviceName(d).split(' (')[0]} · ${d.device_id}`])];
+        const tabs = [['latest', 'Latest'], ['photo', 'Last photo'], ...arms.map(d => [`arm:${d.device_id}`, arms.length === 1 ? 'Arm' : deviceShort(d.device_id)])];
         if (selected) tabs.push(['op', 'Selected']);
         if (!tabs.some(([k]) => k === tab)) tab = 'latest';
         const tabsKey = JSON.stringify([tabs, tab]);
@@ -553,7 +630,8 @@
         }
         if (!target) {
             spotKey = '';
-            box.replaceChildren(el('div', { class: 'frame' }, el('div', { class: 'placeholder' }, 'Results appear here: photos, detections drawn on the frame, OCR text and arm motion.')));
+            box.replaceChildren(el('div', { class: 'frame' }, el('div', { class: 'placeholder' }, el('b', {}, 'Nothing has happened yet'),
+                'Photos, detected objects, read text and arm motion show up here as soon as OpenClaw, a voice command or this console acts.')));
             return;
         }
         const key = `${target.operation_id}:${target.state}:${target.interaction?.state || ''}`;
@@ -566,89 +644,105 @@
         const device = byId(op.device_id);
         const r = inner(op) || {};
         const node = el('article', { class: 'shot' });
+        const by = WHO[op.requested_by] || words(op.requested_by);
         node.append(el('div', { class: 'shot-head' },
-            el('div', {}, el('div', { class: 'eyebrow' }, `${deviceShort(op.device_id)} · ${op.requested_by}`), el('h3', {}, capTitle(op.capability))),
-            el('div', { class: 'when' }, `${time(op.created_at)} · `, el('span', { class: `state ${op.state}` }, op.state))));
+            el('div', {}, el('h3', {}, capTitle(op.capability), op.capability === 'arm.gesture.v1' && gestureName(op) ? ` · ${gestureName(op)}` : ''),
+                el('div', { class: 'by' }, `${deviceShort(op.device_id)} · asked by ${by}`, tech(` · ${op.operation_id}`))),
+            el('div', { class: 'when' }, el('span', { class: `state ${opState(op)[0]}` }, opState(op)[1]), ` · ${time(op.created_at)}`)));
         const frame = el('div', { class: 'frame' });
         node.append(frame);
         const foot = el('div', { class: 'shot-foot' });
         node.append(foot);
-        if (device?.simulated) foot.append(el('div', {}, el('span', { class: 'tag sim' }, 'SIMULATED'), ' Fixture images and canned inference results.'));
         const evidenceId = op.evidence_id || (op.arguments?.source === 'evidence' ? op.arguments.evidence_id : null);
-        const isVision = visual(op);
-        if (isVision) {
-            const canvas = el('canvas');
+        const isVision = visual(op) && !op.error;
+        if (op.error || op.state === 'failed') {
+            frame.append(el('div', { class: 'outcome failed' }, `✗ ${failure(op)}`, op.error?.code ? el('small', { class: 'tech' }, op.error.code) : null));
+        } else if (isVision) {
+            const canvas = el('canvas', { role: 'img', 'aria-label': summary(op) });
             frame.append(canvas);
             const draw = img => paint(canvas, img, op, r);
             if (evidenceId) image(evidenceId).then(draw).catch(() => draw(null));
             else draw(null);
-            if (!evidenceId && op.capability !== 'vision.capture.v1') foot.append(el('div', { class: 'muted small' }, 'Analysed a live frame on the device. The frame itself was not uploaded, so boxes are drawn on a blank canvas of the same size.'));
+            if (!evidenceId && op.capability !== 'vision.capture.v1') foot.append(el('div', { class: 'muted small' }, 'Analysed a live frame on the camera. That frame was not uploaded, so the boxes are drawn on a blank canvas of the same size.'));
         } else if (['ui.prompt.v1', 'ui.display.v1'].includes(op.capability)) {
             const args = op.arguments || {};
             const choices = (args.choices || []).map(c => el('span', { class: `choice ${op.interaction?.answer === c.id ? 'picked' : ''}` }, c.label));
             frame.append(el('div', { class: 'said' }, el('p', {}, `“${args.prompt || args.text}”`),
                 choices.length ? el('div', { class: 'choices' }, choices) : null,
-                op.interaction ? el('div', { class: 'muted' }, op.interaction.answer ? `Answered: ${op.interaction.answer}` : `Interaction ${op.interaction.state}`) : null));
+                op.interaction && !op.interaction.answer ? el('div', { class: 'muted' }, op.interaction.state === 'pending' ? 'Waiting for an answer…' : words(op.interaction.state)) : null));
         } else {
-            frame.append(el('div', { class: 'placeholder' }, op.state === 'succeeded' ? 'Completed' : op.state));
+            const text = summary(op);
+            frame.append(el('div', { class: 'outcome' }, ['running', 'accepted'].includes(op.state) ? 'Working…' : (text && !text.startsWith('{') ? text : 'Done')));
         }
-        if (op.capability === 'vision.capture.v1' && op.validation) {
+        if (op.capability === 'vision.capture.v1' && op.validation && !op.error) {
             const v = op.validation;
             foot.append(el('div', { class: `verdict ${v.accepted ? 'ok' : 'no'}` }, v.accepted
-                ? `✓ ${op.target_view} view verified · ArUco marker ${v.matched_marker}`
+                ? `✓ ${words(op.target_view)} view verified with marker ${v.matched_marker}`
                 : `✗ Not accepted: ${(v.reason || 'unverified').replace(/_/g, ' ')}`),
-                el('div', { class: 'kv' }, el('span', { class: 'tag' }, `markers seen: ${(op.detected_markers || []).join(', ') || 'none'}`),
-                    el('span', { class: 'tag' }, `${op.width}×${op.height}`), el('span', { class: 'tag' }, op.evidence_id)));
+                el('div', { class: 'kv tech' }, el('span', {}, `markers seen: ${(op.detected_markers || []).join(', ') || 'none'}`),
+                    el('span', {}, `${op.width}×${op.height}`), el('span', {}, op.evidence_id)));
         }
         if (op.capability === 'vision.ocr.v1' && r.lines) {
-            foot.append(el('div', { class: 'ocr-lines' }, r.lines.length ? r.lines.map(l => el('div', {}, l.text, el('span', {}, `${Math.round(l.score * 100)}%`))) : el('div', {}, 'No text found')));
+            foot.append(el('div', { class: 'ocr-lines' }, r.lines.length ? r.lines.map(l => el('div', {}, `“${l.text}”`, el('span', {}, `${Math.round(l.score * 100)}% sure`))) : el('div', { class: 'muted' }, 'No text found')));
         }
         if (op.capability === 'vision.detect.v1' && r.boxes) {
-            foot.append(el('div', { class: 'kv' }, r.boxes.map(b => el('span', { class: 'tag' }, `${b.label} ${Math.round(b.score * 100)}%`)), r.model ? el('span', { class: 'tag' }, r.model) : null));
+            foot.append(el('div', { class: 'found' }, r.boxes.length ? r.boxes.map(b => el('span', {}, words(b.label), el('b', {}, `${Math.round(b.score * 100)}%`))) : el('span', { class: 'muted' }, 'No objects found'),
+                r.model ? tech(r.model) : null));
         }
-        if ((!isVision && !['ui.prompt.v1', 'ui.display.v1'].includes(op.capability)) || op.error) {
-            foot.append(el('div', { class: 'muted small' }, 'Arguments'), el('pre', { class: 'json' }, JSON.stringify(op.arguments, null, 2)));
-            if (op.result || op.error) foot.append(el('div', { class: 'muted small' }, op.error ? 'Error' : 'Result'), el('pre', { class: 'json' }, JSON.stringify(op.error || r, null, 2)));
-        }
+        if (device?.simulated) foot.append(el('div', { class: 'tech' }, 'Simulated device: fixture images and canned inference results.'));
+        if (op.arguments && Object.keys(op.arguments).length) foot.append(el('pre', { class: 'json tech' }, `arguments ${JSON.stringify(op.arguments, null, 2)}`));
+        if (op.result || op.error) foot.append(el('pre', { class: 'json tech' }, `${op.error ? 'error' : 'result'} ${JSON.stringify(op.error || r, null, 2)}`));
         return node;
     }
 
+    // Fixture photos are small (640×480); the canvas is drawn at projector resolution so boxes and labels stay sharp.
     function paint(canvas, img, op, r) {
-        const width = img?.naturalWidth || r.width || op.width || 640;
-        const height = img?.naturalHeight || r.height || op.height || 480;
+        const natW = img?.naturalWidth || r.width || op.width || 640;
+        const natH = img?.naturalHeight || r.height || op.height || 480;
+        const k = Math.min(4, Math.max(1, Math.ceil(1600 / natW)));
+        const width = natW * k, height = natH * k;
         canvas.width = width; canvas.height = height;
         const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingQuality = 'high';
         if (img) ctx.drawImage(img, 0, 0, width, height);
         else {
             ctx.fillStyle = '#0a0e11'; ctx.fillRect(0, 0, width, height);
             ctx.strokeStyle = 'rgba(120,160,170,.12)'; ctx.lineWidth = 1;
-            for (let x = 0; x < width; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); }
-            for (let y = 0; y < height; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
+            for (let x = 0; x < width; x += 40 * k) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); }
+            for (let y = 0; y < height; y += 40 * k) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
         }
-        const sx = width / (r.width || width), sy = height / (r.height || height);
-        const stroke = Math.max(2, width / 260);
-        const font = Math.max(14, Math.round(width / 34));
-        ctx.font = `700 ${font}px ui-sans-serif, system-ui, sans-serif`;
-        const label = (text, x, y, color) => {
-            const w = ctx.measureText(text).width + font * 0.6;
-            ctx.fillStyle = color; ctx.fillRect(x, Math.max(0, y - font * 1.3), w, font * 1.3);
-            ctx.fillStyle = '#04140c'; ctx.fillText(text, x + font * 0.3, Math.max(font, y - font * 0.32));
+        const sx = width / (r.width || natW), sy = height / (r.height || natH);
+        // The frame is shown at roughly a third of canvas size on a 1080p projector: size strokes and labels for that.
+        const stroke = Math.max(3, width / 170);
+        const font = Math.max(18, Math.round(width / 26));
+        ctx.font = `700 ${font}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+        ctx.lineJoin = 'round';
+        const label = (text, x, y, color, ink = '#04140c') => {
+            const w = ctx.measureText(text).width + font * 0.7;
+            const h = font * 1.35;
+            const top = y - h < 0 ? y : y - h;
+            const left = Math.min(Math.max(0, x - stroke / 2), width - w);
+            ctx.fillStyle = color; ctx.fillRect(left, top, w, h);
+            ctx.fillStyle = ink; ctx.textBaseline = 'middle'; ctx.fillText(text, left + font * 0.35, top + h / 2 + 1);
+        };
+        // A dark halo under every outline keeps it visible on light and dark parts of the photo.
+        const outline = (path, color) => {
+            ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.lineWidth = stroke * 2.2; path(); ctx.stroke();
+            ctx.strokeStyle = color; ctx.lineWidth = stroke; path(); ctx.stroke();
         };
         (r.boxes || []).forEach(b => {
-            ctx.strokeStyle = '#6cf0a8'; ctx.lineWidth = stroke;
-            ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
-            label(`${b.label} ${Math.round(b.score * 100)}%`, b.x * sx, b.y * sy, '#6cf0a8');
+            outline(() => { ctx.beginPath(); ctx.rect(b.x * sx, b.y * sy, b.w * sx, b.h * sy); }, '#6cf0a8');
+            label(`${words(b.label)} ${Math.round(b.score * 100)}%`, b.x * sx, b.y * sy, '#6cf0a8');
         });
         (r.lines || []).forEach(l => {
-            ctx.beginPath();
-            l.box.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy));
-            ctx.closePath(); ctx.strokeStyle = '#5ad8ff'; ctx.lineWidth = stroke; ctx.stroke();
-            const [x, y] = l.box[0];
-            label(l.text, x * sx, y * sy, '#5ad8ff');
+            outline(() => { ctx.beginPath(); l.box.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy)); ctx.closePath(); }, '#5ad8ff');
+            // Under the text, so the label never covers what was read.
+            const left = Math.min(...l.box.map(([x]) => x)), bottom = Math.max(...l.box.map(([, y]) => y));
+            label(l.text, left * sx, bottom * sy + stroke * 1.5 + font * 1.35, '#5ad8ff', '#021018');
         });
         if (op.capability === 'vision.capture.v1' && op.validation) {
-            label(op.validation.accepted ? `✓ ${op.target_view} · marker ${op.validation.matched_marker}` : `✗ ${(op.validation.reason || '').replace(/_/g, ' ')}`,
-                font * 0.6, font * 1.9, op.validation.accepted ? '#6cf0a8' : '#ff6f61');
+            label(op.validation.accepted ? `✓ ${words(op.target_view)} · marker ${op.validation.matched_marker}` : `✗ ${(op.validation.reason || '').replace(/_/g, ' ')}`,
+                font * 0.6, font * 2, op.validation.accepted ? '#6cf0a8' : '#ff6f61', op.validation.accepted ? '#04140c' : '#1a0402');
         }
     }
 
@@ -674,9 +768,11 @@
         const arm = S.arms?.[deviceId];
         const q = jointArray(arm);
         ui.view.set(q);
+        const live = arm?.updated_at && Date.now() - new Date(arm.updated_at).getTime() < 5000;
         fill(ui.caption, el('b', {}, deviceName(device)),
-            arm?.updated_at ? `Joint state ${ago(arm.updated_at)} · URDF kinematic model · drag to orbit` : 'No joint reading yet · press Read joints',
-            device?.simulated ? el('div', {}, el('span', { class: 'tag sim' }, 'SIMULATED')) : null);
+            device?.status !== 'online' ? 'Offline · showing the last known pose'
+                : arm?.updated_at ? `${live ? 'Live joint state' : `Joint state from ${ago(arm.updated_at)}`} · drag to rotate` : 'No joint reading yet · press Read joints',
+            tech(' · URDF kinematic model'));
         if (!ui.rows) {
             ui.rows = window.ArmModel.LIMITS.map((_, i) => {
                 const marker = el('i');
@@ -685,7 +781,8 @@
                     el('span', { class: 'bar' }, marker), val) };
             });
             ui.controls = el('div', { class: 'arm-controls' });
-            ui.side.replaceChildren(el('div', { class: 'section-title' }, 'Joints'), ...ui.rows.map(r => r.node), ui.controls);
+            ui.joints = el('div', { class: 'tech', style: 'display:grid;gap:.45rem' }, el('div', { class: 'group-title' }, 'Joints'), ...ui.rows.map(r => r.node));
+            ui.side.replaceChildren(ui.controls, ui.joints);
         }
         // Joint rows update in place so live telemetry never rebuilds the buttons under the pointer.
         window.ArmModel.LIMITS.forEach(([low, high], i) => {
@@ -718,12 +815,13 @@
         const groups = [];
         const group = (title, cls, ...items) => {
             const kept = items.flat().filter(Boolean);
-            if (kept.length) groups.push(el('div', { class: 'arm-group' }, el('div', { class: 'eyebrow' }, title), el('div', { class: `jog ${cls}` }, kept)));
+            if (kept.length) groups.push(el('div', { class: 'arm-group' }, el('div', { class: 'group-title' }, title), el('div', { class: `jog ${cls}` }, kept)));
         };
         group('Safety', 'two',
             caps['arm.stop.v1'] && button('arm.stop.v1', {}, 'STOP', 'btn wide stop', 'Interrupt the current arm operation'),
             caps['arm.state.v1'] && button('arm.state.v1', {}, 'Read joints'),
             caps['arm.tool_state.v1'] && button('arm.tool_state.v1', {}, 'Where is the tool?'));
+        gestureRow(device, caps, ready, group);
         const grip = caps['arm.gripper.v1'];
         if (grip) {
             const props = grip.input_schema?.properties || {};
@@ -746,7 +844,7 @@
                 button('arm.nudge.v1', { direction, cm }, label[direction] || direction)));
         }
         group('Named pose', 'three', enumOf('arm.pose.v1', 'name').map(name =>
-            button('arm.pose.v1', { name }, name.replace(/_/g, ' '))));
+            button('arm.pose.v1', { name }, words(name))));
         const wrist = caps['arm.wrist_rotate.v1'];
         const turn = caps['arm.move_joint.v1'];
         const deg = spec => Math.min(10, spec?.maximum ?? 10);
@@ -784,17 +882,40 @@
                 : form('arm.pick.v1', 'Pick target…', {})));
         return groups;
     }
+    // arm.gesture.v1: one named button per gesture the adapter enumerates in its input_schema.
+    // Labels come from properties.gestures ([{name,label}] or names) when the adapter provides them.
+    function gestureRow(device, caps, ready, group) {
+        const cap = caps['arm.gesture.v1'];
+        if (!cap) return;
+        const props = cap.input_schema?.properties || {};
+        const field = ['name', 'gesture', 'id'].find(k => props[k]?.enum) || Object.keys(props).find(k => props[k]?.enum);
+        const declared = cap.properties?.gestures;
+        const labelOf = Object.fromEntries((Array.isArray(declared) ? declared : []).map(g => typeof g === 'string' ? [g, words(g)] : [g.name ?? g.id, g.label ?? words(g.name ?? g.id)]));
+        const names = field ? props[field].enum : Object.keys(labelOf);
+        if (!names.length) return group('Gestures', 'gestures', el('button', { class: 'btn', type: 'button', disabled: !ready('arm.gesture.v1'),
+            onclick: () => openAction(device, cap) }, 'Play a gesture…'));
+        const key = field || 'name';
+        group('Gestures', 'gestures', names.map(name => el('button', {
+            class: 'btn', type: 'button', disabled: !ready('arm.gesture.v1'), title: `arm.gesture.v1 {"${key}":"${name}"}`,
+            onclick: event => {
+                const b = event.currentTarget;
+                b.classList.add('running');
+                invoke(device, 'arm.gesture.v1', { [key]: name }).catch(() => {}).finally(() => setTimeout(() => b.classList.remove('running'), 1200));
+            },
+        }, labelOf[name] || words(name))));
+    }
     function lastResult(deviceId, capability) {
         const op = S.operations.find(o => o.device_id === deviceId && o.capability === capability && o.state === 'succeeded');
         return op?.result?.result;
     }
 
     // ---------- actions ----------
-    function toast(message) {
+    function toast(message, { error = false, title } = {}) {
         const card = $('#prompt');
         if (!card.hidden && card.dataset.mode === 'prompt') return;
         card.dataset.mode = 'toast';
-        $('#prompt-kind').textContent = 'Notice';
+        card.classList.toggle('error', error);
+        $('#prompt-kind').textContent = title || (error ? 'Action failed' : 'Notice');
         $('#prompt-text').textContent = message;
         $('#prompt-choices').replaceChildren();
         card.hidden = false;
@@ -810,7 +931,9 @@
             refreshSoon(0);
             return result;
         } catch (error) {
-            toast(`${capTitle(capability)} on ${device.device_id}: ${error.message}`);
+            const reason = ERROR_TEXT[error.code];
+            toast(reason ? `${deviceShort(device.device_id)} ${reason}` : `${capTitle(capability)} on ${deviceShort(device.device_id)}: ${error.message}`,
+                { error: true, title: `${capTitle(capability)} failed` });
             throw error;
         }
     }
@@ -843,7 +966,7 @@
             input = el('textarea', { id }, JSON.stringify(schema.default ?? null, null, 2));
             read = () => JSON.parse(input.value);
         }
-        return { node: el('label', { for: id }, name.replace(/_/g, ' '), input, help ? el('span', { class: 'help' }, help) : null), read: () => [name, read()] };
+        return { node: el('label', { for: id }, words(name), input, help ? el('span', { class: 'help' }, help) : null), read: () => [name, read()] };
     }
 
     function builtinFields(device, cap) {
@@ -875,7 +998,7 @@
     let current = null;
     function openAction(device, cap, preset = {}) {
         const dialog = $('#action');
-        $('#action-device').textContent = `${deviceName(device)} · ${device.device_id} · epoch ${device.connection_epoch}`;
+        fill($('#action-device'), deviceShort(device.device_id), tech(` · ${device.device_id} · epoch ${device.connection_epoch}`));
         $('#action-title').textContent = capTitle(cap.name);
         $('#action-name').textContent = cap.name;
         $('#action-error').textContent = '';
@@ -914,7 +1037,7 @@
         $('#action-name').textContent = 'mission.request_approval';
         $('#action-error').textContent = '';
         $('#action-about').textContent = 'The chosen screen shows Approve and Reject; the mission completes only on Approve.';
-        const select = el('select', { id: 'f-target' }, screens.map(d => el('option', { value: d.device_id }, `${deviceName(d)} · ${d.device_id}`)));
+        const select = el('select', { id: 'f-target' }, screens.map(d => el('option', { value: d.device_id }, deviceShort(d.device_id))));
         $('#action-fields').replaceChildren(el('label', { for: 'f-target' }, 'show it on', select));
         current = { approval: true, select };
         $('#action').showModal();
@@ -938,7 +1061,8 @@
             }
             $('#action').close();
         } catch (error) {
-            $('#action-error').textContent = error.message;
+            const reason = ERROR_TEXT[error.code];
+            $('#action-error').textContent = reason && current.device ? `${deviceShort(current.device.device_id)} ${reason}` : error.message;
         } finally {
             button.disabled = false;
         }
@@ -960,6 +1084,7 @@
         message(text) {
             const card = $('#prompt');
             card.dataset.mode = 'toast';
+            card.classList.remove('error');
             $('#prompt-kind').textContent = 'Message for the operator';
             $('#prompt-text').textContent = text;
             $('#prompt-choices').replaceChildren();
@@ -970,8 +1095,9 @@
         prompt({ text, choices, kind }, answer) {
             const card = $('#prompt');
             card.dataset.mode = 'prompt';
+            card.classList.remove('error');
             clearTimeout(toast.timer);
-            $('#prompt-kind').textContent = kind === 'approval' ? 'Human approval · operator screen' : 'The agent asks · operator screen';
+            $('#prompt-kind').textContent = kind === 'approval' ? 'Human approval needed' : 'OpenClaw asks';
             $('#prompt-text').textContent = text;
             const buttons = choices.map(choice => el('button', {
                 type: 'button', disabled: true, 'data-choice': choice.id,
@@ -988,6 +1114,20 @@
         },
         status(text) { $('#link').title = text; },
     };
+
+    // ---------- detail mode ----------
+    function setDetail(on) {
+        document.body.classList.toggle('detail', on);
+        $('#detail-toggle').setAttribute('aria-pressed', String(on));
+        try { localStorage.setItem('physical-os-detail', on ? '1' : ''); } catch (error) { /* private window */ }
+    }
+    try { setDetail(localStorage.getItem('physical-os-detail') === '1'); } catch (error) { setDetail(false); }
+    $('#detail-toggle').addEventListener('click', () => setDetail(!document.body.classList.contains('detail')));
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'd' && event.key !== 'D') return;
+        if (event.metaKey || event.ctrlKey || event.altKey || event.target.closest('input, textarea, select, dialog')) return;
+        setDetail(!document.body.classList.contains('detail'));
+    });
 
     // ---------- main ----------
     function render() {
@@ -1020,7 +1160,7 @@
         follow();
         setInterval(tick, 1000);
         setInterval(() => refreshSoon(0), 4000);
-        window.OperatorScreen.start(candidate, operatorView).catch(error => toast(`Operator screen stopped (${error.message})`));
+        window.OperatorScreen.start(candidate, operatorView).catch(error => toast(`This screen stopped answering prompts (${error.message}). Reload the page.`, { error: true, title: 'Operator screen stopped' }));
     }
 
     $('#login-form').addEventListener('submit', event => {

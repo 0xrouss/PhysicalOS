@@ -54,6 +54,7 @@
             this.shown = [...this.target];
             this.yaw = -0.9; this.pitch = 0.42; this.drag = null; this.idle = 0;
             this.trail = [];
+            this.fit = null;
             canvas.addEventListener('pointerdown', e => { this.drag = { x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch }; canvas.setPointerCapture(e.pointerId); });
             canvas.addEventListener('pointermove', e => {
                 if (!this.drag) return;
@@ -68,13 +69,33 @@
         }
         set(joints) { joints.forEach((v, i) => { if (Number.isFinite(v)) this.target[i] = v; }); }
         kick() { if (!this.running) { this.running = true; requestAnimationFrame(this.loop); } }
-        project(p, w, h) {
+        // Unit projection: screen-space metres before fitting, with mild perspective.
+        unit(p) {
             const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
             const x = p[0] * cy - p[1] * sy, y = p[0] * sy + p[1] * cy;
             const depth = y * cp + p[2] * sp;
             const up = p[2] * cp - y * sp;
-            const scale = Math.min(w * 0.9, h) * 1.05 / (1 + depth * 0.6);
-            return [w / 2 + x * scale, h * 0.88 - up * scale, depth];
+            const k = 1 / (1 + depth * 0.6);
+            return [x * k, -up * k, depth];
+        }
+        project(p) {
+            const [x, y, depth] = this.unit(p);
+            const f = this.fit;
+            return [f.ox + x * f.scale, f.oy + y * f.scale, depth];
+        }
+        // Keep the whole arm and a slice of floor in frame whatever the pose, view angle or panel size.
+        frame(fk, w, h) {
+            const pts = [...fk.points, fk.tip, ...fk.fingers.flat()].map(p => this.unit(p));
+            for (let a = 0; a < Math.PI * 2; a += Math.PI / 6) pts.push(this.unit([Math.cos(a) * 0.18, Math.sin(a) * 0.18, 0]));
+            const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+            const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
+            const top = Math.min(110, h * 0.18);
+            const scale = Math.min((w * 0.82) / Math.max(0.3, maxX - minX), (h - top - h * 0.08) / Math.max(0.3, maxY - minY));
+            const target = { scale, ox: w / 2 - (minX + maxX) / 2 * scale, oy: top + (h - top - h * 0.06) / 2 - (minY + maxY) / 2 * scale };
+            if (!this.fit || Math.abs(this.fit.w - w) > 2 || Math.abs(this.fit.h - h) > 2) this.fit = { ...target, w, h };
+            const ease = 0.04;
+            for (const key of ['scale', 'ox', 'oy']) this.fit[key] += (target[key] - this.fit[key]) * ease;
+            this.fit.w = w; this.fit.h = h;
         }
         loop(now) {
             if (!this.canvas.isConnected) { this.running = false; return; }
@@ -89,7 +110,10 @@
             if (!this.drag && now - this.idle > 4000) this.yaw += 0.0016;
             this.shown = this.shown.map((v, i) => v + (this.target[i] - v) * 0.09);
             const fk = forward(this.shown);
-            const P = p => this.project(p, w, h);
+            this.frame(fk, w, h);
+            const P = p => this.project(p);
+            const unitScale = this.fit.scale / 700;
+            const lw = v => Math.max(v * 0.5, v * unitScale);
 
             // floor rings
             ctx.lineWidth = 1;
@@ -111,7 +135,7 @@
             // shadow
             ctx.beginPath();
             fk.points.forEach((p, i) => { const [x, y] = P([p[0], p[1], 0]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
-            ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = 14; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+            ctx.strokeStyle = 'rgba(0,0,0,.45)'; ctx.lineWidth = lw(14); ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
 
             // end-effector trail
             this.trail.push(fk.tip);
@@ -130,9 +154,9 @@
 
             // links: back-to-front by depth
             const segments = [];
-            for (let i = 0; i < fk.points.length - 1; i++) segments.push({ a: fk.points[i], b: fk.points[i + 1], width: 20 - i * 1.8, i });
-            segments.push({ a: fk.wrist, b: fk.tip, width: 10, i: 7, gripper: true });
-            fk.fingers.forEach(([a, b]) => segments.push({ a, b, width: 6, i: 8, finger: true }));
+            for (let i = 0; i < fk.points.length - 1; i++) segments.push({ a: fk.points[i], b: fk.points[i + 1], width: lw(20 - i * 1.8), i });
+            segments.push({ a: fk.wrist, b: fk.tip, width: lw(10), i: 7, gripper: true });
+            fk.fingers.forEach(([a, b]) => segments.push({ a, b, width: lw(6), i: 8, finger: true }));
             segments.map(s => ({ ...s, pa: P(s.a), pb: P(s.b) }))
                 .sort((s, t) => (t.pa[2] + t.pb[2]) - (s.pa[2] + s.pb[2]))
                 .forEach(s => {
@@ -147,11 +171,12 @@
             // joints
             fk.points.slice(1, 7).forEach((p, i) => {
                 const [x, y] = P(p);
-                ctx.beginPath(); ctx.arc(x, y, 9 - i * 0.6, 0, Math.PI * 2);
+                const r = lw(9 - i * 0.6);
+                ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
                 ctx.fillStyle = '#0d1114'; ctx.fill();
                 ctx.strokeStyle = '#6cf0a8'; ctx.lineWidth = 2.5; ctx.stroke();
-                ctx.fillStyle = 'rgba(233,238,240,.75)'; ctx.font = '600 11px ui-monospace, Menlo, monospace';
-                ctx.fillText(`J${i + 1}`, x + 12, y - 8);
+                ctx.fillStyle = 'rgba(233,238,240,.7)'; ctx.font = `600 ${Math.round(Math.max(12, 13 * unitScale))}px ui-sans-serif, system-ui, sans-serif`;
+                ctx.fillText(`J${i + 1}`, x + r + 5, y - r);
             });
             requestAnimationFrame(this.loop);
         }
