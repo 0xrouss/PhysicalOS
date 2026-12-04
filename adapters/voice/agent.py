@@ -185,21 +185,32 @@ async def llm_choice(text, devices):
 
 
 async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
-    prompt = (
-        "Handle one PhysicalOS voice command. Use physical_list to select a ready provider and use its "
-        "connection_epoch. If you need a device action, invoke at most one capability using physical_execute "
-        f"with action=capability.invoke, mission_id={mission_id}, idempotency_key={turn_id}-invoke. "
-        f"Use only {'simulated' if mode == 'simulation' else 'physical'} devices. Do not change this mission "
-        "or any other mission. Use the provider's declared arguments. Never guess arm direction, movement "
-        "limits, calibration, or a coordinate transform. For a photo use vision.capture.v1 with "
-        "target_view=front unless the user specifies side/back. To describe the scene use vision.detect.v1 "
-        "with source=frame if available and report only the detections. If available use arm.nudge.v1 "
-        "with the requested direction and cm=1 for an unspecified distance; use arm.gripper.v1 "
-        "with action=open for opening if its schema accepts it. Observe operation completion "
-        "with physical_status; do not retry a command after an ambiguous failure. Reply with one short "
-        f"plain-text sentence in {language}. Use only the PhysicalOS MCP tools.\n"
-        "Voice transcript: " + json.dumps(text, ensure_ascii=False)
-    )
+    device_mode = "simulated" if mode == "simulation" else "physical"
+    if mission_id is None:
+        instructions = (
+            "Call physical_os__physical_list with online_only=true. Summarize only the "
+            f"{device_mode} devices in at most 24 words for an audio reply. Use everyday names "
+            "such as camera, arm and screen, with one or two functions per device. "
+            "Leave out device IDs, version numbers and technical capability names. This is an inventory-only turn."
+        )
+    else:
+        instructions = (
+            "Call physical_os__physical_list with online_only=true. Choose a ready "
+            f"{device_mode} provider and use its device_id and connection_epoch. "
+            "If the transcript does not explicitly request a device action, ask the speaker to clarify "
+            "and do not call physical_os__physical_execute. The examples below are capability mappings, "
+            "not commands. For a clearly requested action call physical_os__physical_execute at most once "
+            "with action=capability.invoke, "
+            f"mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke, capability and arguments. "
+            "Use the declared arguments. For a photo use vision.capture.v1 with target_view=front "
+            "unless the user requests another view. For a scene description use vision.detect.v1 "
+            "with source=frame. When advertised, use arm.nudge.v1 with the requested direction and "
+            "cm=1 if no distance was specified, or arm.gripper.v1 with action=open to open the gripper. "
+            "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
+            "Keep the supplied mission unchanged."
+        )
+    prompt = (f"{instructions}\nReply with one plain-text sentence in {language}.\n"
+              "Voice transcript: " + json.dumps(text, ensure_ascii=False))
     command = ["openclaw", "agent", "--agent", agent, "--session-key", "voice-" + turn_id,
                "--timeout", "45", "--message-file", "-", "--json"]
     if local:
@@ -222,11 +233,13 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
     if process.returncode != 0:
         raise ToolError("OpenClaw agent failed")
     result = json.loads(output)
-    payloads = result.get("result", result).get("payloads", [])
+    result = result.get("result", result)
+    payloads = result.get("payloads", [])
     reply = " ".join(item.get("text") or "" for item in payloads).strip()
     if not reply:
         raise ToolError("OpenClaw did not return a reply")
-    return reply
+    receipt = result.get("meta", {}).get("agentMeta", {}).get("terminalReceipt", {})
+    return reply, receipt.get("successfulToolNames", [])
 
 
 def result_reply(snapshot, language, mode):

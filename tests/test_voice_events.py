@@ -1,6 +1,10 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import pytest
 
 from physical_os.app import create_app
 from physical_os.storage import Settings, init_config
@@ -31,3 +35,31 @@ def test_voice_events_use_operator_auth_and_preserve_the_turn_cursor(tmp_path, m
         assert client.get(path, headers=operator, params={"after_event_id": cursor}).json() == {
             "events": [], "next_event_id": cursor, "has_more": False,
         }
+
+
+def test_openclaw_inventory_requires_a_successful_mcp_read(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    args = SimpleNamespace(profile="simulation", agent="openclaw", openclaw_agent="main", openclaw_local=True)
+    bridge = Bridge(args, None, None)
+    turn_id = str(uuid4())
+    events = []
+    tool_names = []
+
+    async def openclaw(text, language, mission_id, received_turn, agent_name, profile, local):
+        assert (text, language, mission_id) == ("¿Qué hardware tengo?", "es", None)
+        assert (received_turn, agent_name, profile, local) == (turn_id, "main", "simulation", True)
+        return "Tienes una cámara.", tool_names
+
+    async def publish(stage, text, **details):
+        events.append((stage, text, details))
+
+    monkeypatch.setattr(agent, "openclaw", openclaw)
+    with pytest.raises(agent.ToolError, match="live inventory read"):
+        asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish))
+    assert not events
+    tool_names.append("physical_os__physical_list")
+    assert asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish)) == "Tienes una cámara."
+    assert events == [("decision", "physical_list", {"backend": "openclaw"})]
