@@ -45,15 +45,24 @@ class SampleResult:
         return "OK" if self.reason is Reason.ACCEPTED else "BAD"
 
 
-def load_manifest(directory: Path) -> dict[str, str]:
-    """``manifest.json``: {"samples": {"<relative path>": "<view>" | "none"}}."""
+def read_manifest(directory: Path) -> dict:
+    """``manifest.json``: {"fixture_id": "...", "samples": {"<rel path>": "<view>" | "none"}}."""
     path = directory / "manifest.json"
-    return json.loads(path.read_text())["samples"] if path.exists() else {}
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def load_manifest(directory: Path) -> dict[str, str]:
+    return read_manifest(directory).get("samples", {})
 
 
 def check_image(
-    path: Path, fixture: Fixture, expected: str | None, annotate_dir: Path | None = None
+    path: Path,
+    fixture: Fixture,
+    expected: str | None,
+    annotate_dir: Path | None = None,
+    annotate_name: str | Path | None = None,
 ) -> SampleResult:
+    """``annotate_name`` keeps the sample's relative path, so per-device copies do not collide."""
     data = path.read_bytes()
     try:
         decoded = decode_jpeg(data)
@@ -68,34 +77,37 @@ def check_image(
     if expected not in (None, NO_MARKER):
         reason = verify_capture(data, fixture, expected, {}, set()).verdict.reason
     if annotate_dir is not None:
-        annotate_dir.mkdir(parents=True, exist_ok=True)
+        out_path = annotate_dir / (annotate_name or path.name)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         out = decoded.image.copy()
         if ids is not None:
             cv2.aruco.drawDetectedMarkers(out, corners, ids)
-        cv2.imwrite(str(annotate_dir / path.name), out)
+        cv2.imwrite(str(out_path), out)
     return SampleResult(path, expected, detected, reason, min(sides) if sides else None)
 
 
-def collect(target: Path, view: str | None = None) -> list[tuple[Path, str | None]]:
+def collect(target: Path, view: str | None = None) -> list[tuple[Path, str | None, Path]]:
+    """(path, expected, path relative to target) for every image to check."""
     if target.is_file():
-        return [(target, view)]
+        return [(target, view, Path(target.name))]
     manifest = load_manifest(target)
     if manifest:
-        return [(target / rel, expected) for rel, expected in manifest.items()]
-    return [(p, None) for p in sorted(target.rglob("*.jp*g"))]
+        return [(target / rel, expected, Path(rel)) for rel, expected in manifest.items()]
+    return [(p, None, p.relative_to(target)) for p in sorted(target.rglob("*.jp*g"))]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Check real captures against a fixture.")
     parser.add_argument("target", type=Path, help="a JPEG or a directory of JPEGs")
     parser.add_argument("--view", help="expected view for a single image (front, side, back)")
-    parser.add_argument("--fixture", default="three_faces_v1")
+    parser.add_argument("--fixture", help="default: the manifest's fixture_id, else three_faces_v1")
     parser.add_argument("--annotate", type=Path, help="write outlined copies here")
     args = parser.parse_args(argv)
-    fixture = load_fixture(args.fixture)
+    manifest_fixture = read_manifest(args.target).get("fixture_id") if args.target.is_dir() else None
+    fixture = load_fixture(args.fixture or manifest_fixture or "three_faces_v1")
     bad = 0
-    for path, expected in collect(args.target, args.view):
-        r = check_image(path, fixture, expected, args.annotate)
+    for path, expected, rel in collect(args.target, args.view):
+        r = check_image(path, fixture, expected, args.annotate, rel)
         size = f"{r.smallest_marker_px:.0f}px" if r.smallest_marker_px else "-"
         bad += r.status == "BAD"
         print(

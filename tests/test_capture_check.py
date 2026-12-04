@@ -62,3 +62,24 @@ def test_manifest_drives_directory_run(tmp_path, capsys):
 def test_cli_exit_code_reports_failures(tmp_path):
     p = write(tmp_path, "front.jpg", render_view_image(FIXTURE, "front"))
     assert main([str(p), "--view", "side"]) == 1
+
+
+def test_annotated_copies_keep_device_folders(tmp_path):
+    src = tmp_path / "samples"
+    write(src, "pinecone-01/front_1.jpg", render_view_image(FIXTURE, "front"))
+    write(src, "pinecone-02/front_1.jpg", render_view_image(FIXTURE, "front"))
+    out = tmp_path / "out"
+    assert main([str(src), "--annotate", str(out)]) == 0
+    assert (out / "pinecone-01" / "front_1.jpg").exists()
+    assert (out / "pinecone-02" / "front_1.jpg").exists()
+
+
+def test_manifest_fixture_id_is_used(tmp_path, monkeypatch):
+    import physical_os.capture_check as cc
+
+    seen = []
+    monkeypatch.setattr(cc, "load_fixture", lambda fid: seen.append(fid) or FIXTURE)
+    write(tmp_path, "a.jpg", render_view_image(FIXTURE, "front"))
+    (tmp_path / "manifest.json").write_text(json.dumps({"fixture_id": "other_v2", "samples": {"a.jpg": "front"}}))
+    main([str(tmp_path)])
+    assert seen == ["other_v2"]
