@@ -75,6 +75,119 @@
         ],
         "additionalProperties": false
       }
+    },
+    {
+      "name": "arm.move_joints.v1",
+      "self_test": "Verify a stationary and disabled base, the local travel envelope and the firmware CAN watchdog",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "delta_rad"
+        ],
+        "properties": {
+          "delta_rad": {
+            "type": "number",
+            "minimum": -0.02,
+            "maximum": 0.02
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "joint_id",
+          "position_rad",
+          "target_rad"
+        ],
+        "properties": {
+          "joint_id": {
+            "enum": [
+              1,
+              7
+            ]
+          },
+          "position_rad": {
+            "type": "number"
+          },
+          "target_rad": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "name": "arm.home.v1",
+      "self_test": "Verify the local base reference and the firmware CAN watchdog",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "joint_id",
+          "position_rad",
+          "target_rad"
+        ],
+        "properties": {
+          "joint_id": {
+            "enum": [
+              1,
+              7
+            ]
+          },
+          "position_rad": {
+            "type": "number"
+          },
+          "target_rad": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    {
+      "name": "arm.gripper.v1",
+      "self_test": "Verify a stationary and disabled gripper, the local travel envelope and the firmware CAN watchdog",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "delta_rad"
+        ],
+        "properties": {
+          "delta_rad": {
+            "type": "number",
+            "minimum": -0.02,
+            "maximum": 0.02
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "joint_id",
+          "position_rad",
+          "target_rad"
+        ],
+        "properties": {
+          "joint_id": {
+            "enum": [
+              1,
+              7
+            ]
+          },
+          "position_rad": {
+            "type": "number"
+          },
+          "target_rad": {
+            "type": "number"
+          }
+        }
+      }
     }
   ]
 }

@@ -19,7 +19,15 @@ Discovery puede generar los informes de los tres adjuntos en `discovery/.state/u
 
 El adaptador ofrece lectura y captura. Las posiciones son las devueltas por cada bus y pueden tener referencias angulares distintas entre brazos. Para aprobar la lectura en la pantalla local de PhysicalOS, abre `/`, introduce el token de operador y responde a la solicitud en esa pestaña. Si el líder enumera por USB y los siete servos no responden, verifica también su alimentación independiente de 12 V / 2 A. El USB lleva datos. [Montaje y alimentación según Seeed](https://wiki.seeedstudio.com/rebot_arm_b601_dm_lerobot/)
 
-En el equipo probado se leyeron las siete posiciones del B601-DM y un JPEG de muñeca de 1280 × 720 por MCP. El adaptador carece de comandos de movimiento, homing, calibración o teleoperación. El seguidor estaba configurado en modo POS_VEL, con protección de corriente al 80 % y `TIMEOUT` igual a cero en la pinza. El valor de velocidad de POS_VEL no impone un límite bajo de par. Hace falta un modo y un watchdog verificados antes de habilitar movimiento con este montaje.
+En el equipo probado se leyeron las siete posiciones del B601-DM y un JPEG de muñeca de 1280 × 720 por MCP. El líder quedó registrado sin alimentación y sin telemetría disponible.
+
+## Movimiento supervisado del seguidor
+
+El perfil de demostración puede mover la base alrededor de una referencia local verificada. `arm.move_joints.v1` aplica un desplazamiento de hasta 0,02 rad a la base con `{"delta_rad": 0.017}`. `arm.home.v1` con `{}` vuelve a esa misma referencia si queda a un paso. `arm.gripper.v1` admite el mismo desplazamiento en el motor de la pinza si tiene una referencia propia y un watchdog verificado. El homing de este perfil mueve sólo la base y usa la referencia existente del motor.
+
+Autoriza en la credencial del seguidor las capacidades de movimiento del manifiesto y reinicia el servidor si cambian. Tras la aprobación explícita del operador con la zona despejada y el corte de 24 V al alcance, inicia discovery con `REBOT_READ_APPROVED=1`, `REBOT_MOTION_APPROVED=1` y `REBOT_BASE_REFERENCE_RAD` fijada a la posición verificada de la base. Para habilitar el control de la pinza, configura también `REBOT_GRIPPER_REFERENCE_RAD`. El adaptador exige un watchdog CAN preexistente de 50–100 ms en cada motor que va a mover. El ensayo utilizó un límite de velocidad de 0,10 rad/s y corriente del 3 %, con una envolvente de ±0,05 rad alrededor de la referencia. Cambia a FORCE_POS en RAM y confirma la deshabilitación antes de restaurar el modo anterior. Un error bloquea el movimiento hasta reiniciar el adaptador y revisar el montaje. [Parámetros Damiao según Seeed](https://wiki.seeedstudio.com/damiao_series/)
+
+En el ensayo físico se pidieron 0,017 rad. La base recorrió 0,00725 rad antes del límite de tiempo. Al terminar se verificó el motor deshabilitado, POS_VEL restaurado y el watchdog de la base en 100 ms. La pinza del montaje tenía `TIMEOUT=0` y quedó indisponible. La calibración, el homing de todo el brazo y la teleoperación quedan fuera de este perfil.
 
 Ejecuta `uv run --locked pytest -q tests/test_seeed_rebot.py tests/test_discovery_macos.py` para ensayar el recorrido discovery → registro → lectura MCP con un brazo simulado y el decodificador UART sin hardware.
 

@@ -16,7 +16,7 @@ import numpy as np
 from discovery.macos import usb_snapshot
 from physical_os.models import CaptureArgs, Command, Registration
 
-from . import active_can, leader
+from . import active_can, leader, motion
 from .__main__ import DEVICE_ID, INPUT_SCHEMA, post
 from .telemetry import JOINTS as FOLLOWER_JOINTS
 
@@ -53,6 +53,23 @@ def joint_state(positions):
     return {"joints": samples, "missing_joints": [joint for joint in positions if positions[joint] is None]}
 
 
+def paired_attachment(role):
+    connection = os.environ["REBOT_USB_CONNECTION"]
+    port = os.environ["PHYSICAL_OS_DEVICE_PORT"]
+    snapshot = usb_snapshot()
+    current = snapshot.get(connection)
+    if (current is None or current.name != port
+            or (current.transport, current.vid, current.pid, current.product) != DEVICES[role]):
+        raise OSError("The paired reBot USB attachment has changed")
+    # PCBUSB channel numbers are not IOKit locations. Verify that only the
+    # paired bridge could be addressed by the configured PCBUSB channel.
+    if role == "follower" and sum(
+        (item.vid, item.pid, item.product) == DEVICES[role][1:] for item in snapshot.values()
+    ) != 1:
+        raise OSError("Multiple XCAN-USB bridges; cannot verify the PCBUSB channel")
+    return current
+
+
 def device_reader(role, channel, simulated):
     if simulated:
         if role == "wrist":
@@ -61,15 +78,8 @@ def device_reader(role, channel, simulated):
         joints = leader.JOINTS if role == "leader" else FOLLOWER_JOINTS
         return lambda _: joint_state({joint: joint * 0.02 for joint in joints})
 
-    connection = os.environ["REBOT_USB_CONNECTION"]
-    port = os.environ["PHYSICAL_OS_DEVICE_PORT"]
-
     def read(_):
-        snapshot = usb_snapshot()
-        current = snapshot.get(connection)
-        if (current is None or current.name != port
-                or (current.transport, current.vid, current.pid, current.product) != DEVICES[role]):
-            raise OSError("The paired reBot USB attachment has changed")
+        current = paired_attachment(role)
         if role == "wrist":
             unique_id = f"0x{int(current.location, 16):x}{current.vid}{current.pid}"
             picture = subprocess.run(
@@ -82,12 +92,7 @@ def device_reader(role, channel, simulated):
         if os.environ.get("REBOT_READ_APPROVED") != "1":
             raise OSError("Read-only motor-bus self-test awaits local operator approval")
         if role == "leader":
-            return joint_state(leader.read(port))
-
-        # PCBUSB channel numbers are not IOKit locations. With multiple identical
-        # bridges there is no verified channel-to-attachment mapping.
-        if sum((item.vid, item.pid, item.product) == DEVICES[role][1:] for item in snapshot.values()) != 1:
-            raise OSError("Multiple XCAN-USB bridges; cannot verify the PCBUSB channel")
+            return joint_state(leader.read(current.name))
         result = active_can.MotorBridge(channel).read()
         positions = {joint: None for joint in FOLLOWER_JOINTS}
         positions.update((item["joint_id"], item["position_rad"]) for item in result["joints"])
@@ -106,7 +111,7 @@ def decode_jpeg(jpeg):
     return jpeg, width, height
 
 
-async def run(client, read, role, device_id, label, simulated=False):
+async def run(client, read, role, device_id, label, simulated=False, actuator=None):
     if not DEVICE_ID.fullmatch(device_id):
         raise ValueError("Use a provisioned lower-case device ID")
     name = CAMERA if role == "wrist" else STATE
@@ -120,9 +125,19 @@ async def run(client, read, role, device_id, label, simulated=False):
     frame = 0
     last_error = None
     probe = None
+    motion_health = set()
+    motion_contracts = dict(motion.CONTRACTS) if actuator else {}
+    motion_inhibited = False
 
     def capability():
         return {"name": name, "health": "ready" if ready else "unavailable", "properties": properties}
+
+    def motion_caps(declare=False):
+        return [
+            {"name": operation, "health": "ready" if operation in motion_health else "unavailable",
+             **({"input_schema": schema, "output_schema": motion.RESULT} if declare else {})}
+            for operation, schema in motion_contracts.items()
+        ]
 
     async def sample(view):
         nonlocal ready, next_probe, last_error
@@ -146,7 +161,7 @@ async def run(client, read, role, device_id, label, simulated=False):
                 registration = Registration.model_validate(await post(client, "/v1/devices/register", {
                     "schema_version": 1, "device_id": device_id, "boot_id": boot,
                     "label": label, "adapter_kind": KINDS[role], "metadata": {"rebot_role": role},
-                    "capabilities": [{**capability(), **contract}],
+                    "capabilities": [{**capability(), **contract}, *motion_caps(declare=True)],
                 }))
                 if (registration.simulated != simulated or registration.virtual or registration.device_id != device_id
                         or registration.boot_id != boot):
@@ -161,20 +176,42 @@ async def run(client, read, role, device_id, label, simulated=False):
                     probe = None
                 if not ready and probe is None and monotonic() >= next_probe:
                     probe = asyncio.create_task(sample("front"))
-                await post(client, path + "/heartbeat", {**session, "capabilities": [capability()]})
+                if actuator and ready and not motion_inhibited:
+                    try:
+                        motion_health = await asyncio.to_thread(actuator.available)
+                    except (OSError, ValueError):
+                        motion_health = set()
+                else:
+                    motion_health = set()
+                await post(client, path + "/heartbeat", {**session, "capabilities": [capability(), *motion_caps()]})
                 next_heartbeat = monotonic() + registration.heartbeat_interval_ms / 1000
 
             data = (await post(client, path + "/poll", session))["command"]
             if data is not None:
                 command = Command.model_validate(data)
-                if (command.device_id != device_id or command.boot_id != boot or command.capability != name
+                if (command.device_id != device_id or command.boot_id != boot
+                        or command.capability not in {name, *motion_contracts}
                         or command.connection_epoch != registration.connection_epoch):
                     raise ValueError("Unexpected reBot command")
                 view = CaptureArgs.model_validate(command.arguments).target_view if name == CAMERA else None
-                if name == STATE and command.arguments:
+                if command.capability == STATE and command.arguments:
                     raise ValueError("arm.state.v1 expects empty arguments")
                 operation = f"{path}/operations/{command.operation_id}"
                 await post(client, operation + "/ack", session)
+                if command.capability in motion_contracts:
+                    try:
+                        if command.capability not in motion_health:
+                            raise OSError("Movement preflight is unavailable")
+                        reading = await asyncio.to_thread(actuator.run, command.capability, command.arguments)
+                        outcome = {"result": reading}
+                    except (OSError, ValueError) as error:
+                        print(f"self-test unavailable: reBot movement stopped: {error}", flush=True)
+                        outcome = {"error": {"code": "REBOT_MOTION_STOPPED", "message": str(error), "retryable": False}}
+                        motion_health = set()
+                        motion_inhibited = True
+                    await post(client, operation + "/result", {**session, **outcome})
+                    next_heartbeat = 0
+                    continue
                 result = await sample(view)
                 if result is None:
                     await post(client, operation + "/result", {**session, "error": {
@@ -213,13 +250,25 @@ async def main():
     args = parser.parse_args()
     try:
         reader = device_reader(args.role, args.motorbridge_channel, args.simulate)
+        actuator = None
+        if args.role == "follower" and not args.simulate and os.environ.get("REBOT_MOTION_APPROVED") == "1":
+            if os.environ.get("REBOT_READ_APPROVED") != "1":
+                raise ValueError("The read-only self-test requires local approval before arming movement")
+
+            def open_paired_joints():
+                paired_attachment("follower")
+                return active_can.MotorBridge(args.motorbridge_channel).open_joints()
+
+            grip_reference = os.environ.get("REBOT_GRIPPER_REFERENCE_RAD")
+            actuator = motion.Motion(open_paired_joints, float(os.environ["REBOT_BASE_REFERENCE_RAD"]),
+                                     float(grip_reference) if grip_reference else None)
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
             headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},
             trust_env=False, timeout=4,
         ) as client:
             await run(client, reader, args.role, os.environ["PHYSICAL_OS_DEVICE_ID"],
-                      os.environ["PHYSICAL_OS_DEVICE_LABEL"], args.simulate)
+                      os.environ["PHYSICAL_OS_DEVICE_LABEL"], args.simulate, actuator)
     except (KeyError, OSError, ValueError) as error:
         parser.exit(1, f"reBot configuration error: {error}\n")
     except httpx.HTTPStatusError as error:

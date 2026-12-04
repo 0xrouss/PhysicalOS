@@ -914,7 +914,7 @@ Abre en OpenClaw el workspace de PhysicalOS e invoca `/learn-unknown-device disc
 
 ### reBot Arm B601-DM
 
-Discovery reconoce y lanza los adaptadores del seguidor, del líder reBot Arm 102 y de la cámara USB de muñeca mediante manifiestos independientes. Ambos brazos declaran `arm.state.v1` para leer posiciones y la cámara publica `vision.capture.v1`. [Emparejamiento, autoprueba y llamadas MCP](adapters/seeed_arm/README.md#integración-por-discovery)
+Discovery reconoce y lanza los adaptadores del seguidor, del líder reBot Arm 102 y de la cámara USB de muñeca mediante manifiestos independientes. Ambos brazos declaran `arm.state.v1` para leer posiciones y la cámara publica `vision.capture.v1`. El seguidor incluye un perfil de movimiento supervisado y retorno a la referencia local de la base. [Emparejamiento, autoprueba y llamadas MCP](adapters/seeed_arm/README.md#integración-por-discovery)
 
 ### 16.3 Configuración OpenClaw
 

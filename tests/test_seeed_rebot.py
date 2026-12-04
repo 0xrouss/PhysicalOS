@@ -67,7 +67,7 @@ def test_discovered_simulated_rebot_through_mcp(monkeypatch, tmp_path):
         for role, descriptors in DEVICES.items():
             match = dict(zip(("transport", "vid", "pid", "product"), descriptors))
             manifest = next(item for item in adapters.manifests if item["match"] == match)
-            declaration, = manifest["capabilities"]
+            declaration = manifest["capabilities"][0]
             assert declaration["name"] == (CAMERA if role == "wrist" else STATE)
             if role != "wrist":
                 assert declaration["input_schema"] == INPUT_SCHEMA
