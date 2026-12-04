@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "adapter_kind": "fixture_serial_sensor",
+  "hardware": "Fixture Serial Temperature Sensor",
+  "match": {
+    "transport": "serial",
+    "vid": "0000",
+    "pid": "0000",
+    "product": "Fixture Serial Temperature Sensor"
+  },
+  "identity": "usb_serial",
+  "deployment": "skills/learn-unknown-device/examples/serial_sensor.py",
+  "capabilities": []
+}
