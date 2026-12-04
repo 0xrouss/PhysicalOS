@@ -91,4 +91,6 @@ En un puerto serie virtual, el puente recibió PCM y devolvió un WAV válido de
 
 Con Qwen local por `--agent llm`, la misma captura de audio completó `op_b3cf18183230407da9bcaeb31ee0590b` y respondió «Simulación: Foto capturada». Whisper tardó 324 ms, el agente y MCP 253 ms y TTS 710 ms. El WAV estuvo listo en 1.290 ms y `afplay` terminó en 4.385 ms. «What do you see?» ejecutó `vision.detect.v1` y devolvió «The simulated camera detects: person».
 
+Con el [simulador cinemático del reBot](../seeed_arm/README.md#simulación), el LLM eligió `arm.nudge.v1` con `{"direction":"left","cm":1}` en español y `arm.gripper.v1` con `{"action":"open"}` en inglés. MCP confirmó ambas operaciones.
+
 OpenClaw 2026.12.2 superó el probe MCP. En este Mac el backend Codex agotó la espera de inferencia y el modelo Qwen pequeño generó llamadas de herramientas como texto bajo OpenClaw. La prueba de punta a punta con LLM se realizó con el agente independiente.
