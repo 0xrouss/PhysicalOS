@@ -32,13 +32,13 @@ def self_test(report_path):
     return manifest
 
 
-async def run(client, report_path, *, once=False):
+async def run(client, report_path, *, once=False, device_id=DEVICE_ID):
     manifest = self_test(report_path)
     root = "/v1/devices"
     boot_id = str(uuid4())
     registration = {
         "schema_version": manifest["schema_version"],
-        "device_id": DEVICE_ID,
+        "device_id": device_id,
         "boot_id": boot_id,
         "label": "SIMULATED serial temperature sensor",
         "adapter_kind": manifest["adapter_kind"],
@@ -54,9 +54,10 @@ async def run(client, report_path, *, once=False):
             if not registered.simulated or registered.virtual:
                 raise ValueError("Provision this ID as simulated and non-virtual")
             session = registered.model_dump(include={"boot_id", "connection_epoch"})
+            print(f"Registered {device_id} epoch {registered.connection_epoch}", flush=True)
 
         response = await client.post(
-            f"{root}/{DEVICE_ID}/heartbeat",
+            f"{root}/{device_id}/heartbeat",
             json={**session, "capabilities": []},
         )
         if response.status_code == 409 and response.json().get("error", {}).get("code") == "STALE_SESSION":
@@ -73,13 +74,14 @@ async def main():
     parser.add_argument("--report", type=Path, default=EXAMPLE_DIR / "unknown-sensor.json")
     parser.add_argument("--once", action="store_true", help="Exit after register and heartbeat")
     args = parser.parse_args()
+    device_id = os.environ.get("PHYSICAL_OS_DEVICE_ID", DEVICE_ID)
     async with httpx.AsyncClient(
         base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
         headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},
         trust_env=False,
     ) as client:
-        await run(client, args.report, once=args.once)
-        print(f"SIMULATED {DEVICE_ID}: registration and heartbeat verified")
+        await run(client, args.report, once=args.once, device_id=device_id)
+        print(f"SIMULATED {device_id}: registration and heartbeat verified")
 
 
 if __name__ == "__main__":

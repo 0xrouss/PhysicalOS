@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic
 
-from .adapters import Adapters, HERE, Probe, read_env
+from .adapters import Adapters, HERE, ROOT, Probe, read_env
 from .macos import Interface, SERIAL_LOCK, usb_snapshot
 
 
@@ -183,7 +183,7 @@ def advance(attachment, adapters, executor, state, active, observe):
         argv, env = adapters.launch(interface, probe, Path(attachment.stage.name))
         attachment.process = subprocess.Popen(
             argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            start_new_session=True, text=True, errors="replace",
+            cwd=ROOT, start_new_session=True, text=True, errors="replace",
         )
     except (OSError, ValueError) as error:
         log(interface.name, f"{probe.device_id} → error al preparar el despliegue ({error})")
