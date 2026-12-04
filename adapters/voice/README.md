@@ -22,9 +22,21 @@ uv run python -m adapters.voice --token-dir "$SIM_DIR" --agent offline --mic --s
 
 Autoriza el micrófono en macOS para la terminal que lanza `ffmpeg`. También puedes usar `--wav archivo.wav`, `--language es|en` para fijar el idioma y `--url` para cambiar el puerto. `--agent offline` usa los comandos fijos de la demo con los proveedores simulados anunciados en MCP. `--mic`, `--wav` y `--text` reproducen la respuesta en el Mac.
 
-El backend predeterminado usa un agente OpenClaw. Configura el MCP del agente según [README §16.3](../../README.md#163-configuración-en-openclaw), apuntando la URL y el token del agente al mismo servidor que el puente. Comprueba `openclaw mcp doctor physical_os --probe`. Lanza el puente con `--openclaw-agent <id>` y quita `--agent offline`. El puente llama a `openclaw agent` por Gateway, o usa el runtime local con `--openclaw-local`. Las preguntas de inventario consultan `physical_list` en el puente y se responden con una sola frase, incluso si el agente remoto no interviene. [Referencia de OpenClaw](https://docs.openclaw.ai/cli/agent).
+El backend predeterminado usa un agente OpenClaw. Configura el MCP del agente según [README §16.3](../../README.md#163-configuración-openclaw), apuntando la URL y el token del agente al mismo servidor que el puente. Comprueba `openclaw mcp doctor physical_os --probe`. Lanza el puente con `--openclaw-agent <id>` y quita `--agent offline`. El puente llama a `openclaw agent` por Gateway, o usa el runtime local con `--openclaw-local`. Las preguntas de inventario consultan `physical_list` en el puente y se responden con una sola frase, incluso si el agente remoto no interviene. [Referencia de OpenClaw](https://docs.openclaw.ai/cli/agent).
 
-Si necesitas un agente LLM independiente, usa `--agent llm` con `VOICE_LLM_BASE_URL`, `VOICE_LLM_MODEL` y `VOICE_LLM_API_KEY` en un `.env` local. El endpoint debe servir Chat Completions con salida de objeto JSON. El modelo selecciona un proveedor del inventario y el puente invoca la operación con el MCP de PhysicalOS.
+El agente LLM independiente usa `--agent llm` con `VOICE_LLM_BASE_URL` y `VOICE_LLM_MODEL`. Para un proveedor remoto, guarda también `VOICE_LLM_API_KEY` en el `.env` local. El endpoint debe servir Chat Completions con salida JSON (`json_schema` en loopback, `json_object` en remoto). El modelo selecciona la capacidad y el puente valida sus argumentos y elige un proveedor que la anuncie.
+
+Para usar [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) desde un GGUF local en el Mac, inicia `llama-server` en una terminal y el puente en otra.
+
+```sh
+llama-server -m /ruta/al/qwen2.5-1.5b-instruct-q4_k_m.gguf \
+  --host 127.0.0.1 --port 18892 --alias physicalos-voice --ctx-size 8192 --parallel 1
+```
+
+```sh
+VOICE_LLM_BASE_URL=http://127.0.0.1:18892/v1 VOICE_LLM_MODEL=physicalos-voice \
+  uv run python -m adapters.voice --token-dir "$SIM_DIR" --agent llm --text 'Haz una foto con la cámara'
+```
 
 Las acciones abren una misión para cada turno y la cierran al terminar, con claves de idempotencia por turno. Usa una instancia de ensayo sin otra misión activa. Para la cámara, «¿qué ves?» usa las detecciones declaradas y «haz una foto» espera la captura. El brazo físico necesita un proveedor configurado que anuncie movimiento relativo y apertura de pinza. Los comandos de voz utilizan las capacidades anunciadas por el adaptador y sus límites.
 
@@ -74,3 +86,11 @@ Respuesta: Simulación: Foto capturada.
 Whisper 311 ms | agente y MCP 129 ms | TTS 662 ms
 WAV listo 1104 ms | reproducción terminada 3711 ms
 ```
+
+En un puerto serie virtual, el puente recibió PCM y devolvió un WAV válido de 2,25 s. Cancelar antes de `VEND` descartó la grabación y el siguiente comando completó la captura. Con el brazo simulado de la consola, «mueve el brazo a la izquierda» y «open the gripper» ejecutaron sendas operaciones MCP. El StickS3 y la latencia acústica siguen pendientes de conexión física.
+
+Con Qwen local por `--agent llm`, la misma captura de audio completó `op_b3cf18183230407da9bcaeb31ee0590b` y respondió «Simulación: Foto capturada». Whisper tardó 324 ms, el agente y MCP 253 ms y TTS 710 ms. El WAV estuvo listo en 1.290 ms y `afplay` terminó en 4.385 ms. «What do you see?» ejecutó `vision.detect.v1` y devolvió «The simulated camera detects: person».
+
+Con el [simulador cinemático del reBot](../seeed_arm/README.md#simulación), el LLM eligió `arm.nudge.v1` con `{"direction":"left","cm":1}` en español y `arm.gripper.v1` con `{"action":"open"}` en inglés. MCP confirmó ambas operaciones.
+
+OpenClaw 2026.12.2 superó el probe MCP. En este Mac el backend Codex agotó la espera de inferencia y el modelo Qwen pequeño generó llamadas de herramientas como texto bajo OpenClaw. La prueba de punta a punta con LLM se realizó con el agente independiente.
