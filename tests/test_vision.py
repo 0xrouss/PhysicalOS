@@ -81,7 +81,7 @@ def test_noise_has_no_markers():
 def test_front_capture_is_accepted(fixture):
     r = verify_capture(render_view_image(fixture, "front"), fixture, "front", {}, set())
     assert r.verdict.accepted
-    assert r.observation.detected_markers == (10,)
+    assert r.observation.data["detected_markers"] == [10]
     assert (r.width, r.height) == (640, 480)
 
 
@@ -159,3 +159,37 @@ def test_forged_huge_header_is_rejected_without_decoding():
         decode_jpeg(data)
     assert exc.value.reason is Reason.IMAGE_TOO_LARGE
     assert time.perf_counter() - start < 0.1
+
+
+# --- the condition type picks the observer (README 1: pluggable checks) ---
+
+
+def test_condition_type_selects_observer_and_verifier(monkeypatch):
+    """A new image check = one observer + one verifier under the same type name."""
+    from physical_os import verification, vision
+    from physical_os.verification import Observation, Verdict, parse_fixture
+
+    class BrightnessObserver:
+        def observe(self, image, condition):
+            return Observation("brightness", {"mean": float(image.image.mean())}, image.width, image.height)
+
+    class BrightnessVerifier:
+        def verify(self, observation, condition):
+            ok = observation.data["mean"] >= condition["min_mean"]
+            return Verdict(ok, Reason.ACCEPTED if ok else Reason.WRONG_MARKER, dict(observation.data))
+
+    monkeypatch.setitem(vision.OBSERVERS, "brightness", BrightnessObserver())
+    monkeypatch.setitem(verification.VERIFIERS, "brightness", BrightnessVerifier())
+    f = parse_fixture({"fixture_id": "x", "object_id": "o", "views": {"lit": {"type": "brightness", "min_mean": 100}}})
+    assert verify_capture(jpeg(scene(10)), f, "lit", {}, set()).verdict.accepted
+    assert not verify_capture(jpeg(dim(scene(10), 0.2)), f, "lit", {}, set()).verdict.accepted
+
+
+def test_condition_type_without_observer_is_unsupported(monkeypatch):
+    from physical_os import verification
+    from physical_os.verification import parse_fixture
+
+    monkeypatch.setitem(verification.VERIFIERS, "qr_code", object())
+    f = parse_fixture({"fixture_id": "x", "object_id": "o", "views": {"lid": {"type": "qr_code"}}})
+    r = verify_capture(jpeg(scene(10)), f, "lid", {}, set())
+    assert r.verdict.reason is Reason.UNSUPPORTED_CONDITION
