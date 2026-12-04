@@ -1094,7 +1094,7 @@ Las decisiones rutinarias de estructura o librerías auxiliares pueden resolvers
 | Visión, alcance y contratos propios | Definidos en este archivo. |
 | OpenClaw como cliente MCP | Documentado oficialmente; falta ensayo en el equipo del proyecto. |
 | SDK Python MCP 2.3.0 | Release y documentación revisadas; falta fijar instalación local y prueba conjunta. |
-| PineaCam y MaixPy | Una unidad PineaCam física (`pinecone-02`) en `en9` fue detectada por USB, identificada por SSH y desplegada automáticamente. Se registró en un receptor de integración §10 en el Mac, pasó la autoprueba JPEG y confirmó `vision.capture.v1=ready` por heartbeat. |
+| PineaCam y MaixPy | Una unidad PineaCam física (`pinecone-02`) en `en9` fue detectada por USB, identificada por SSH y desplegada automáticamente. Se registró en un receptor de integración §10 en el Mac, pasó la autoprueba JPEG y confirmó `vision.capture.v1=ready` por heartbeat. El demonio registró la retirada del cable. En ese ensayo, IOKit todavía no enumeraba la cámara al volver a enchufarla. |
 | StickS3 y descubrimiento macOS | El dispositivo físico `StickS3_UiFlow2_` (`303a:832b`) en `/dev/cu.usbmodem2101` se identificó por REPL, se desplegó por USB y se registró por Wi-Fi en un receptor de integración §10. El receptor confirmó el heartbeat con `ui.display.v1`, `ui.prompt.v1` y `ui.clear.v1` en estado `ready`. |
 | CoreS3-Lite y JPEG por software | Hardware y formatos documentados; firmware del proyecto por implementar. |
 | Reconocimiento de los marcadores | Algoritmo documentado; montaje y fotografías reales pendientes. |
