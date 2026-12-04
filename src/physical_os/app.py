@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from . import device_api
 from .mcp_server import build_mcp
+from .missions import Missions
 from .operations import Operations
 from .registry import Registry
 from .storage import Problem, Settings, Storage
@@ -21,6 +22,7 @@ class Runtime:
     store: Storage
     registry: Registry
     operations: Operations
+    missions: Missions
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -32,13 +34,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app):
         store = Storage(settings.data_dir)
         registry = Registry(store, settings)
-        app.state.runtime = Runtime(settings, store, registry, Operations(store, registry, settings))
+        operations = Operations(store, registry, settings)
+        missions = Missions(store, registry, operations, settings)
+        app.state.runtime = Runtime(settings, store, registry, operations, missions)
         with store.transaction():
             if store.db.execute("UPDATE devices SET status='offline' WHERE status='online'").rowcount:
                 store.bump_registry()
         async def maintain():
             while True:
                 registry.expire()
+                missions.expire()
                 await asyncio.sleep(min(0.25, settings.offline_ms / 1000))
         tasks = []
         try:

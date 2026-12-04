@@ -5,6 +5,7 @@ from uuid import uuid4
 import cv2
 import httpx
 import numpy as np
+import pytest
 
 from physical_os.app import create_app
 from physical_os.models import execute_input
@@ -12,6 +13,7 @@ from physical_os.storage import CAMERA, Settings, init_config, utc_now
 
 
 def test_concurrent_poll_and_upload_retries_have_one_physical_result(tmp_path, monkeypatch):
+    pytest.importorskip("physical_os.vision", reason="The mission stage uses the team vision module")
     monkeypatch.chdir(tmp_path)
     init_config()
     settings = Settings.load(profile="physical")

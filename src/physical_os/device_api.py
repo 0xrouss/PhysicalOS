@@ -13,7 +13,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 import httpx
 
-from .models import DeviceResult, Heartbeat, ImageMetadata, Register, Session
+from .models import DeviceResult, Heartbeat, HumanResponse, ImageMetadata, Register, Session
 from .storage import CAMERA, Problem
 
 
@@ -143,3 +143,9 @@ async def image(device_id: str, op_id: str, request: Request):
         return await runtime.operations.image(device_id, op_id, metadata, await image.read(limit + 1))
     finally:
         await form.close()
+
+
+@router.post("/{device_id}/interactions/{interaction_id}/response")
+async def human_response(device_id: str, interaction_id: str, body: HumanResponse, request: Request):
+    identity(request, device_id)
+    return request.app.state.runtime.missions.respond(device_id, interaction_id, body)
