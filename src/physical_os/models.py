@@ -1,0 +1,374 @@
+"""Shared wire contracts for README §§6–11. All device and MCP inputs are closed."""
+
+from typing import Annotated, Literal, Self
+from uuid import UUID
+
+from pydantic import (
+    AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, TypeAdapter,
+    model_validator,
+)
+
+
+def version_one(value):
+    if type(value) is not int or value != 1:
+        raise ValueError("schema_version must be the integer 1")
+    return value
+
+
+SchemaVersion = Annotated[Literal[1], BeforeValidator(version_one)]
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+
+
+Id = Annotated[str, Field(min_length=1, max_length=128)]
+Text = Annotated[str, Field(min_length=1, max_length=500)]
+Epoch = Annotated[int, Field(ge=1)]
+Timestamp = Annotated[AwareDatetime, Field(strict=False)]
+BootId = Annotated[str, AfterValidator(lambda value: str(UUID(value))), Field(json_schema_extra={"format": "uuid"})]
+View = Literal["front", "side", "back"]
+Mode = Literal["physical", "simulation"]
+CapabilityName = Literal["vision.capture.v1", "ui.display.v1", "ui.prompt.v1", "ui.clear.v1"]
+MissionState = Literal["active", "paused", "awaiting_approval", "completed", "cancelled"]
+OperationState = Literal["accepted", "running", "succeeded", "failed", "unknown", "cancelled"]
+InteractionState = Literal["pending", "responded", "cancelled", "expired"]
+Properties = Annotated[dict[str, JsonValue], Field(max_length=64)]
+
+
+class Capability(Contract):
+    name: CapabilityName
+    health: Literal["ready", "unavailable"]
+    properties: Properties = Field(default_factory=dict)
+
+
+class Capabilities(Contract):
+    capabilities: Annotated[list[Capability], Field(max_length=4)]
+
+    @model_validator(mode="after")
+    def unique_names(self) -> Self:
+        names = [item.name for item in self.capabilities]
+        if len(names) != len(set(names)):
+            raise ValueError("Capability names must be unique")
+        return self
+
+
+class Register(Capabilities):
+    schema_version: SchemaVersion
+    device_id: Id
+    boot_id: BootId
+    label: Text
+    adapter_kind: Id
+    metadata: Properties = Field(default_factory=dict)
+
+
+class Session(Contract):
+    boot_id: BootId
+    connection_epoch: Epoch
+
+
+class Heartbeat(Session, Capabilities):
+    pass
+
+
+class Device(Register, Session):
+    status: Literal["online", "offline", "disabled"]
+    last_seen_at: Timestamp
+    simulated: bool
+    virtual: bool
+    busy_resources: list[str] = Field(default_factory=list)
+
+
+class Registration(Session):
+    schema_version: SchemaVersion = 1
+    device_id: Id
+    heartbeat_interval_ms: int
+    poll_interval_ms: int
+    offline_after_ms: int
+    registry_revision: int
+    simulated: bool
+    virtual: bool
+
+
+class Choice(Contract):
+    id: Id
+    label: Text
+
+
+class CaptureArgs(Contract):
+    target_view: View
+
+
+class DisplayArgs(Contract):
+    text: Text
+
+
+class PromptArgs(Contract):
+    prompt: Text
+    choices: Annotated[list[Choice], Field(min_length=1, max_length=3)]
+
+    @model_validator(mode="after")
+    def unique_choices(self) -> Self:
+        ids = [choice.id for choice in self.choices]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Choice IDs must be unique")
+        return self
+
+
+class ClearArgs(Contract):
+    interaction_id: Id
+
+
+class ListInput(Contract):
+    capability: CapabilityName | None = None
+    online_only: bool = True
+
+
+class StatusInput(Contract):
+    mission_id: Id | None = None
+    operation_id: Id | None = None
+    after_event_id: Annotated[int, Field(ge=0)] | None = None
+    wait_ms: Annotated[int, Field(ge=0, le=10_000)] = 0
+    include_images: bool = False
+
+    @model_validator(mode="after")
+    def check_target(self) -> Self:
+        if (self.mission_id is None) == (self.operation_id is None):
+            raise ValueError("Supply exactly one of mission_id or operation_id")
+        if self.include_images and self.operation_id is None:
+            raise ValueError("Request images with an operation_id")
+        return self
+
+
+class Mutation(Contract):
+    idempotency_key: Id
+
+
+class CreateMission(Mutation):
+    action: Literal["mission.create"]
+    template_id: Literal["document_three_views"]
+    fixture_id: Literal["three_faces_v1"]
+    goal_text: Annotated[str, Field(min_length=1, max_length=4000)]
+    mode: Mode
+
+
+class MissionAction(Mutation):
+    mission_id: Id
+
+
+class Note(MissionAction):
+    action: Literal["mission.note"]
+    text: Annotated[str, Field(min_length=1, max_length=2000)]
+    related_operation_ids: Annotated[list[Id], Field(max_length=100)] = Field(default_factory=list)
+
+
+class Pause(MissionAction):
+    action: Literal["mission.pause"]
+    reason: Text
+
+
+class Resume(MissionAction):
+    action: Literal["mission.resume"]
+
+
+class Cancel(MissionAction):
+    action: Literal["mission.cancel"]
+    reason: Text
+
+
+class RequestApproval(MissionAction):
+    action: Literal["mission.request_approval"]
+    device_id: Id
+
+
+class CancelInteraction(MissionAction):
+    action: Literal["interaction.cancel"]
+    interaction_id: Id
+    reason: Text
+
+
+class Invoke(MissionAction):
+    action: Literal["capability.invoke"]
+    device_id: Id
+    connection_epoch: Epoch
+
+
+class Capture(Invoke):
+    capability: Literal["vision.capture.v1"]
+    arguments: CaptureArgs
+
+
+class Display(Invoke):
+    capability: Literal["ui.display.v1"]
+    arguments: DisplayArgs
+
+
+class Prompt(Invoke):
+    capability: Literal["ui.prompt.v1"]
+    arguments: PromptArgs
+
+
+Invocable = Annotated[Capture | Display | Prompt, Field(discriminator="capability")]
+ExecuteInput = Annotated[
+    CreateMission | Note | Pause | Resume | Cancel | RequestApproval | CancelInteraction | Invocable,
+    Field(discriminator="action"),
+]
+execute_input = TypeAdapter(ExecuteInput)
+
+
+class InteractionDelivery(Contract):
+    interaction_id: Id
+    kind: Literal["guidance", "approval"]
+    result_revision: int | None
+
+
+class Command(Session):
+    schema_version: SchemaVersion = 1
+    operation_id: Id
+    mission_id: Id
+    device_id: Id
+    capability: CapabilityName
+    arguments: CaptureArgs | DisplayArgs | PromptArgs | ClearArgs
+    execution_timeout_ms: Annotated[int, Field(gt=0)]
+    interaction: InteractionDelivery | None = None
+
+    @model_validator(mode="after")
+    def check_delivery(self) -> Self:
+        expected = {"vision.capture.v1": CaptureArgs, "ui.display.v1": DisplayArgs,
+                    "ui.prompt.v1": PromptArgs, "ui.clear.v1": ClearArgs}
+        if not isinstance(self.arguments, expected[self.capability]):
+            raise ValueError("Command arguments do not match the capability")
+        if (self.capability == "ui.prompt.v1") != (self.interaction is not None):
+            raise ValueError("Prompt commands require an interaction delivery")
+        return self
+
+
+class ImageMetadata(Session):
+    schema_version: SchemaVersion
+    frame_seq: Annotated[int, Field(ge=0)]
+    captured_at_device: Timestamp | None = None
+    width: Annotated[int, Field(ge=1, le=1280)]
+    height: Annotated[int, Field(ge=1, le=960)]
+    mime_type: Literal["image/jpeg"]
+
+
+class DisplayResult(Contract):
+    displayed: Literal[True]
+    interaction_id: Id | None = None
+
+
+class ClearResult(Contract):
+    cleared: bool
+    interaction_id: Id | None = None
+
+
+class ErrorDetail(Contract):
+    code: Id
+    message: Text
+    retryable: bool
+
+
+class DeviceResult(Session):
+    result: DisplayResult | ClearResult | None = None
+    error: ErrorDetail | None = None
+
+    @model_validator(mode="after")
+    def one_outcome(self) -> Self:
+        if (self.result is None) == (self.error is None):
+            raise ValueError("Supply exactly one of result or error")
+        return self
+
+
+class HumanResponse(Session):
+    interaction_id: Id
+    display_operation_id: Id
+    result_revision: Annotated[int, Field(ge=0)] | None = None
+    choice_id: Id
+
+
+class FrameInspection(Contract):
+    """Decoded image facts returned by the vision verifier to the runtime."""
+
+    width: int
+    height: int
+    detected_markers: list[int]
+
+
+class ViewValidation(Contract):
+    accepted: bool
+    reason: str
+
+
+class Evidence(ImageMetadata):
+    evidence_id: Id
+    mission_id: Id
+    operation_id: Id
+    device_id: Id
+    received_at: Timestamp
+    sha256: str
+    storage_path: str
+    detected_markers: list[int]
+    target_view: View
+    validation: ViewValidation
+    simulated: bool
+
+
+class Interaction(InteractionDelivery):
+    mission_id: Id
+    target_device_id: Id
+    display_operation_id: Id
+    delivered_boot_id: BootId | None
+    delivered_connection_epoch: Epoch | None
+    prompt: Text
+    choices: list[Choice]
+    state: InteractionState
+    created_at: Timestamp
+    expires_at: Timestamp
+    answered_at: Timestamp | None
+    answer: str | None
+
+
+class Operation(Session):
+    operation_id: Id
+    mission_id: Id
+    device_id: Id
+    capability: CapabilityName
+    arguments: Properties
+    idempotency_key: Id
+    state: OperationState
+    eligible_for_progress: bool
+    created_at: Timestamp
+    dispatched_at: Timestamp | None
+    acknowledged_at: Timestamp | None
+    finished_at: Timestamp | None
+    deadline_at: Timestamp | None
+    result: Properties | None
+    error: ErrorDetail | None
+
+
+class Mission(Contract):
+    mission_id: Id
+    template_id: Literal["document_three_views"]
+    fixture_id: Literal["three_faces_v1"]
+    object_id: Id
+    goal_text: str
+    mode: Mode
+    status: MissionState
+    result_revision: int
+    created_at: Timestamp
+    updated_at: Timestamp
+    accepted_views: dict[View, Id]
+    missing_views: list[View]
+    blockers: list[str]
+    pending_interactions: list[Interaction]
+    last_agent_activity_at: Timestamp | None
+
+
+class Event(Contract):
+    event_id: int
+    type: str
+    mission_id: Id | None
+    device_id: Id | None
+    operation_id: Id | None
+    created_at: Timestamp
+    payload: Properties
