@@ -168,7 +168,7 @@ Pinecone y M5 no necesitan ejecutar un servidor MCP. Implementan nuestro protoco
 
 El runtime recibe imágenes y telemetría mediante los adaptadores. OpenClaw solicita acciones de alto nivel y recibe observaciones seleccionadas. No se envía vídeo continuo al modelo ni se utiliza MCP como bucle de control de motores.
 
-En macOS, el demonio de [descubrimiento USB](discovery/README.md) identifica y despliega adaptadores de hardware provisionado al conectar sus interfaces. El daemon registra las bajas USB localmente. Los adaptadores se registran con el protocolo §10 y el servidor determina su presencia por heartbeat.
+En macOS, el demonio de [descubrimiento USB](discovery/README.md) identifica y despliega adaptadores de hardware provisionado al conectar sus interfaces. El demonio registra las bajas USB localmente. Los adaptadores se registran con el protocolo §10 y el servidor determina su presencia por heartbeat.
 
 ## 5. Stack y organización del código
 
@@ -1095,7 +1095,7 @@ Las decisiones rutinarias de estructura o librerías auxiliares pueden resolvers
 | OpenClaw como cliente MCP | Documentado oficialmente; falta ensayo en el equipo del proyecto. |
 | SDK Python MCP 2.3.0 | Release y documentación revisadas; falta fijar instalación local y prueba conjunta. |
 | PineaCam y MaixPy | Una unidad PineaCam física (`pinecone-02`) en `en9` fue detectada por USB, identificada por SSH y desplegada automáticamente. Se registró en un receptor de integración §10 en el Mac, pasó la autoprueba JPEG y confirmó `vision.capture.v1=ready` por heartbeat. |
-| StickS3 y descubrimiento macOS | El árbol USB de macOS enumeró el dispositivo físico `StickS3_UiFlow2_` (`303a:832b`) en `/dev/cu.usbmodem2101`. |
+| StickS3 y descubrimiento macOS | El dispositivo físico `StickS3_UiFlow2_` (`303a:832b`) en `/dev/cu.usbmodem2101` se identificó por REPL, se desplegó por USB y se registró por Wi-Fi en un receptor de integración §10. El receptor confirmó el heartbeat con `ui.display.v1`, `ui.prompt.v1` y `ui.clear.v1` en estado `ready`. |
 | CoreS3-Lite y JPEG por software | Hardware y formatos documentados; firmware del proyecto por implementar. |
 | Reconocimiento de los marcadores | Algoritmo documentado; montaje y fotografías reales pendientes. |
 | Código y pruebas de Physical OS | Aún no implementados en el momento de crear este README. |

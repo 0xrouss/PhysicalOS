@@ -56,12 +56,14 @@ def usb_snapshot():
 
     def add(usb, transport, name):
         connection = f"{usb.get('IORegistryEntryID')}:{name}"
+        vid, pid, location = usb.get("idVendor"), usb.get("idProduct"), usb.get("locationID")
         found[name] = Interface(
             connection, transport, name,
-            f"{usb['idVendor']:04x}", f"{usb['idProduct']:04x}",
+            f"{vid:04x}" if isinstance(vid, int) else "",
+            f"{pid:04x}" if isinstance(pid, int) else "",
             usb.get("USB Product Name", usb.get("IORegistryEntryName", "")),
             usb.get("USB Vendor Name", ""), usb.get("USB Serial Number", ""),
-            f"{usb.get('locationID', 0):08x}",
+            f"{location:08x}" if isinstance(location, int) else "",
         )
 
     walk(tree)
