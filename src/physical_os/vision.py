@@ -1,16 +1,25 @@
-"""Image checks and marker detection (README 11.2 steps 2, 3, 6 and 11.3).
+"""Image checks, observers and the image entry point (README 11.2 steps 2, 3, 6 and 11.3).
 
-The device API calls ``verify_capture`` (or the smaller pieces) off the async
-loop, because decoding and detection are CPU work. Nothing here reads device
-identity or mission state: the same bytes give the same result from any camera.
+``verify_capture`` is the one call for image evidence:
+
+    decode_jpeg  ->  OBSERVERS[condition.type].observe  ->  evaluate_view
+    (same for all     (plug-in: what the image shows)      (general rules, then
+     image checks)                                           VERIFIERS[condition.type])
+
+The fixture's condition type picks the observer here and the verifier in
+``physical_os.verification``. A new image check registers one of each under the
+same name. The device API calls this off the async loop (CPU work). Nothing here
+reads device identity or mission state: the same bytes give the same result
+from any camera.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping, Set
+from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Any, Protocol
 
 import cv2
 import numpy as np
@@ -108,13 +117,22 @@ def detect_markers(image: np.ndarray, dictionary: str = "DICT_4X4_50") -> tuple[
     return tuple(sorted({int(i) for i in ids.ravel()})) if ids is not None else ()
 
 
-def observe(decoded: DecodedImage, dictionaries: Iterable[str]) -> Observation:
-    dictionaries = sorted(dictionaries)
-    if len(dictionaries) > 1:
-        raise ValueError("one marker dictionary per fixture is supported")
-    dictionary = dictionaries[0] if dictionaries else None
-    found = detect_markers(decoded.image, dictionary) if dictionary else ()
-    return Observation(found, dictionary, decoded.width, decoded.height)
+class Observer(Protocol):
+    """Extracts what one image shows for one condition type."""
+
+    def observe(self, image: DecodedImage, condition: Mapping[str, Any]) -> Observation: ...
+
+
+class ArucoMarkerObserver:
+    def observe(self, image: DecodedImage, condition: Mapping[str, Any]) -> Observation:
+        dictionary = condition["dictionary"]
+        found = detect_markers(image.image, dictionary)
+        return Observation(
+            "aruco_marker", {"detected_markers": list(found), "dictionary": dictionary}, image.width, image.height
+        )
+
+
+OBSERVERS: dict[str, Observer] = {"aruco_marker": ArucoMarkerObserver()}
 
 
 @dataclass(frozen=True)
@@ -142,7 +160,14 @@ def verify_capture(
         decoded = decode_jpeg(data)
     except ImageRejected as exc:
         return CaptureResult(Verdict(False, exc.reason, details={"error": str(exc)}), None, None, None, None)
-    observation = observe(decoded, fixture.marker_dictionaries())
+    condition = fixture.condition(target_view)
+    if condition is None:
+        observation = Observation(None, {}, decoded.width, decoded.height)  # evaluate_view: unknown_view
+    elif (observer := OBSERVERS.get(condition["type"])) is None:
+        verdict = Verdict(False, Reason.UNSUPPORTED_CONDITION, details={"condition_type": condition["type"]})
+        return CaptureResult(verdict, None, decoded.sha256, decoded.width, decoded.height)
+    else:
+        observation = observer.observe(decoded, condition)
     verdict = evaluate_view(fixture, target_view, observation, decoded.sha256, accepted_views, used_hashes)
     return CaptureResult(verdict, observation, decoded.sha256, decoded.width, decoded.height)
 
