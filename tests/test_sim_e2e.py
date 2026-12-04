@@ -59,8 +59,8 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                         result = await call("physical_list")
                         return {device["device_id"]: device for device in result["devices"]}
 
-                    devices = await wait_for(inventory, lambda result: len(result) == 3)
-                    assert set(devices) == {"pinecone-01", "pinecone-02", "stick-01"}
+                    devices = await wait_for(inventory, lambda result: {"pinecone-01", "stick-01"} <= result.keys())
+                    assert set(devices) == {"pinecone-01", "stick-01"}
                     assert all(device["simulated"] for device in devices.values())
                     mission = await call("physical_execute", action="mission.create", idempotency_key="create",
                                          mode="simulation", template_id="document_three_views",
@@ -82,17 +82,16 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                         assert terminal["result"]["validation"]["accepted"], terminal
 
                     await capture("pinecone-01", "front")
+                    await type_command("plug pinecone-02")
+                    devices = await wait_for(inventory, lambda result: "pinecone-02" in result)
+                    assert devices["pinecone-02"]["simulated"]
+                    await capture("pinecone-02", "side")
                     await type_command("unplug pinecone-01")
                     await wait_for(inventory, lambda result: "pinecone-01" not in result)
-                    await capture("pinecone-02", "side")
                     await type_command("view pinecone-02 back")
                     await type_command("status")
                     await read_until("pinecone-02 plugged back")
                     await capture("pinecone-02", "back")
-
-                    await type_command("plug pinecone-01")
-                    reconnected = await wait_for(inventory, lambda result: "pinecone-01" in result)
-                    assert reconnected["pinecone-01"]["connection_epoch"] > devices["pinecone-01"]["connection_epoch"]
 
                     approval = await call("physical_execute", action="mission.request_approval",
                                           idempotency_key="approve", mission_id=mission_id, device_id="stick-01")
@@ -113,6 +112,13 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                     assert {item["target_view"]: item["device_id"] for item in completed["evidences"]} == {
                         "front": "pinecone-01", "side": "pinecone-02", "back": "pinecone-02",
                     }
+
+                    await type_command("plug pinecone-01")
+                    reconnected = await wait_for(inventory, lambda result: "pinecone-01" in result)
+                    assert (
+                        reconnected["pinecone-01"]["connection_epoch"]
+                        > devices["pinecone-01"]["connection_epoch"]
+                    )
         except (AssertionError, TimeoutError) as error:
             raise AssertionError(f"Simulator output:\n" + "\n".join(output)) from error
         finally:
