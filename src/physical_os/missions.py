@@ -23,6 +23,7 @@ class Missions:
         self.store, self.registry, self.operations, self.settings = store, registry, operations, settings
         self.operations.validate_view = self.accept_view
         self.operations.on_presentation_failure = self.presentation_failed
+        self.registry.on_session_loss = self.session_lost
 
     def get(self, mission_id):
         mission = self.store.one("SELECT * FROM missions WHERE mission_id=?", (mission_id,))
@@ -98,7 +99,9 @@ class Missions:
 
     def execute(self, request, client="mcp"):
         self.registry.expire()
+        self.operations.expire()
         self.expire()
+
         def perform():
             result = self._apply(request)
             if client == "mcp":
@@ -226,6 +229,36 @@ class Missions:
         interaction = self.store.one("SELECT * FROM interactions WHERE display_operation_id=?", (operation["operation_id"],))
         if interaction:
             self.close_interaction(interaction, "cancelled", reason, clear=reason != "device_error")
+
+    def session_lost(self, device, reason):
+        """Invalidate deliveries in the transaction that ends the device session."""
+        args = (device["device_id"], device["connection_epoch"])
+        for op in self.store.rows(
+            """SELECT * FROM operations WHERE device_id=? AND connection_epoch=? AND state IN ('accepted','running','unknown')""",
+            args,
+        ):
+            self.operations.invalidate_delivery(op, reason)
+        for item in self.store.rows(
+            """SELECT i.* FROM interactions i JOIN operations o ON i.display_operation_id=o.operation_id
+               WHERE o.device_id=? AND o.connection_epoch=? AND i.state='pending'""", args,
+        ):
+            self.close_interaction(item, "cancelled", reason, clear=False)
+
+    def recover(self):
+        with self.store.transaction():
+            for device in self.store.rows("SELECT * FROM devices WHERE status='online'"):
+                self.registry.offline(device, "runtime_restarted")
+            for operation in self.store.rows("SELECT * FROM operations WHERE state IN ('accepted','running','unknown')"):
+                self.operations.invalidate_delivery(operation, "runtime_restarted", restarted=True)
+            for mission in self.store.rows("SELECT * FROM missions WHERE status NOT IN ('completed','cancelled')"):
+                self._state(mission["mission_id"], "paused", "runtime_restarted")
+            for pending in self.store.rows("SELECT * FROM interactions WHERE state='pending'"):
+                self.close_interaction(pending, "cancelled", "runtime_restarted", clear=False)
+            for mission in self.store.rows("SELECT DISTINCT mission_id FROM mission_views"):
+                mission_id = mission["mission_id"]
+                absent = self.missing_files(self.view_rows(mission_id))
+                if absent:
+                    self.store.event("mission.evidence_missing", mission_id=mission_id, evidence_ids=absent)
 
     def expire(self):
         rows = self.store.rows("SELECT * FROM interactions WHERE state='pending' AND expires_at<=?", (utc_now(),))

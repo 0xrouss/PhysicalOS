@@ -3,6 +3,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from importlib.util import find_spec
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -37,12 +38,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         operations = Operations(store, registry, settings)
         missions = Missions(store, registry, operations, settings)
         app.state.runtime = Runtime(settings, store, registry, operations, missions)
-        with store.transaction():
-            if store.db.execute("UPDATE devices SET status='offline' WHERE status='online'").rowcount:
-                store.bump_registry()
+        missions.recover()
         async def maintain():
             while True:
                 registry.expire()
+                operations.expire()
                 missions.expire()
                 await asyncio.sleep(min(0.25, settings.offline_ms / 1000))
         tasks = []
@@ -87,5 +87,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "schema_version": 1}
 
     app.include_router(device_api.router)
+    if find_spec(".operator_api", __package__) is not None:
+        from .operator_api import router as operator_router
+        app.include_router(operator_router)
     app.mount("/", transport)
     return app
