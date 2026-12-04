@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from math import cos, sin
+from math import cos, isfinite, radians, sin
 from pathlib import Path
 from struct import iter_unpack, unpack_from
 import xml.etree.ElementTree as ET
@@ -90,11 +90,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--urdf", type=Path, required=True, help="Official DM URDF next to its original mesh tree")
     parser.add_argument("--pose", type=Path, required=True, help="Encoder snapshot recorded by the pose command")
+    parser.add_argument("--roll-offset-deg", type=float, default=0.0, help="Evaluate a hypothetical joint 6 offset")
     args = parser.parse_args()
     try:
+        if not isfinite(args.roll_offset_deg):
+            raise ValueError("The hypothetical roll offset must be finite")
         readings = json.loads(args.pose.read_text())["joints"]
-        result = {encoder: table_clearance(args.urdf, [readings[str(i)][encoder] for i in range(1, 7)])
-                  for encoder in ("motor_rad", "output_rad")}
+        result = {}
+        for encoder in ("motor_rad", "output_rad"):
+            angles = [readings[str(i)][encoder] for i in range(1, 7)]
+            angles[5] += radians(args.roll_offset_deg)
+            result[encoder] = table_clearance(args.urdf, angles)
     except (OSError, ValueError, KeyError, AttributeError, TypeError, ET.ParseError) as error:
         parser.exit(1, f"reBot geometry unavailable: {error}\n")
     print(json.dumps(result, indent=2))
