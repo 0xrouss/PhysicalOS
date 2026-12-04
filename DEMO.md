@@ -83,7 +83,7 @@ uv run --env-file .env python -m adapters.voice --profile physical --openclaw-wa
 
 ## Checklist física
 
-Haced este repaso antes de cada ensayo y 10 minutos antes de subir. Ejecutad también `uv run physical-os doctor`, que comprueba la configuración sin mover hardware. Los tiempos con cifra se midieron en ensayos. Los marcados «medir» todavía no tienen medición: anotadlos en el primer ensayo.
+Haced este repaso antes de cada ensayo y 10 minutos antes de subir. Empezad por `./scripts/preflight.sh` (o `uv run physical-os preflight`), con las variables `OPENCLAW_*` y `PHYSICAL_OS_MCP_*` exportadas: en unos segundos comprueba sin mover hardware un único servidor en el puerto, consola, tokens, MCP, dispositivos reales y simulados, misión abierta, servicio de discovery, OpenClaw y su Gateway, ModelBest, plan B, audio y que el StickS3 tiene el `physicalos_voice.py` del repo. Cada `FALLO` o `AVISO` dice qué hacer. Termina con `LISTO` o `NO LISTO`. Los tiempos con cifra se midieron en ensayos. Los marcados «medir» todavía no tienen medición: anotadlos en el primer ensayo.
 
 | Dispositivo | Comando o acción | Qué debe verse | Tiempo |
 | --- | --- | --- | --- |
@@ -111,7 +111,7 @@ En la última prueba las mordazas se desalinearon: al buscar extremos, una se ab
 - `arm.pick.v1` aparece publicado en `physical_list` (exige `pick` y `gripper` medidos en el perfil).
 - Ha completado **3 agarres seguidos** en el ensayo sobre la pieza y en su posición marcada.
 
-Si un ensayo sale bien, grabadlo en vídeo como respaldo. Si sólo falla el agarre pero la pinza es simétrica, enseñad abrir y cerrar. Si la pinza sigue asimétrica, no la mováis en la demo: enseñad desplazamientos, poses y STOP, y el agarre en el brazo simulado marcado `SIMULATED`.
+Si un ensayo sale bien, grabadlo en vídeo como respaldo. Si sólo falla el agarre pero la pinza es simétrica, enseñad abrir y cerrar. Si la pinza sigue asimétrica, no la mováis en la demo: enseñad desplazamientos, poses y STOP, y el agarre en el brazo simulado (la cabecera de la consola indica *Simulation*).
 
 ## Guion (2:30)
 
@@ -183,10 +183,11 @@ Decidlo en voz alta y sin dramatismo: «esto es el modo simulado».
 
 | Falla | Qué hacer |
 | --- | --- |
-| La voz o ModelBest no responde | Usad los botones de la consola: cada capacidad tiene uno. Si OpenClaw no puede abrir la misión, la consola abre su propia misión. |
+| La voz o ModelBest no responde | El puente pasa solo a «Modo local» si ModelBest no responde, el Gateway está parado o no hay acción en 15 s: foto, «¿qué ves?», izquierda, pinza e inventario siguen funcionando ([plan B](adapters/voice/README.md#plan-b-sin-modelo)). Para lo demás, usad los botones de la consola: cada capacidad tiene uno. |
+| La voz responde «Hay otra misión abierta» | Una misión de OpenClaw quedó abierta. Pulsad *Cancel* en la misión de la consola y repetid la orden. Las misiones de voz huérfanas se cierran solas. |
 | PineaCam 2 no enumera en directo | Reiniciadla con el cable puesto. Si no aparece en 20 s, enseñad el plug and play con la otra cámara o en simulación. |
 | El brazo falla o no es seguro | Pulsad *STOP*, cortad los 24 V y seguid con el brazo simulado. |
-| Todo el hardware | `uv run physical-os demo` levanta el servidor, dos PineaCam, el StickS3 y el reBot DM simulados, con la consola ya iniciada. En su terminal, `plug pinecone-02` y `unplug pinecone-01` reproducen el plug and play y la desconexión; `approve` responde una aprobación. Todo sale marcado `SIMULATED`. Requiere una vez `uv run python -m adapters.seeed_arm.sdk_setup`. |
+| Todo el hardware | `uv run physical-os demo` levanta el servidor, dos PineaCam, el StickS3 y el reBot DM simulados, con la consola ya iniciada. En su terminal, `plug pinecone-02` y `unplug pinecone-01` reproducen el plug and play y la desconexión; `approve` responde una aprobación. La cabecera de la consola indica *Simulation*. Requiere una vez `uv run python -m adapters.seeed_arm.sdk_setup`. |
 | Voz en simulación | `uv run python -m adapters.voice --token-dir <dir que imprime la demo> --agent offline --usb "$PORT"` usa los comandos fijos sin LLM. |
 
 ## Skills de OpenClaw
@@ -204,6 +205,6 @@ Para enseñarlas, usad `/physical-os <petición>` en una sesión normal de OpenC
 ## Día de entrega
 
 - **Mañana:** checklist completa, revisión de pinza y decisión sobre el agarre. Después, dos ensayos con cronómetro.
-- **Antes de las 14:00:** congelad `main` (nada de merges que toquen la demo) y grabad el vídeo de respaldo del recorrido completo. Marcad como `SIMULATED` cualquier tramo simulado.
+- **Antes de las 14:00:** congelad `main` (nada de merges que toquen la demo) y grabad el vídeo de respaldo del recorrido completo. Indicad en el vídeo cualquier tramo simulado.
 - **Antes de las 15:30:** enviad la entrega con el enlace del repo, el vídeo y este pitch. Anotad el commit, la versión de OpenClaw (2026.12.2), el modelo (MiniCPM5-15B-A2.5B) y los IDs de dispositivo usados.
-- **10 minutos antes de subir:** ejecutad `uv run physical-os doctor` y `openclaw mcp doctor physical_os --probe`. Probad una foto desde la consola y decid «¿Qué hardware tengo?» al Stick.
+- **10 minutos antes de subir:** ejecutad `./scripts/preflight.sh` y resolved cada `FALLO`. Probad una foto desde la consola y decid «¿Qué hardware tengo?» al Stick.

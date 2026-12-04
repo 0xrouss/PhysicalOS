@@ -902,7 +902,7 @@ uv run pytest
 uv run physical-os doctor
 ```
 
-`doctor` comprueba base de datos, directorios, versiones, configuración y disponibilidad declarada. No debe iniciar capturas o mover hardware por sorpresa. Las pruebas físicas se ejecutan con una misión explícita.
+`doctor` comprueba base de datos, directorios, versiones, configuración y disponibilidad declarada. Antes de una demo, `uv run physical-os preflight` (o `scripts/preflight.sh`) comprueba el servidor en marcha, la consola, MCP, los dispositivos, discovery, OpenClaw, ModelBest y el audio, e indica qué hacer ante cada fallo. `serve` y `demo` se niegan a arrancar si otro proceso ya escucha en el puerto. No debe iniciar capturas o mover hardware por sorpresa. Las pruebas físicas se ejecutan con una misión explícita.
 
 ### Desarrollo sin hardware
 
