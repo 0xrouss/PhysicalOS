@@ -1,5 +1,6 @@
 """Audio processing from the StickOS workshop Whisper bridge (81c9c5a)."""
 
+from io import BytesIO
 import re
 import subprocess
 import tempfile
@@ -51,6 +52,16 @@ def wav_input(path):
 def speak(text, language):
     with tempfile.TemporaryDirectory(prefix="physicalos-tts-") as temporary:
         return synthesize(text, language, Path(temporary)).read_bytes()
+
+
+def join_wavs(chunks):
+    output = BytesIO()
+    with wave.open(output, "wb") as writer:
+        writer.setparams((1, 2, RATE, 0, "NONE", "not compressed"))
+        for chunk in chunks:
+            with wave.open(BytesIO(chunk), "rb") as reader:
+                writer.writeframes(reader.readframes(reader.getnframes()))
+    return output.getvalue()
 
 
 def synthesize(text, language, directory):

@@ -1,4 +1,5 @@
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -63,3 +64,45 @@ def test_openclaw_inventory_requires_a_successful_mcp_read(monkeypatch):
     tool_names.append("physical_os__physical_list")
     assert asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish)) == "Tienes una cámara."
     assert events == [("decision", "physical_list", {"backend": "openclaw"})]
+
+
+def test_warm_openclaw_streams_only_the_current_turn(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice.openclaw_acp import WarmOpenClaw
+
+    class Stdin:
+        def __init__(self):
+            self.methods = []
+
+        def write(self, line):
+            self.methods.append(json.loads(line)["method"])
+
+        async def drain(self):
+            pass
+
+    async def exercise():
+        reader = asyncio.StreamReader()
+        writer = Stdin()
+        client = WarmOpenClaw(SimpleNamespace(stdin=writer, stdout=reader))
+
+        def update(session, **event):
+            return {"method": "session/update", "params": {"sessionId": session, "update": event}}
+
+        packets = [
+            {"id": 1, "result": {"sessionId": "current"}},
+            update("old", sessionUpdate="agent_message_chunk", content={"type": "text", "text": "stale"}),
+            update("current", sessionUpdate="tool_call", toolCallId="op", title="physical_os__physical_execute: input"),
+            update("current", sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Foto "}),
+            update("current", sessionUpdate="agent_message_chunk", content={"type": "text", "text": "lista."}),
+            {"id": 2, "result": {"stopReason": "end_turn"}},
+            {"id": 3, "result": {}},
+        ]
+        reader.feed_data(b"".join((json.dumps(packet) + "\n").encode() for packet in packets))
+        snippets, metrics = [], {}
+        assert await client.turn("Haz una foto", metrics, snippets.append) == "Foto lista."
+        assert snippets == ["Foto ", "Foto lista."]
+        assert writer.methods == ["session/new", "session/prompt", "session/close"]
+        assert metrics["tool_calls"] == 1
+        assert metrics["tool_names"] == ["physical_os__physical_execute"]
+
+    asyncio.run(exercise())

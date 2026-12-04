@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -24,6 +25,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from . import agent, audio
+from .openclaw_acp import connect as connect_openclaw
 
 
 MODEL = Path.home() / ".cache/whisper/ggml-small.bin"
@@ -32,10 +34,12 @@ EVENT_PATH = "/api/operator/voice-events"
 
 
 class Bridge:
-    def __init__(self, args, http, session):
+    def __init__(self, args, http, session, warm=None):
         self.args = args
         self.http = http
         self.session = session
+        self.warm = warm
+        self.devices = []
 
     async def publish(self, turn_id, language, stage, text, **details):
         event = dict(turn_id=turn_id, language=language, type="voice." + stage,
@@ -61,19 +65,28 @@ class Bridge:
                 states.append(operation)
         return states, status["next_event_id"]
 
-    async def openclaw_turn(self, text, language, mission, turn_id, publish):
+    async def openclaw_turn(self, text, language, mission, turn_id, publish, metrics=None, on_confirmed=None):
         mission_id = mission["mission_id"]
         cursor = mission["next_event_id"]
-        running = asyncio.create_task(agent.openclaw(
-            text, language, mission_id, turn_id, self.args.openclaw_agent,
-            self.args.profile, self.args.openclaw_local,
-        ))
+        if self.warm:
+            prompt = agent.warm_prompt(text, language, self.devices, turn_id, mission_id)
+            running = asyncio.create_task(self.warm.turn(prompt, metrics))
+        else:
+            running = asyncio.create_task(agent.openclaw(
+                text, language, mission_id, turn_id, self.args.openclaw_agent,
+                self.args.profile, self.args.openclaw_local,
+            ))
         operations = []
+        snapshot = None
         try:
             while True:
                 await asyncio.wait({running}, timeout=0.25)
                 latest, cursor = await self.operations(mission_id, cursor, publish)
                 operations.extend(latest)
+                if latest and self.warm and snapshot is None:
+                    snapshot = await self.wait_operation(latest[0]["operation_id"])
+                    if on_confirmed:
+                        on_confirmed(agent.result_reply(snapshot, language, self.args.profile))
                 if running.done():
                     break
             try:
@@ -82,7 +95,13 @@ class Bridge:
                 if not operations:
                     raise
             if operations:
-                snapshot = await self.wait_operation(operations[-1]["operation_id"])
+                if snapshot is None:
+                    snapshot = await self.wait_operation(operations[-1]["operation_id"])
+                if metrics is not None and snapshot["finished_at"]:
+                    metrics["action_ms"] = round((
+                        datetime.fromisoformat(snapshot["finished_at"]) -
+                        datetime.fromisoformat(snapshot["created_at"])
+                    ).total_seconds() * 1000)
                 return agent.result_reply(snapshot, language, self.args.profile)
             await publish("decision", "No device action", backend="openclaw")
             return agent.localized(
@@ -94,15 +113,21 @@ class Bridge:
                 with suppress(asyncio.CancelledError):
                     await running
 
-    async def choose(self, text, language, turn_id, publish):
+    async def choose(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None):
         profile = self.args.profile
         backend = self.args.agent
         if agent.discovery(text):
             if backend == "openclaw":
-                reply, tools = await agent.openclaw(text, language, None, turn_id, self.args.openclaw_agent,
-                                                    profile, self.args.openclaw_local)
-                if "physical_os__physical_list" not in tools:
-                    raise agent.ToolError("OpenClaw did not confirm a live inventory read")
+                if self.warm:
+                    prompt = agent.warm_prompt(text, language, self.devices, turn_id)
+                    reply = await self.warm.turn(prompt, metrics, on_text)
+                    if not reply:
+                        raise agent.ToolError("OpenClaw returned no inventory reply")
+                else:
+                    reply, tools = await agent.openclaw(text, language, None, turn_id, self.args.openclaw_agent,
+                                                        profile, self.args.openclaw_local)
+                    if "physical_os__physical_list" not in tools:
+                        raise agent.ToolError("OpenClaw did not confirm a live inventory read")
                 await publish("decision", "physical_list", backend=backend)
                 return reply
             devices = await self.inventory()
@@ -133,7 +158,7 @@ class Bridge:
         mission_id = mission["mission_id"]
         try:
             if backend == "openclaw":
-                return await self.openclaw_turn(text, language, mission, turn_id, publish)
+                return await self.openclaw_turn(text, language, mission, turn_id, publish, metrics, on_confirmed)
             return await self.invoke(mission_id, turn_id, name, device, arguments, publish, language)
         finally:
             await self.call("physical_execute", action="mission.cancel", idempotency_key=f"voice:{turn_id}:close",
@@ -144,6 +169,14 @@ class Bridge:
             device for device in (await self.call("physical_list", online_only=True))["devices"]
             if device["simulated"] == (self.args.profile == "simulation")
         ]
+
+    async def refresh_inventory(self):
+        while True:
+            await asyncio.sleep(10)
+            try:
+                self.devices = await self.inventory()
+            except agent.ToolError:
+                self.devices = []
 
     async def invoke(self, mission_id, turn_id, name, device, arguments, publish, language):
         device_id = device["device_id"]
@@ -168,7 +201,7 @@ class Bridge:
                 if snapshot["state"] in agent.TERMINAL:
                     return snapshot
 
-    async def turn(self, *, text=None, pcm=None, send=None):
+    async def turn(self, *, text=None, pcm=None, send=None, reply_path=None):
         turn_id = str(uuid4())
         language = "en" if self.args.language == "auto" else self.args.language
         started = monotonic()
@@ -179,6 +212,60 @@ class Bridge:
 
         with tempfile.TemporaryDirectory(prefix="physicalos-voice-") as tmp:
             directory = Path(tmp)
+            speech = []
+            saved = []
+            first_sentence = ""
+
+            def queue_speech(message):
+                if self.args.no_speech or not message:
+                    return
+                previous = speech[-1] if speech else None
+
+                async def play():
+                    start = monotonic()
+                    wav = await asyncio.to_thread(audio.speak, message, language)
+                    metrics["tts_ms"] = round((monotonic() - start) * 1000)
+                    metrics.setdefault("first_tts_ms", metrics["tts_ms"])
+                    metrics["ready_ms"] = round((monotonic() - started) * 1000)
+                    if previous:
+                        await previous
+                    if send:
+                        await send("audio_begin", length=len(wav))
+                        for offset in range(0, len(wav), 768):
+                            await send("audio", data=base64.b64encode(wav[offset:offset + 768]).decode())
+                        await send("audio_end")
+                    elif reply_path:
+                        saved.append(wav)
+                    else:
+                        path = directory / "reply.wav"
+                        path.write_bytes(wav)
+                        process = await asyncio.create_subprocess_exec("afplay", path)
+                        metrics.setdefault("first_voice_ms", round((monotonic() - started) * 1000))
+                        try:
+                            if await process.wait() != 0:
+                                raise OSError("afplay failed")
+                        finally:
+                            if process.returncode is None:
+                                process.terminate()
+                                await process.wait()
+                    metrics.setdefault("first_voice_ms", round((monotonic() - started) * 1000))
+
+                speech.append(asyncio.create_task(play()))
+
+            def stream_text(value):
+                nonlocal first_sentence
+                if first_sentence or value.startswith("[OpenClaw interruption]"):
+                    return
+                end = re.search(r"[.!?](?=\s|$)", value)
+                if end and len(value[:end.end()].split()) >= 3:
+                    first_sentence = " ".join(value[:end.end()].split())
+                    queue_speech(first_sentence)
+
+            def speak_confirmed(value):
+                nonlocal first_sentence
+                first_sentence = value
+                queue_speech(value)
+
             try:
                 if pcm is not None:
                     if not audio.MIN_BYTES <= len(pcm) <= audio.MAX_BYTES or len(pcm) % 2:
@@ -198,11 +285,16 @@ class Bridge:
                 await publish("transcription", text, source="audio" if pcm is not None else "text", **metrics)
                 if send:
                     await send("thinking")
+                if self.warm:
+                    queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment."))
                 recognized = monotonic()
-                reply = await self.choose(text, language, turn_id, publish)
+                reply = await self.choose(text, language, turn_id, publish, metrics, stream_text, speak_confirmed)
                 metrics["agent_ms"] = round((monotonic() - recognized) * 1000)
                 reply = " ".join(reply.split())[:280]
             except asyncio.CancelledError:
+                for task in speech:
+                    task.cancel()
+                await asyncio.gather(*speech, return_exceptions=True)
                 await publish("response", agent.localized(language, "Cancelado.", "Canceled."), canceled=True)
                 raise
             except (agent.ToolError, ValueError, OSError, KeyError, IndexError, TypeError, TimeoutError,
@@ -212,34 +304,25 @@ class Bridge:
                 reply = agent.localized(language, "No pude completar la solicitud.", "I could not complete the request.")
                 metrics["error"] = True
 
-            if send:
-                await send("reply", text=reply)
-            wav = None
             try:
-                if not self.args.no_speech:
-                    tts_start = monotonic()
-                    wav = await asyncio.to_thread(audio.speak, reply, language)
-                    metrics["tts_ms"] = round((monotonic() - tts_start) * 1000)
-                metrics["ready_ms"] = round((monotonic() - started) * 1000)
+                if send:
+                    await send("reply", text=reply)
+                remaining = reply.removeprefix(first_sentence).strip()
+                queue_speech(remaining)
+                if speech:
+                    await asyncio.gather(*speech)
+                if saved:
+                    reply_path.write_bytes(audio.join_wavs(saved))
+                metrics.setdefault("ready_ms", round((monotonic() - started) * 1000))
                 await publish("response", reply, **metrics)
-                if wav:
-                    if send:
-                        await send("audio_begin", length=len(wav))
-                        for offset in range(0, len(wav), 768):
-                            await send("audio", data=base64.b64encode(wav[offset:offset + 768]).decode())
-                        await send("audio_end")
-                    elif self.args.reply_wav:
-                        self.args.reply_wav.write_bytes(wav)
-                    else:
-                        path = directory / "reply.wav"
-                        path.write_bytes(wav)
-                        process = await asyncio.create_subprocess_exec("afplay", path)
-                        if await process.wait() != 0:
-                            raise RuntimeError("afplay failed")
-                        print(f"playback_complete_ms={round((monotonic()-started)*1000)}", flush=True)
+                if speech and not send and not reply_path:
+                    print(f"playback_complete_ms={round((monotonic()-started)*1000)}", flush=True)
                 if send:
                     await send("done")
             except asyncio.CancelledError:
+                for task in speech:
+                    task.cancel()
+                await asyncio.gather(*speech, return_exceptions=True)
                 raise
             except (OSError, subprocess.SubprocessError):
                 metrics["tts_error"] = True
@@ -257,9 +340,21 @@ async def connections(args):
         httpx2.AsyncClient(headers=headers, trust_env=False) as mcp,
         streamable_http_client(args.url + "/mcp", http_client=mcp) as streams,
         ClientSession(*streams) as session,
+        connect_openclaw(args.openclaw_warm) as warm,
     ):
         await session.initialize()
-        yield Bridge(args, http, session)
+        bridge = Bridge(args, http, session, warm)
+        if not warm:
+            yield bridge
+            return
+        bridge.devices = await bridge.inventory()
+        refresh = asyncio.create_task(bridge.refresh_inventory())
+        try:
+            yield bridge
+        finally:
+            refresh.cancel()
+            with suppress(asyncio.CancelledError):
+                await refresh
 
 
 async def serial_turns(bridge, port):
@@ -356,11 +451,15 @@ def capture_microphone(args):
 async def run(args):
     async with connections(args) as bridge:
         if args.text is not None:
-            await bridge.turn(text=args.text)
+            await bridge.turn(text=args.text, reply_path=args.reply_wav)
         elif args.wav:
-            await bridge.turn(pcm=audio.wav_input(args.wav))
+            for source in args.wav:
+                target = args.reply_wav
+                if target and len(args.wav) > 1:
+                    target = target / (source.stem + "-reply.wav")
+                await bridge.turn(pcm=audio.wav_input(source), reply_path=target)
         elif args.mic:
-            await bridge.turn(pcm=capture_microphone(args))
+            await bridge.turn(pcm=capture_microphone(args), reply_path=args.reply_wav)
         else:
             await serial_turns(bridge, args.usb)
 
@@ -370,7 +469,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--text")
-    inputs.add_argument("--wav", type=Path)
+    inputs.add_argument("--wav", type=Path, action="append")
     inputs.add_argument("--mic", action="store_true")
     inputs.add_argument("--usb", metavar="PORT")
     parser.add_argument("--mic-device", default="default")
@@ -382,6 +481,7 @@ def main():
     parser.add_argument("--agent", default="openclaw", choices=("openclaw", "llm", "offline"))
     parser.add_argument("--openclaw-agent", default="main")
     parser.add_argument("--openclaw-local", action="store_true")
+    parser.add_argument("--openclaw-warm", action="store_true", help="reuse a Gateway and stream over one OpenClaw ACP connection")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--token-dir", type=Path, help="directory printed by adapters.sim")
     parser.add_argument("--no-speech", action="store_true")
@@ -392,6 +492,10 @@ def main():
         parser.error("--seconds must be between 0.5 and 10")
     if args.reply_wav and (args.usb or args.no_speech):
         parser.error("--reply-wav requires Mac input and speech synthesis")
+    if args.wav and len(args.wav) > 1 and args.reply_wav and not args.reply_wav.is_dir():
+        parser.error("Use a reply directory when providing more than one --wav")
+    if args.openclaw_warm and (args.agent != "openclaw" or args.openclaw_local or args.openclaw_agent != "main"):
+        parser.error("--openclaw-warm uses the Gateway's default OpenClaw agent")
     if args.agent == "offline" and args.profile != "simulation":
         parser.error("The offline demo agent is available in simulation only")
     if args.agent == "openclaw" and not shutil.which("openclaw"):

@@ -1,0 +1,111 @@
+"""Keep one OpenClaw ACP connection to the configured Gateway."""
+
+import asyncio
+from contextlib import asynccontextmanager, suppress
+import json
+from pathlib import Path
+from time import monotonic
+
+from .agent import ToolError
+
+
+class WarmOpenClaw:
+    def __init__(self, process):
+        self.process = process
+        self.request_id = 0
+
+    async def request(self, method, params, update=None, timeout=10):
+        self.request_id += 1
+        request_id = self.request_id
+        await self.send(method, params, id=request_id)
+        async with asyncio.timeout(timeout):
+            while line := await self.process.stdout.readline():
+                packet = json.loads(line)
+                if packet.get("id") == request_id and "method" not in packet:
+                    if "error" in packet:
+                        raise ToolError(f"OpenClaw ACP rejected {method}")
+                    return packet["result"]
+                if "id" in packet and "method" in packet:
+                    # No interactive tool approvals or client-side actions on this bridge.
+                    self.process.stdin.write((json.dumps({
+                        "jsonrpc": "2.0", "id": packet["id"],
+                        "error": {"code": -32601, "message": "Unsupported client request"},
+                    }) + "\n").encode())
+                    await self.process.stdin.drain()
+                if update and packet.get("method") == "session/update":
+                    incoming = packet["params"]
+                    if incoming["sessionId"] == params["sessionId"]:
+                        update(incoming["update"])
+        raise ToolError("OpenClaw ACP disconnected")
+
+    async def send(self, method, params, **fields):
+        packet = {"jsonrpc": "2.0", "method": method, "params": params, **fields}
+        self.process.stdin.write((json.dumps(packet, ensure_ascii=False) + "\n").encode())
+        await self.process.stdin.drain()
+
+    async def turn(self, prompt, metrics, on_text=None):
+        started = monotonic()
+        session = await self.request("session/new", {"cwd": str(Path.cwd()), "mcpServers": []})
+        session_id = session["sessionId"]
+        metrics["gateway_session_ms"] = round((monotonic() - started) * 1000)
+        started = monotonic()
+        tools = {}
+        chunks = []
+
+        def update(event):
+            elapsed = round((monotonic() - started) * 1000)
+            kind = event["sessionUpdate"]
+            if kind == "tool_call":
+                tools[event["toolCallId"]] = event["title"].split(":", 1)[0]
+                metrics.setdefault("model_to_tool_ms", elapsed)
+            elif kind == "agent_message_chunk":
+                content = event.get("content", {})
+                if content.get("type") == "text":
+                    chunks.append(content["text"])
+                    metrics.setdefault("model_to_text_ms", elapsed)
+                    if on_text:
+                        on_text("".join(chunks))
+
+        try:
+            result = await self.request("session/prompt", {
+                "sessionId": session_id, "prompt": [{"type": "text", "text": prompt}],
+            }, update, timeout=48)
+            if result.get("stopReason") != "end_turn":
+                raise ToolError("OpenClaw did not complete the turn")
+            return "".join(chunks).strip()
+        except (asyncio.CancelledError, TimeoutError):
+            with suppress(OSError):
+                await self.send("session/cancel", {"sessionId": session_id})
+            raise
+        finally:
+            metrics["openclaw_ms"] = round((monotonic() - started) * 1000)
+            metrics["tool_calls"] = len(tools)
+            metrics["tool_names"] = list(tools.values())
+            with suppress(OSError, TimeoutError, ToolError):
+                await self.request("session/close", {"sessionId": session_id}, timeout=3)
+
+
+@asynccontextmanager
+async def connect(enabled):
+    if not enabled:
+        yield None
+        return
+    started = monotonic()
+    process = await asyncio.create_subprocess_exec(
+        "openclaw", "acp", "--no-prefix-cwd", stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        limit=1024 * 1024,
+    )
+    client = WarmOpenClaw(process)
+    try:
+        await client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=20)
+        print(json.dumps({"openclaw_warmup_ms": round((monotonic() - started) * 1000)}), flush=True)
+        yield client
+    finally:
+        if process.returncode is None:
+            process.terminate()
+            try:
+                await asyncio.wait_for(process.wait(), 3)
+            except TimeoutError:
+                process.kill()
+                await process.wait()
