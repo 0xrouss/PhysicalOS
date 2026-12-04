@@ -12,7 +12,8 @@ import numpy as np
 
 from . import geometry, motion
 from .active_can import read_feedback
-from .sdk_motion import CONTRACTS, MOVE_POSE, PICK
+from .sdk_motion import (CONTRACTS, CONTROL_CAPABILITIES, DIRECTIONS, MOVE_JOINT, MOVE_POSE, MOVE_TO, NAMED_POSE,
+                         NUDGE, PICK, POSE_NAMES, STOP, TOOL_STATE, WRIST)
 
 
 ARM = tuple(motion.AXIS_LIMITS)
@@ -33,6 +34,9 @@ class Planner:
         self.data = model.createData()
         self.urdf = urdf
         self.limits = np.radians([motion.AXIS_LIMITS[joint] for joint in ARM])
+        self.limits[:, 0] = np.maximum(self.limits[:, 0], model.lowerPositionLimit[:6])
+        self.limits[:, 1] = np.minimum(self.limits[:, 1], model.upperPositionLimit[:6])
+        self.finger_vertices = None
 
     def joints(self, values):
         q = np.asarray(values, dtype=float)
@@ -85,6 +89,7 @@ class Planner:
     def plan(self, command, args, current, home, profile):
         points = []
         table_floor = None
+        control = profile.get("control")
         if command == motion.HOME:
             points = [("home", home)]
         elif command == motion.MOVE:
@@ -92,7 +97,34 @@ class Planner:
         elif command == MOVE_POSE:
             points = [("pose", self.ik(args, current))]
         elif command == motion.GRIPPER:
-            points = [(args["action"], None)]
+            target = float(args["percent"]) if args["action"] == "percent" else None
+            points = [(args["action"], target)]
+        elif command in (MOVE_JOINT, WRIST):
+            target = current.copy()
+            joint = 6 if command == WRIST else args["joint"]
+            if joint not in ARM or not -15 <= args["delta_deg"] <= 15:
+                raise ValueError("Expected arm joint 1–6 and a delta within ±15 degrees")
+            target[joint - 1] += np.radians(args["delta_deg"])
+            points = [("wrist" if command == WRIST else f"joint{joint}", self.joints(target))]
+        elif command == NAMED_POSE:
+            name = args["name"]
+            points = [(name, home if name == "home" else self.joints(control["poses_rad"][name]))]
+        elif command in (NUDGE, MOVE_TO):
+            position = self.fk(current).translation.copy()
+            if command == NUDGE:
+                direction = DIRECTIONS.index(args["direction"])
+                distance = float(args["cm"]) / 100
+                if not 0 < distance <= 0.05:
+                    raise ValueError("Nudge distance must be above 0 and at most 5 cm")
+                position[direction // 2] += distance * (1 if direction % 2 == 0 else -1)
+            else:
+                position = np.array([args[axis] for axis in "xyz"], dtype=float)
+            if not np.isfinite(position).all() or np.linalg.norm(position) > 1:
+                raise ValueError("XYZ must be finite and within 1 m of the base")
+            target = self.ik({"position_m": position, "rpy_rad": [0, 0, 0]}, current, position_only=True)
+            if np.linalg.norm(self.fk(target).translation - position) > 0.002:
+                raise ValueError("XYZ solution is outside the 2 mm tolerance")
+            points = [("nudge" if command == NUDGE else "move_to", target)]
         elif command == PICK:
             import pinocchio as pin
 
@@ -116,23 +148,61 @@ class Planner:
             final_name, final_pose = ("return", current) if pick.get("return_to_start") else ("home", home)
             points = [("approach", above), ("open", None), ("lower", grasp), ("close", None),
                       ("lift", above), ("lower", grasp), ("open", None), ("retract", above), (final_name, final_pose)]
+        if control is not None:
+            local_floor = float(control["table_z_m"]) + 0.010
+            table_floor = local_floor if table_floor is None else max(table_floor, local_floor)
+        self.check_sample(current, control, table_floor)
         stages = []
         interpolate = self.path if command == MOVE_POSE else self.joint_path
         for name, target in points:
             try:
-                path = None if target is None else interpolate(current, target, profile["speed_rad_s"])
+                path = target if is_gripper(name) else interpolate(current, target, profile["speed_rad_s"])
             except ValueError as error:
                 raise ValueError(f"Stage {name}: {error}") from error
             stages.append((name, path))
-            if target is not None:
-                if table_floor is not None:
-                    for q in path:
-                        tool = self.fk(q)
-                        jaws = geometry.finger_heights(self.urdf, tool.rotation[2], tool.translation[2])
-                        if min(values[0] for values in jaws.values()) < table_floor:
-                            raise ValueError(f"Stage {name}: jaw clearance falls below 10 mm")
+            if not is_gripper(name):
+                for q in path:
+                    self.check_sample(q, control, table_floor)
                 current = target
         return stages
+
+    def check_sample(self, q, control, floor):
+        if control is not None:
+            limits = np.asarray(control["joint_limits_rad"], dtype=float)
+            if np.any(q < limits[:, 0]) or np.any(q > limits[:, 1]):
+                raise ValueError("Trajectory leaves the commissioned joint envelope")
+        if floor is not None:
+            if self.finger_vertices is None:
+                self.finger_vertices = geometry.finger_vertices(self.urdf)
+            tool = self.fk(q)
+            lowest = min(float((points @ tool.rotation[2]).min() + tool.translation[2])
+                         for ends in self.finger_vertices.values() for points in ends)
+            if lowest < floor:
+                raise ValueError("Jaw clearance falls below 10 mm above the configured table")
+
+    def state(self, q, grip, profile):
+        import pinocchio as pin
+
+        tool = self.fk(q)
+        result = {"joints_rad": q.tolist(), "gripper_rad": grip,
+                  "position_m": tool.translation.tolist(), "rpy_rad": pin.rpy.matrixToRpy(tool.rotation).tolist()}
+        if profile.get("gripper"):
+            endpoints = gripper_endpoints(profile)
+            opened = (grip - endpoints["close"]) / (endpoints["open"] - endpoints["close"])
+            result["gripper_percent"] = max(0.0, min(100.0, float(opened * 100)))
+        return result
+
+
+def is_gripper(name):
+    return name in {"open", "close", "percent"}
+
+
+def grip_target(endpoints, name, value):
+    if name == "percent":
+        if not 0 <= value <= 100:
+            raise ValueError("Jaw opening must be between 0 and 100 percent")
+        return endpoints["close"] + (endpoints["open"] - endpoints["close"]) * value / 100
+    return endpoints[name]
 
 
 def gripper_endpoints(profile):
@@ -149,7 +219,7 @@ def run(plan, arm, motors, initial, profile, budget_s, *, require_object=False):
     deadline = monotonic() + budget_s
     arm_group = arm.groups["arm"]
     arm_motors = {joint: motors[joint] for joint in ARM}
-    gripper_used = any(path is None for _, path in plan)
+    gripper_used = any(is_gripper(name) for name, _ in plan)
     endpoints = gripper_endpoints(profile) if gripper_used else {}
     controlled = {**arm_motors, **({FINGERS: motors[FINGERS]} if gripper_used else {})}
     speed = profile["speed_rad_s"]
@@ -177,9 +247,10 @@ def run(plan, arm, motors, initial, profile, budget_s, *, require_object=False):
     required_s = 0.25
     predicted_grip = grip
     for name, path in plan:
-        if path is None:
-            required_s += abs(endpoints[name] - predicted_grip) / GRIP_SPEED + GRIP_SETTLE_S
-            predicted_grip = endpoints[name]
+        if is_gripper(name):
+            target = grip_target(endpoints, name, path)
+            required_s += abs(target - predicted_grip) / GRIP_SPEED + GRIP_SETTLE_S
+            predicted_grip = target
         else:
             required_s += 0.25 + len(path) * TICK
     if required_s > budget_s - 0.5:
@@ -217,8 +288,8 @@ def run(plan, arm, motors, initial, profile, budget_s, *, require_object=False):
         # Check feedback for the measured setpoints before starting the first segment.
         tick()
         for name, path in plan:
-            if path is None:
-                target = endpoints[name]
+            if is_gripper(name):
+                target = grip_target(endpoints, name, path)
                 grip_start = grip
                 stage_start = monotonic()
                 travel = abs(target - grip_start)
@@ -276,6 +347,7 @@ def run(plan, arm, motors, initial, profile, budget_s, *, require_object=False):
 def main(job):
     from reBotArm_control_py.kinematics import load_robot_model
 
+    started = monotonic()
     profile = job["profile"]
     if (not 0.05 <= profile["speed_rad_s"] <= 0.22 or len(profile["arm_effort_nm"]) != 6
             or not all(0 < effort <= maximum for effort, maximum in zip(profile["arm_effort_nm"], (27, 27, 27, 7, 7, 7)))):
@@ -284,8 +356,19 @@ def main(job):
     urdf = sdk / "urdf/DM/urdf/ReBot_Arm_DM.urdf"
     planner = Planner(load_robot_model(str(urdf)), urdf)
     home = planner.joints(job["home"])
+    if control := profile.get("control"):
+        limits = np.asarray(control["joint_limits_rad"], dtype=float)
+        if (limits.shape != (6, 2) or not np.isfinite(limits).all() or np.any(limits[:, 0] >= limits[:, 1])
+                or not np.isfinite(float(control["table_z_m"]))
+                or set(control.get("poses_rad", {})) - set(POSE_NAMES[1:])):
+            raise ValueError("Configure a finite, ordered joint envelope, table height and known pose names")
     if job["mode"] == "probe":
         ready = [motion.MOVE, MOVE_POSE, motion.HOME]
+        if control:
+            planner.plan(motion.HOME, {}, home, home, profile)
+            for name in control.get("poses_rad", {}):
+                planner.plan(NAMED_POSE, {"name": name}, home, home, profile)
+            ready.extend(sorted(CONTROL_CAPABILITIES))
         if profile.get("gripper"):
             gripper_endpoints(profile)
             ready.append(motion.GRIPPER)
@@ -295,13 +378,21 @@ def main(job):
                 ready.append(PICK)
         return {"capabilities": ready}
     capability = job["capability"]
-    if capability not in CONTRACTS:
+    if capability not in CONTRACTS or capability == STOP:
         raise ValueError("Unknown Seeed SDK operation")
-    if job["mode"] == "plan":
+    if job["mode"] in {"plan", "simulate"}:
         start = planner.joints(job["joints_rad"])
+        if capability == TOOL_STATE and job["mode"] == "simulate":
+            return planner.state(start, job["gripper_rad"], profile)
         plan = planner.plan(capability, job["arguments"], start, home, profile)
+        if job["mode"] == "simulate":
+            endpoints = gripper_endpoints(profile)
+            return {"waypoints": [
+                {"name": name, "gripper_rad": grip_target(endpoints, name, path)} if is_gripper(name)
+                else {"name": name, "joints_rad": path.tolist()} for name, path in plan
+            ]}
         return {"stages": [name for name, _ in plan],
-                "motion_s": sum(len(path) * TICK for _, path in plan if path is not None),
+                "motion_s": sum(len(path) * TICK for name, path in plan if not is_gripper(name)),
                 "tool_position_m": planner.fk(start).translation.tolist()}
 
     if job["mode"] != "execute":
@@ -309,7 +400,6 @@ def main(job):
     import yaml
     from reBotArm_control_py.actuator.rebotarm import RebotArm
 
-    started = monotonic()
     with TemporaryDirectory(prefix="physicalos-seeed-") as directory:
         config = yaml.safe_load((sdk / "config/rebotarm_dm.yaml").read_text())
         config["channel"] = "PCAN_USBBUS1@1000000"
@@ -325,6 +415,8 @@ def main(job):
             if set(initial) != set(range(1, 8)):
                 raise OSError("The SDK could not read all seven motors")
             start = planner.joints([initial[joint].pos for joint in ARM])
+            if capability == TOOL_STATE:
+                return planner.state(start, initial[FINGERS].pos, profile)
             plan = planner.plan(capability, job["arguments"], start, home, profile)
             return run(plan, arm, motors, initial, profile, job["budget_s"] - (monotonic() - started),
                        require_object=capability == PICK)
@@ -343,5 +435,8 @@ if __name__ == "__main__":
         with redirect_stdout(sys.stderr):
             output = main(json.load(sys.stdin))
         print(json.dumps(output, allow_nan=False))
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"Seeed SDK: {error}", file=sys.stderr)
+        raise SystemExit(2) from error
+    except OSError as error:
         raise SystemExit(f"Seeed SDK: {error}") from error

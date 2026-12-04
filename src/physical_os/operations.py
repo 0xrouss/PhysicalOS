@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from .verification import Observation
 
 
+REBOT_STOP = "arm.stop.v1"
+
+
 def inspect_image(data: bytes, metadata: ImageMetadata, target_view: View) -> Observation:
     from .missions import fixture_for
     fixture = fixture_for("three_faces_v1")
@@ -105,7 +108,24 @@ class Operations:
             raise Problem("NO_VALID_EVIDENCE", message)
         if capability in INFERENCE and arguments["source"] == "evidence":
             self.evidence_path(mission["mission_id"], arguments["evidence_id"], mission["mode"])
-        if capability != CLEAR and resources(capability, arguments) & self.registry.busy(device_id, device["connection_epoch"]):
+        is_rebot = device["adapter_kind"] == "seeed_b601_dm"
+        if is_rebot and device["simulated"] != (mission["mode"] == "simulation"):
+            raise Problem("NO_VALID_EVIDENCE", "The reBot and mission must use the same execution mode")
+        busy = self.registry.busy(device_id, device["connection_epoch"])
+        if is_rebot and capability == REBOT_STOP:
+            # An interrupt may enter while the arm command owns the device.
+            stop = self.store.one(
+                """SELECT 1 FROM operations WHERE device_id=? AND connection_epoch=? AND capability=?
+                   AND state IN ('accepted','running','unknown')""", (device_id, device["connection_epoch"], REBOT_STOP)
+            )
+            if stop:
+                raise Problem("DEVICE_BUSY", "An arm stop is already pending", True)
+            for pending in self.store.rows(
+                "SELECT * FROM operations WHERE device_id=? AND connection_epoch=? AND state='accepted'",
+                (device_id, device["connection_epoch"]),
+            ):
+                self.transition(pending, "cancelled")
+        elif capability != CLEAR and resources(capability, arguments) & busy:
             raise Problem("DEVICE_BUSY", "Device resource is reserved", True)
         op_id = new_id("op")
         self.store.insert("operations", operation_id=op_id, mission_id=mission["mission_id"], device_id=device_id,
