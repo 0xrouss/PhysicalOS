@@ -98,9 +98,18 @@ def parse_fixture(data: Mapping[str, Any]) -> Fixture:
     views = data["views"]
     if not views:
         raise ValueError("fixture has no views")
+    markers: dict[tuple[str, int], str] = {}
     for view, condition in views.items():
         if "type" not in condition:
             raise ValueError(f"view {view!r} has no condition type")
+        if condition["type"] == "aruco_marker":
+            if "dictionary" not in condition or "marker_id" not in condition:
+                raise ValueError(f"view {view!r}: aruco_marker needs dictionary and marker_id")
+            key = (condition["dictionary"], int(condition["marker_id"]))
+            if key in markers:
+                # One marker for two views would let two photos of one face fill both (7.3).
+                raise ValueError(f"views {markers[key]!r} and {view!r} share marker {key[1]}")
+            markers[key] = view
     return Fixture(
         fixture_id=data["fixture_id"],
         object_id=data["object_id"],
