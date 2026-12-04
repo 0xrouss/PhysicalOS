@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "adapter_kind": "pinecone",
+  "hardware": "PineaCam",
+  "match": {"transport": "network", "vid": "359f", "pid": "2200", "product": "maixcam2"},
+  "identity": "eth0_mac",
+  "deployment": "adapters/pinecone/deploy.py",
+  "capabilities": [
+    {"name": "vision.capture.v1", "self_test": "capture_and_decode_jpeg"}
+  ]
+}

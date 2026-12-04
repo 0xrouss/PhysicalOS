@@ -1,0 +1,221 @@
+"""Identify supported boards and launch the external adapters."""
+
+from dataclasses import dataclass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from .macos import SERIAL_LOCK, serial_banner, ssh_banner, usb_ipv4
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+MAC = re.compile(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}")
+DEVICE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+STICK_PROBE = (
+    "import os, M5; machine = os.uname().machine; "
+    "print('PHYSICALOS_MICROPYTHON', machine)"
+)
+
+
+@dataclass(frozen=True)
+class Probe:
+    manifest: dict
+    evidence: dict
+    device_id: str = ""
+    retry: bool = False
+
+
+def read_env(path):
+    values = {}
+    if path.exists():
+        if path.stat().st_mode & 0o077:
+            raise ValueError("El archivo .env debe tener permisos 0600.")
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, separator, value = line.partition("=")
+            if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+                raise ValueError(f"Clave .env inválida en línea {number}.")
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+                value = value[1:-1]
+            values[key] = value
+    return values
+
+
+class Adapters:
+    def __init__(self, settings):
+        self.settings = settings
+        self.manifests = [json.loads(path.read_text()) for path in sorted((HERE / "manifests").glob("*.json"))]
+        self.mpremote = settings.get("DISCOVERY_MPREMOTE") or "mpremote"
+        self.pinecone_root = Path(settings.get("DISCOVERY_PINECONE_REPO") or ROOT).expanduser().resolve()
+        self.stick_root = Path(settings.get("DISCOVERY_STICK_REPO") or ROOT).expanduser().resolve()
+        self.port = int(settings.get("DISCOVERY_SERVER_PORT") or "8000")
+        if not 1 <= self.port <= 65535:
+            raise ValueError("DISCOVERY_SERVER_PORT debe estar entre 1 y 65535.")
+        self.pairings = {}
+        profile_keys = set()
+        for device_id in settings.get("DISCOVERY_DEVICE_IDS", "").split(","):
+            device_id = device_id.strip()
+            if not device_id:
+                continue
+            profile = device_id.upper().replace("-", "_")
+            if not DEVICE_ID.fullmatch(device_id) or profile in profile_keys:
+                raise ValueError("DISCOVERY_DEVICE_IDS debe tener identificadores válidos y únicos.")
+            profile_keys.add(profile)
+            for field in ("ETH0_MAC", "USB_SERIAL"):
+                value = self.device_setting(device_id, field)
+                if not value:
+                    continue
+                if field == "ETH0_MAC":
+                    value = value.lower()
+                    if not MAC.fullmatch(value):
+                        raise ValueError(f"MAC eth0 inválida para {device_id}.")
+                key = (field, value)
+                if key in self.pairings:
+                    raise ValueError(f"Identidad de hardware repetida para {device_id}.")
+                self.pairings[key] = device_id
+
+    def device_setting(self, device_id, suffix):
+        key = device_id.upper().replace("-", "_")
+        return self.settings.get(f"DISCOVERY_DEVICE_{key}_{suffix}", "")
+
+    def ssh_env(self):
+        env = {**os.environ, "PATH": f"{HERE / 'bin'}:{os.defpath}:{os.environ.get('PATH', '')}"}
+        env["DISCOVERY_SSH_PASSWORD"] = self.settings.get("DISCOVERY_PINECONE_SSH_PASSWORD", "")
+        return env
+
+    def identify(self, interface):
+        manifest = next((entry for entry in self.manifests if all(
+            getattr(interface, key) == value for key, value in entry["match"].items()
+        )), {})
+        if manifest.get("identity") == "eth0_mac":
+            return self.pinecone_probe(interface, manifest)
+        if interface.transport == "serial":
+            try:
+                SERIAL_LOCK.mkdir(mode=0o700)
+            except FileExistsError:
+                return Probe(manifest, {"serial": "puerto reservado por otra sesión"}, retry=True)
+            try:
+                if manifest.get("identity") == "usb_serial":
+                    device_id = self.pairings.get(("USB_SERIAL", interface.serial), "")
+                    if device_id:
+                        return self.stick_probe(interface, manifest, device_id)
+                return Probe({}, {"serial": serial_banner(interface.name)})
+            finally:
+                SERIAL_LOCK.rmdir()
+        local, peer = usb_ipv4(interface.name, maixcam=False)
+        return Probe({}, {"local_ipv4": local, "dhcp_peer": peer,
+                          "ssh_banner": ssh_banner(interface.name, peer) if peer else None})
+
+    def pinecone_probe(self, interface, manifest):
+        local, peer = usb_ipv4(interface.name, maixcam=True)
+        evidence = {"local_ipv4": local, "peer_ipv4": peer}
+        if not peer:
+            return Probe(manifest, {**evidence, "ssh": "en espera de la dirección IPv4 USB"}, retry=True)
+        user = self.settings.get("DISCOVERY_PINECONE_SSH_USER") or "root"
+        alias = self.settings.get("DISCOVERY_PINECONE_PROBE_HOST_KEY_ALIAS") or peer
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+", alias) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", user):
+            raise ValueError("Usuario SSH o alias de clave SSH inválido.")
+        command = [
+            str(HERE / "bin/ssh"), "-T", "-o", "ConnectTimeout=4",
+            "-o", f"HostKeyAlias={alias}", "-o", "ControlPath=none",
+            "-o", f"ProxyCommand=/usr/bin/nc -4 -n -b {interface.name} -G 4 %h %p",
+            "-l", user, "--", peer, "hostname; cat /sys/class/net/eth0/address",
+        ]
+        try:
+            result = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL,
+                                    env=self.ssh_env(), timeout=8, check=False)
+        except subprocess.TimeoutExpired:
+            return Probe(manifest, {**evidence, "ssh": "timeout"}, retry=True)
+        if result.returncode:
+            stderr = result.stderr.decode(errors="replace")
+            reason = next((line for line in ("Host key verification failed", "Permission denied",
+                                            "REMOTE HOST IDENTIFICATION HAS CHANGED")
+                           if line in stderr), "conexión no disponible")
+            return Probe(manifest, {**evidence, "ssh": reason,
+                                   "ssh_banner": ssh_banner(interface.name, peer)}, retry=True)
+        lines = result.stdout.decode(errors="replace").splitlines()
+        if len(lines) != 2 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", lines[0]):
+            return Probe(manifest, {**evidence, "ssh": "respuesta de identidad inválida"})
+        hostname, mac = lines[0], lines[1].lower()
+        if not MAC.fullmatch(mac):
+            return Probe(manifest, {**evidence, "ssh": "sin MAC eth0 válida"})
+        return Probe(manifest, {**evidence, "hostname": hostname, "eth0_mac": mac},
+                     self.pairings.get(("ETH0_MAC", mac), ""))
+
+    def stick_probe(self, interface, manifest, device_id):
+        try:
+            result = subprocess.run([self.mpremote, "connect", interface.name, "resume", "exec", STICK_PROBE],
+                                    capture_output=True, stdin=subprocess.DEVNULL, timeout=8, check=False)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+            return Probe(manifest, {"repl": type(error).__name__}, retry=True)
+        match = re.search(rb"(?m)^PHYSICALOS_MICROPYTHON ([ -~]{1,120})\r?$", result.stdout)
+        if result.returncode or not match or not re.search(rb"ESP32[- ]?S3|StickS3", match[1], re.I):
+            return Probe(manifest, {"repl": "MicroPython ESP32-S3 con módulo M5 sin confirmar"}, retry=True)
+        return Probe(manifest, {"repl": match[1].decode(), "module": "M5"}, device_id)
+
+    def capabilities(self, manifest):
+        return [entry["name"] for entry in manifest["capabilities"]]
+
+    def launch(self, interface, probe, staging):
+        device_id = probe.device_id
+        token = self.device_setting(device_id, "TOKEN")
+        if not token or any(char in token for char in "\r\n\0"):
+            raise ValueError("Falta un token válido para la identidad provisionada en el servidor.")
+        label = self.device_setting(device_id, "LABEL") or probe.manifest["hardware"]
+        if probe.manifest["identity"] == "eth0_mac":
+            path = self.pinecone_root / probe.manifest["deployment"]
+            if not path.is_file():
+                raise ValueError("Falta deploy.py de PineaCam. Configura DISCOVERY_PINECONE_REPO.")
+            profile = staging / ".env"
+            profile.touch(mode=0o600)
+            config = {
+                "PHYSICAL_OS_DEVICE_URL": f"http://{probe.evidence['local_ipv4']}:{self.port}",
+                "PHYSICAL_OS_DEVICE_ID": device_id,
+                "PHYSICAL_OS_DEVICE_TOKEN": token,
+                "PHYSICAL_OS_DEVICE_LABEL": label,
+                "PINECONE_EXPECTED_ETH_MAC": probe.evidence["eth0_mac"],
+                "PINECONE_EXPECTED_HOSTNAME": probe.evidence["hostname"],
+                "PINECONE_SSH_USER": self.settings.get("DISCOVERY_PINECONE_SSH_USER") or "root",
+                "PINECONE_SSH_PORT": "22",
+                "PINECONE_REMOTE_PYTHON": self.settings.get("DISCOVERY_PINECONE_REMOTE_PYTHON") or "python3",
+                "PINECONE_START_HOST": "",
+            }
+            profile.write_text("".join(f"{key}={value}\n" for key, value in config.items()))
+            argv = [sys.executable, "-u", str(path), "--config", str(profile), "--interface", interface.name]
+            return argv, self.ssh_env()
+
+        path = self.stick_root / probe.manifest["deployment"]
+        if not path.is_file():
+            raise ValueError("Falta deploy.sh de StickS3. Configura DISCOVERY_STICK_REPO.")
+        wifi_ssid = self.settings.get("DISCOVERY_STICK_WIFI_SSID")
+        lan = self.settings.get("DISCOVERY_STICK_MAC_LAN_IPV4", "")
+        if not wifi_ssid or not lan:
+            raise ValueError("Configura DISCOVERY_STICK_WIFI_SSID y DISCOVERY_STICK_MAC_LAN_IPV4.")
+        address = ipaddress.IPv4Address(lan)
+        if address.is_loopback or address.is_unspecified or address.is_multicast or address.is_link_local:
+            raise ValueError("DISCOVERY_STICK_MAC_LAN_IPV4 debe ser una dirección alcanzable por Wi-Fi.")
+        (staging / "dev").mkdir()
+        shutil.copy2(path, staging / "dev/deploy.sh")
+        shutil.copytree(path.parent.parent / "src", staging / "src")
+        config = staging / "config.json"
+        config.touch(mode=0o600)
+        config.write_text(json.dumps({
+            "device_id": device_id, "device_label": label, "device_token": token,
+            "device_url": f"http://{address}:{self.port}", "wifi_ssid": wifi_ssid,
+            "wifi_password": self.settings.get("DISCOVERY_STICK_WIFI_PASSWORD", ""),
+        }))
+        mpremote = shutil.which(self.mpremote)
+        if not mpremote:
+            raise ValueError("No se encontró mpremote.")
+        return ["/bin/sh", str(staging / "dev/deploy.sh"), interface.name], {
+            **os.environ, "MPREMOTE": mpremote, "PYTHONUNBUFFERED": "1",
+        }

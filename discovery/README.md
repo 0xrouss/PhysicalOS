@@ -1,0 +1,38 @@
+# Descubrimiento USB de PhysicalOS en macOS
+
+El demonio revisa el árbol USB de IOKit una vez por segundo. Asocia cada interfaz de red `enX` o puerto `/dev/cu.usbmodem*` con los descriptores del dispositivo y distingue conexiones nuevas aunque macOS reutilice el nombre de la interfaz. El log muestra conexión, identidad, despliegue, registro aceptado por el servidor y capacidades. Al retirar el cable, el demonio registra la desconexión y cierra su sesión de despliegue. El servidor calcula la presencia con el heartbeat del §10.
+
+## Arranque
+
+1. Desde la raíz del repo, ejecuta `uv run physical-os init`. El archivo local de dispositivos contiene tokens distintos. Usa identidades con `simulated: false`, `virtual: false` y el catálogo del adaptador. Para añadir `pinecone-02`, provisiona su token propio y `vision.capture.v1`.
+2. Ejecuta `uv run physical-os serve --profile physical --host 0.0.0.0` para que el Mac sea accesible por USB o Wi-Fi. Usa `DISCOVERY_SERVER_PORT` si el listener tiene otro puerto.
+3. Ejecuta `install -m 600 discovery/.env.example discovery/.env` la primera vez. Rellena las identidades y tokens en `discovery/.env`. El demonio busca los adaptadores en el checkout actual. Las variables `*_REPO` permiten apuntar a otros checkouts.
+4. En otra terminal ejecuta `uv run --with mpremote==1.27.0 python -m discovery`. Añade `--observe` para identificar sin desplegar. Termina una instancia antes de iniciar otra en ese checkout. Para mantenerlo como LaunchAgent, usa el comando con la ruta absoluta de `uv`, la raíz del checkout como `WorkingDirectory` y `RunAtLoad`.
+
+### PineaCam
+
+Guarda la MAC Linux de `eth0` para cada ID. El sondeo verifica la clave SSH previamente confiada y lee el hostname y la MAC por la interfaz USB. Los dos dispositivos probados anuncian el mismo descriptor USB y pueden compartir hostname y clave SSH de fábrica. El emparejamiento se hace por MAC. Si la IP USB cambia, usa un alias de sondeo previamente verificado en `known_hosts`. El despliegue upstream también necesita la clave verificada bajo el alias `physical-os-<device_id>`. El acceso puede usar la llave/agente de OpenSSH o la contraseña de `discovery/.env`.
+
+El proceso llama a `adapters/pinecone/deploy.py --interface enX`, con la MAC y el hostname esperados. El adaptador envía el registro a la IPv4 del Mac en ese enlace USB. Su autoprueba captura y decodifica un JPEG. El demonio reutiliza el bloqueo del adaptador y conserva un proceso por identidad activa.
+
+### StickS3
+
+El comando anterior instala `mpremote==1.27.0` y su dependencia `pyserial` en el entorno de ejecución. Si usas un ejecutable fuera del PATH, fija `DISCOVERY_MPREMOTE` a su ruta absoluta. Usa una unidad con UIFlow2/MicroPython ya instalado y guarda el serial USB del informe para `stick-01`. El identificador USB de Espressif puede aparecer en otras placas, por lo que se pide ese emparejamiento antes de contactar el REPL. Un sondeo fijo lee `os.uname().machine` y confirma el módulo `M5`. La opción `mpremote resume` evita el soft reset inicial, aunque interrumpe la aplicación que esté usando el REPL. El demonio coordina el acceso con otras sesiones que usan `mkdir /tmp/sticks3-usb.lock`.
+
+Configura la red Wi-Fi de 2,4 GHz y la IPv4 LAN del **Mac** en esa red. El USB serie del StickS3 sirve para copiar y ejecutar el adaptador con `firmware/m5_stick_s3/dev/deploy.sh`. El registro HTTP viaja por Wi-Fi. El despliegue copia los archivos propios de PhysicalOS y ejecuta el adaptador en la sesión USB, conservando el firmware y el lanzador de UIFlow2. El registro confirma que el adaptador inicializó la pantalla y llegó al servidor. La prueba de botones del PR #2 comprueba la interacción física por separado.
+
+## Manifiestos e informes
+
+Cada JSON de `manifests/` declara `schema_version`, el `adapter_kind` del §10, la coincidencia USB (`match`), el campo usado para resolver la identidad, la ruta del despliegue y las capacidades admitidas por el núcleo. Los adaptadores envían Bearer, registro, heartbeat y operaciones HTTP. El demonio registra por separado la confirmación de registro y el resultado de la autoprueba. Consulta `physical_list` para confirmar el estado publicado por heartbeat.
+
+Los informes de dispositivos desconocidos se guardan en `discovery/.state/unknown/`. Incluyen VID, PID, fabricante, producto, serial, ubicación, interfaz y resultados de sondeo disponibles. En una red desconocida sólo se escucha el saludo SSH del par anunciado por DHCP. En serie desconocida se escuchan marcadores de REPL/AT sin enviar comandos. Un candidato reconocido que está esperando IP o falla el acceso genera un informe al cambiar su estado y vuelve a intentar el sondeo.
+
+La configuración persistente vive en `discovery/.env`, ignorado por Git. Los perfiles que exigen los scripts upstream se generan en directorios temporales privados y el demonio los retira al arrancar el adaptador o al terminar el proceso. Las credenciales quedan fuera de los informes y del log.
+
+Para ensayar el cambio de dispositivo sin USB, usa [Desarrollo sin hardware](../README.md#desarrollo-sin-hardware).
+
+## Prueba física
+
+Provisiona una cámara y arranca el servidor y el demonio. Conecta la PineaCam con un cable de datos. Espera las líneas `identificado como PineaCam`, `adaptador desplegado y en ejecución`, `registrado` y `autoprueba JPEG superada`. Comprueba en el servidor que el heartbeat de la cámara publique `vision.capture.v1` con estado `ready`. Retira el cable y verifica el evento `desconectado` en el log y, tras el timeout de heartbeat, el estado offline en el servidor. Vuelve a enchufar el cable y verifica que el mismo ID abra una época de registro nueva.
+
+Para el StickS3, con la red y la identidad ya configuradas, conecta su cable USB, espera `registrado` y verifica las capacidades de pantalla en el servidor. Envía una instrucción seguida de una decisión simple y comprueba que el servidor reciba la respuesta del botón. Retira el cable para comprobar la detección de baja USB. Si otra persona está usando el puerto serie, espera a que libere el bloqueo.
