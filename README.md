@@ -899,6 +899,10 @@ uv run python -m adapters.sim
 
 Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando. En la terminal del simulador, tras capturar la frontal con `pinecone-01`, incorpora la segunda cámara con `plug pinecone-02` para capturar la lateral. Después usa `unplug pinecone-01` y `view pinecone-02 back` para ensayar la pérdida de la primera cámara y capturar la posterior con la segunda. Teclea `approve` o `reject` cuando aparezca la solicitud en `stick-01`. El servidor marca estas identidades y sus JPEG como simulados. Su evidencia sólo cuenta en misiones de simulación. El [README del simulador](adapters/sim/README.md) incluye el recorrido completo.
 
+### Aprender un dispositivo USB desconocido
+
+Abre en OpenClaw el workspace de PhysicalOS e invoca `/learn-unknown-device discovery/.state/unknown/<informe>.json`. La skill usa el informe de discovery para identificar el dispositivo, preparar un manifiesto y probar un adaptador con el servidor. Cuando la autoprueba implique cambiar el dispositivo, solicita confirmación en una interacción de PhysicalOS. Consulta la instalación y ejecuta el ensayo sin USB con `uv run pytest -q tests/test_learn_unknown_device.py`. [Guía de la skill](skills/learn-unknown-device/README.md)
+
 ### 16.3 Configuración OpenClaw
 
 OpenClaw admite servidores en `mcp.servers`. La configuración de referencia es:
