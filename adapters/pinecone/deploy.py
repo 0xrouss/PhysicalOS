@@ -12,20 +12,20 @@ from uuid import uuid4
 from ssh_target import HERE, add_ssh_options, camera_config, camera_guard, ssh_command, ssh_target
 
 DEVICE_VARIABLES = ("PHYSICAL_OS_DEVICE_URL", "PHYSICAL_OS_DEVICE_ID",
-                    "PHYSICAL_OS_DEVICE_TOKEN", "PHYSICAL_OS_DEVICE_LABEL")
+                    "PHYSICAL_OS_DEVICE_TOKEN", "PHYSICAL_OS_DEVICE_LABEL", "PINECONE_INFERENCE")
 
 
 def bundle(values):
     contents = BytesIO()
     with tarfile.open(fileobj=contents, mode="w") as tar:
-        for name in ("adapter.py", "capture.py", "config.py"):
+        for name in ("adapter.py", "capture.py", "config.py", "local_vision.py", "manifest.py", "manifest.json"):
             info = tarfile.TarInfo(name)
             data = (HERE / name).read_bytes()
             info.mode, info.size = 0o600, len(data)
             tar.addfile(info, BytesIO(data))
         config = ""
         for key in DEVICE_VARIABLES:
-            if value := values.get(key):
+            if (value := values.get(key)) is not None:
                 if "\r" in value or "\n" in value:
                     raise ValueError(f"{key} must fit on one line")
                 config += f"{key}={value}\n"

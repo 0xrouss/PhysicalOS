@@ -40,7 +40,7 @@ python3 local_vision.py detect /ruta/foto.jpg
 python3 local_vision.py ocr /ruta/texto.jpg
 ```
 
-Cada comando admite varios JPEG y reutiliza el modelo en un proceso separado. Si necesitas generar una imagen en la placa, ejecuta `python3 capture.py /tmp/foto.jpg` con la cámara libre. `manifest.json` distingue la captura HTTP admitida de las herramientas locales y documenta los modelos, dependencias y recursos. El adaptador de §10 sigue registrando `vision.capture.v1`. La integración MCP de detección y OCR requiere ampliar el contrato del núcleo.
+Cada comando admite varios JPEG y reutiliza el modelo en un proceso separado. Si necesitas generar una imagen en la placa, ejecuta `python3 capture.py /tmp/foto.jpg` con la cámara libre. `manifest.json` documenta los modelos, dependencias y recursos. El adaptador ejecuta detección y OCR por MCP después de comprobar cada modelo con un JPEG de prueba. Invoca con `{"source":"frame"}` para una imagen nueva o con `{"source":"evidence","evidence_id":"…"}` para una captura de la misión.
 
 En un ensayo anterior con la PineaCam 2 por USB y un receptor de prueba, YOLOv5s detectó tres personas y un autobús en 22,2 ms, y PP-OCR devolvió tres líneas en 94,2 ms, incluida `TEST 2026` con score 0,925. Los tiempos corresponden a inferencia, sin captura ni transporte. SmolVLM cargó los pesos y devolvió una descripción vacía. Este cambio de integración se verificó sin hardware.
 
@@ -70,7 +70,7 @@ Al definir `PINECONE_START_HOST`, el despliegue copia por USB y abre el proceso 
 
 ## Verificación
 
-El adaptador usa el HTTP real de §10. El servidor debe provisionar cada ID con un token propio, `simulated: false`, `virtual: false` y `capabilities: ["vision.capture.v1"]` en su archivo local de dispositivos. Para una segunda cámara, añade `pinecone-02` explícitamente. Un fallo de captura devuelve el error `NO_VALID_EVIDENCE` por `/result`. Para ensayar la misión con el servidor real y sin hardware, sigue [Desarrollo sin hardware](../../README.md#desarrollo-sin-hardware).
+El adaptador usa el HTTP real de §10. Provisiona cada ID con un token propio, `simulated: false` y `virtual: false`. Añade `vision.detect.v1` y `vision.ocr.v1` junto a `vision.capture.v1` en el archivo local de dispositivos y reinicia el servidor si ya estaba en marcha. Si la identidad sólo autoriza captura, el adaptador vuelve a registrarse con ella. En un despliegue manual, puedes seleccionar una sola capacidad de inferencia en `PINECONE_INFERENCE`. Para una segunda cámara, añade `pinecone-02` explícitamente. Para ensayar sin hardware, sigue [Desarrollo sin hardware](../../README.md#desarrollo-sin-hardware).
 
 La PineaCam física se probó por USB en Ubuntu 22.04 LTS aarch64, kernel 4.19.125 y MaixPy 4.12.6 (`maixcam2-2026-11-20-maixpy-v4.12.6`). El diagnóstico final guardó un JPEG de 640×480 y 20 177 bytes con luminancia media de 91/255. Tras el despliegue por SSH, un servidor de prueba en el Mac recibió el heartbeat durante la captura, un ACK y un JPEG físico de 640×480 y 54 312 bytes con `frame_seq=1`. El servidor de ese ensayo era un receptor de prueba.
 

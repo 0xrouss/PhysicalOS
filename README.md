@@ -332,13 +332,15 @@ Al pausar o cancelar, convertir atómicamente a `cancelled` las operaciones ordi
 10. Registrar hardware no equivale a disponer de una imagen desde ese hardware.
 11. El modelo recibe disponibilidad y observaciones; las decisiones siguientes no están codificadas en un cronograma de la demo.
 
-## 8. Catálogo de capacidades v1
+## 8. Capacidades conocidas y declaradas
 
-Los nombres incluyen la versión. Los argumentos se validan con `additionalProperties: false` y límites de tamaño. Una propiedad declarada por un dispositivo es información útil, no prueba de una observación concreta.
+Los nombres incluyen la versión. El núcleo mantiene contratos estrictos para las capacidades conocidas:
 
 | Capacidad | Argumentos | Resultado y recurso |
 | --- | --- | --- |
 | `vision.capture.v1` | `target_view`: `front`, `side` o `back`. | JPEG nuevo asociado a la operación. Bloquea sólo `camera`. |
+| `vision.detect.v1` | `{"source":"frame"}` o `{"source":"evidence","evidence_id":"…"}`. | Detecciones `boxes` con etiqueta, puntuación y rectángulo. |
+| `vision.ocr.v1` | Los mismos argumentos que detección. | Líneas `lines` con texto, puntuación y cuadrilátero. |
 | `ui.display.v1` | `text`: string de hasta 500 caracteres. | Confirmación de que el mensaje se ha mostrado. Recurso `display`, breve. |
 | `ui.prompt.v1` | `prompt`: hasta 500 caracteres; `choices`: 1–3 objetos `{id,label}`. | Crea una interacción de guidance; operación termina al mostrarla. |
 | `ui.clear.v1` | `interaction_id`: string. | Retira el aviso concreto si sigue siendo el mostrado. Uso interno para cancelación. |
@@ -349,11 +351,13 @@ Una pantalla admite una sola interacción pendiente presentada. Hasta respuesta,
 
 `vision.capture.v1` significa **capturar después de recibir el comando**. No devuelve la última imagen en caché como si fuera nueva. El adaptador puede conservar los bytes de esa misma captura para retransmitir una subida fallida.
 
+Detección y OCR reservan `camera` y `npu` para un fotograma nuevo, o sólo `npu` para un JPEG guardado de la misma misión. Sus resultados incluyen modelo, dimensiones, tiempo de inferencia y un indicador de truncado. Sólo el flujo de captura y verificación puede aportar una vista aceptada.
+
 El operador web aparece como dispositivo virtual `operator-ui`, con capacidades de pantalla e interacción. `physical_list` lo distingue de hardware físico y no lo cuenta como fabricante ni sensor para la demo. Su presencia se considera disponible mientras la UI mantiene su sesión activa.
 
 Propiedades recomendadas de cámara: `max_width`, `max_height`, `output_mime_types`, `position_hint`. En P0, el servidor valida decodificación y marcador; no necesita resolver coordenadas entre cámaras.
 
-Las capacidades opcionales de Lamp —por ejemplo `speech.say.v1`— se especificarán únicamente cuando se validen. No añadir nombres que todavía no tengan adaptador y contrato funcional.
+Para ampliar el catálogo, añade el nombre versionado a la lista `capabilities` de la credencial local del dispositivo. El adaptador registra ese nombre junto a `health`, `input_schema` y `output_schema` en §10. Usa JSON Schema Draft 2020-12 autocontenido, de hasta 16 KiB por esquema. Por ejemplo, `env.temperature.v1` puede declarar argumentos vacíos y devolver `{"celsius": 21.5}`. El [manifiesto del sensor de ejemplo](skills/learn-unknown-device/examples/manifest.json) contiene ambos esquemas. El servidor valida cada invocación y su resultado con el contrato de ese proveedor y serializa las operaciones declaradas de cada dispositivo en el recurso `device`.
 
 ## 9. Contrato MCP
 
@@ -372,7 +376,7 @@ Entrada:
 }
 ```
 
-`capability` es opcional; sin él devuelve todo el catálogo. `online_only` vale `true` por defecto. La respuesta incluye `registry_revision`, `devices`, salud de capacidades, recursos ocupados y propiedades. Máximo 32 dispositivos en P0; no introducir paginación antes de necesitarla.
+`capability` es un filtro opcional por nombre exacto, incluidos los nombres declarados por dispositivos. `online_only` vale `true` por defecto. La respuesta incluye `registry_revision`, `devices`, salud de capacidades, recursos ocupados y propiedades. Las capacidades declaradas incluyen `declared_by_device: true` y sus dos esquemas. Detección y OCR incluyen los esquemas del núcleo. Máximo 32 dispositivos en P0; no introducir paginación antes de necesitarla.
 
 Cada dispositivo devuelto debe dejar claros `device_id`, `boot_id`, `connection_epoch`, `simulated`, `virtual`, `status` y capacidades. El agente selecciona un proveedor concreto para la siguiente operación.
 
@@ -435,7 +439,7 @@ Respuesta inmediata de ejemplo:
 }
 ```
 
-La herramienta devuelve pronto; la captura y la verificación continúan en el coordinador. La UI y el agente consultan el mismo resultado persistente.
+Para cualquier capacidad declarada, usa el `device_id` y la `connection_epoch` del proveedor elegido y envía un objeto `arguments` conforme a su `input_schema`. La herramienta confirma la aceptación y la operación continúa de forma asíncrona. La UI y el agente consultan el mismo resultado persistente.
 
 **Idempotencia:** guardar la clave y el hash de la petición normalizada. Misma clave y mismos argumentos devuelven el resultado/ID existente. Misma clave con otros argumentos devuelve `IDEMPOTENCY_CONFLICT`. Una nueva observación deliberada utiliza otra clave. Esto evita duplicar peticiones lógicas y no promete ejecución física exactamente una vez.
 
@@ -454,7 +458,7 @@ Entrada: exactamente uno de `mission_id` u `operation_id`; además `after_event_
 
 La respuesta contiene snapshot actual, hasta 100 eventos posteriores, `next_event_id`, `has_more`, `registry_revision` y hora del servidor. Una consulta de misión incluye eventos globales de disponibilidad que puedan afectar al plan, además de sus propios eventos. Si hay eventos disponibles responde inmediatamente; si no, espera hasta el límite y devuelve el snapshot aunque no haya cambios. No mantener transacciones SQLite abiertas durante esa espera.
 
-El snapshot de misión incluye `accepted_views`, `missing_views`, `pending_interactions`, `in_flight_operations`, `blockers` y dispositivos actuales. Una consulta de operación incluye el estado, error si existe y evidencias.
+El snapshot de misión incluye `accepted_views`, `missing_views`, `pending_interactions`, `in_flight_operations`, `blockers` y dispositivos actuales. Una consulta de operación incluye el estado, error si existe y evidencias. En una operación declarada, de detección o de OCR, `snapshot.result.result` contiene el valor devuelto por el dispositivo y `snapshot.result.simulated` indica su procedencia. Los resultados de simulación quedan fuera de la evidencia física.
 
 Para enseñar la fotografía al modelo, `physical_status` con `include_images: true` devuelve **un bloque nativo de imagen MCP** (`image`, base64, `mimeType`) junto con el resultado estructurado. La URL local es útil para la web, pero no garantiza por sí sola que el modelo vea la imagen. Guardar la imagen original y devolver como máximo una copia de tamaño acotado por llamada. Verificarlo con el modelo y cliente reales. [S15]
 
@@ -518,6 +522,8 @@ La respuesta clasifica también `simulated` y `virtual` según configuración de
 
 Un registro repetido del mismo arranque mientras la sesión sigue vigente devuelve la misma época. Un arranque nuevo, una reconexión después de declarar offline o una recuperación tras reinicio del runtime abre una época nueva. Todos los mensajes posteriores incluyen `boot_id` y `connection_epoch`. Una respuesta `STALE_SESSION` obliga a registrarse de nuevo y descartar comandos de la sesión anterior.
 
+Las capacidades ajenas al catálogo conocido requieren ambos esquemas al registrarse. El heartbeat puede enviar sólo el nombre y la salud de una capacidad declarada. El contrato se conserva durante la sesión y sus cambios requieren una nueva época. Los nombres conocidos siempre usan el contrato del núcleo.
+
 ### 10.2 Endpoints
 
 | Método y ruta | Entrada / comportamiento |
@@ -527,7 +533,8 @@ Un registro repetido del mismo arranque mientras la sesión sigue vigente devuel
 | `POST /v1/devices/{device_id}/poll` | Sesión. Devuelve un comando o `{"command": null}`. |
 | `POST /v1/devices/{device_id}/operations/{operation_id}/ack` | Sesión. Confirma recepción de un comando. |
 | `POST /v1/devices/{device_id}/operations/{operation_id}/image` | Multipart: `metadata` JSON y `image` JPEG binario. Finaliza una captura válida. |
-| `POST /v1/devices/{device_id}/operations/{operation_id}/result` | Resultado tipado de pantalla/entrada o error explícito de captura. |
+| `POST /v1/devices/{device_id}/operations/{operation_id}/result` | Resultado JSON conforme al contrato de la capacidad, o error de ejecución. Una captura exitosa se finaliza vía `/image`. |
+| `GET /v1/devices/{device_id}/operations/{operation_id}/input-image` | JPEG de la misma misión para detección u OCR con `source: "evidence"`, después del despacho. Requiere Bearer, `X-Boot-Id` y `X-Connection-Epoch` del dispositivo destinatario. |
 | `POST /v1/devices/{device_id}/interactions/{interaction_id}/response` | Sesión, presentación, revisión y opción seleccionada por el humano. |
 
 Se utiliza POST para reclamar comandos porque esa acción cambia su estado. No implementar esa entrega como un GET cacheable con efectos físicos.
@@ -713,7 +720,7 @@ El adaptador captura una vez por operación, mantiene el JPEG mientras necesita 
 
 El [adaptador PineaCam](adapters/pinecone/README.md) incluye diagnóstico y despliegue por SSH, con perfiles separados para dos cámaras USB o Wi-Fi.
 
-La [detección y OCR experimentales](adapters/pinecone/README.md#detección-y-ocr-local) se ejecutan como herramientas locales en la cámara. El catálogo MCP v1 mantiene la captura JPEG.
+La [detección y OCR](adapters/pinecone/README.md#detección-y-ocr-local) se ejecutan localmente en la cámara. MCP puede invocarlos sobre un fotograma nuevo o una captura de la misión.
 
 ### 13.2 M5Stack CoreS3-Lite
 

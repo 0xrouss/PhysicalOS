@@ -6,6 +6,8 @@
   "identity": "eth0_mac",
   "deployment": "adapters/pinecone/deploy.py",
   "capabilities": [
-    {"name": "vision.capture.v1", "self_test": "capture_and_decode_jpeg"}
+    {"name": "vision.capture.v1", "self_test": "capture_and_decode_jpeg"},
+    {"name": "vision.detect.v1", "self_test": "infer_on_probe_jpeg"},
+    {"name": "vision.ocr.v1", "self_test": "infer_on_probe_jpeg"}
   ]
 }

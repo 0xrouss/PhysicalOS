@@ -16,7 +16,7 @@ from physical_os.storage import Settings, init_config
 def test_learned_sensor_registers_as_simulated(tmp_path, monkeypatch):
     example = Path(__file__).resolve().parents[1] / "skills/learn-unknown-device/examples"
     adapter = runpy.run_path(str(example / "serial_sensor.py"))
-    manifest = adapter["self_test"](example / "unknown-sensor.json")
+    manifest, _ = adapter["self_test"](example / "unknown-sensor.json")
     assert manifest["deployment"] == str((example / "serial_sensor.py").relative_to(example.parents[2]))
 
     monkeypatch.chdir(tmp_path)
@@ -26,7 +26,7 @@ def test_learned_sensor_registers_as_simulated(tmp_path, monkeypatch):
     token = secrets.token_urlsafe(32)
     settings = replace(settings, devices={
         **settings.devices,
-        device_id: {"token": token, "simulated": True, "virtual": False, "capabilities": []},
+        device_id: {"token": token, "simulated": True, "virtual": False, "capabilities": [adapter["TEMPERATURE"]]},
     })
     app = create_app(settings)
 
@@ -44,6 +44,8 @@ def test_learned_sensor_registers_as_simulated(tmp_path, monkeypatch):
             assert device["status"] == "online"
             assert device["simulated"] is True
             assert device["adapter_kind"] == manifest["adapter_kind"]
-            assert device["capabilities"] == manifest["capabilities"] == []
+            declared, = device["capabilities"]
+            assert declared["name"] == adapter["TEMPERATURE"]
+            assert declared["output_schema"] == manifest["capabilities"][0]["output_schema"]
 
     asyncio.run(exercise())

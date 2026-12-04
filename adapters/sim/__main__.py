@@ -17,16 +17,21 @@ from physical_os.app import create_app
 from physical_os.device_api import SIMULATORS
 from physical_os.markers import render_view_image
 from physical_os.missions import fixture_for
-from physical_os.models import Registration
+from physical_os.models import DETECT, INFERENCE, OCR, Registration
 from physical_os.storage import CAMERA, SCREEN, Settings
 
 
-DEVICES = {"pinecone-01": (CAMERA,), "pinecone-02": (CAMERA,), "stick-01": tuple(SCREEN)}
+DEVICES = {"pinecone-01": (CAMERA, *INFERENCE), "pinecone-02": (CAMERA, *INFERENCE), "stick-01": tuple(SCREEN)}
 EXAMPLES = {
     "detect": {"model": "yolov5s", "boxes": [{"label": "person", "score": 0.92, "x": 40, "y": 30, "w": 210, "h": 400}]},
     "ocr": {"model": "pp_ocr_en", "lines": [{"text": "TEST 2026", "score": 0.925,
                                            "box": [[20, 20], [220, 20], [220, 50], [20, 50]]}]},
 }
+INFERENCE_EXAMPLES = {DETECT: "detect", OCR: "ocr"}
+
+
+def sample_inference(tool):
+    return {"width": 640, "height": 480, "inference_ms": 0, "truncated": False, **EXAMPLES[tool]}
 
 
 def simulation_settings(directory: Path, port: int) -> Settings:
@@ -136,6 +141,14 @@ class Device:
                 "image": ("simulated.jpg", self.images[self.view], "image/jpeg"),
             })
             return
+        if capability in INFERENCE_EXAMPLES:
+            if args["source"] == "evidence":
+                response = await self.client.get(path + "/input-image", headers={
+                    "X-Boot-Id": session["boot_id"], "X-Connection-Epoch": str(session["connection_epoch"]),
+                })
+                response.raise_for_status()
+            await self.post(path + "/result", json={**session, "result": sample_inference(INFERENCE_EXAMPLES[capability])})
+            return
         result = {"displayed": True}
         if capability == "ui.prompt.v1":
             result["interaction_id"] = command["interaction"]["interaction_id"]
@@ -191,8 +204,7 @@ async def console(devices):
                               device.view if name.startswith("pinecone-") else "", flush=True)
                 case [action, name] if action in EXAMPLES and name.startswith("pinecone-") and name in devices:
                     if devices[name].plugged:
-                        print(json.dumps({"simulated": True, "device_id": name, "width": 640, "height": 480,
-                                          "inference_ms": 0, "truncated": False, **EXAMPLES[action]}), flush=True)
+                        print(json.dumps({"simulated": True, "device_id": name, **sample_inference(action)}), flush=True)
                     else:
                         print(f"SIMULATED {name}: unplugged", flush=True)
                 case ["approve" | "reject" as choice] | ["answer", choice]:

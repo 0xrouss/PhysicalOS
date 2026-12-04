@@ -2,8 +2,13 @@
 
 import asyncio
 import base64
+from contextlib import asynccontextmanager
+from pathlib import Path
+import runpy
+import secrets
 import socket
 
+import httpx
 import httpx2
 import pytest
 import uvicorn
@@ -12,6 +17,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from physical_os.app import create_app
+from physical_os.models import DETECT, OCR
 from physical_os.storage import CAMERA, Settings, init_config
 
 
@@ -76,6 +82,125 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
         finally:
             server.should_exit = True
             await asyncio.wait_for(running, 8)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        asyncio.run(exercise(listener))
+
+
+def test_device_declared_temperature_and_pineacam_inference_over_mcp(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    simulator = runpy.run_path(str(root / "adapters/sim/__main__.py"))
+    sensor_path = root / "skills/learn-unknown-device/examples/serial_sensor.py"
+    sensor = runpy.run_path(str(sensor_path))
+    report = sensor_path.with_name("unknown-sensor.json")
+    _, celsius = sensor["self_test"](report)
+    temperature = sensor["TEMPERATURE"]
+    device_id = sensor["DEVICE_ID"]
+    token = secrets.token_urlsafe(32)
+
+    @asynccontextmanager
+    async def serve(listener):
+        settings = simulator["simulation_settings"](tmp_path, listener.getsockname()[1])
+        settings.devices[device_id] = {"token": token, "simulated": True, "virtual": False, "capabilities": [temperature]}
+        server = uvicorn.Server(uvicorn.Config(create_app(settings), log_level="warning", proxy_headers=False))
+        running = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+            yield settings
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(running, 8)
+
+    async def exercise(listener):
+        async with serve(listener) as settings:
+            url = f"http://127.0.0.1:{settings.port}"
+            camera = simulator["Device"](settings, "pinecone-01", simulator["fixture_images"]())
+            sensor_endpoint = f"/v1/devices/{device_id}"
+            async with (
+                camera.client,
+                httpx.AsyncClient(base_url=url, headers={"Authorization": f"Bearer {token}"}, trust_env=False) as serial,
+                httpx2.AsyncClient(headers={"Authorization": f"Bearer {settings.mcp_token}"}, trust_env=False) as client,
+                streamable_http_client(url + "/mcp", http_client=client) as streams,
+                ClientSession(*streams) as session,
+            ):
+                await session.initialize()
+                registration = await sensor["run"](serial, report, once=True)
+                serial_session = registration.model_dump(include={"boot_id", "connection_epoch"})
+                await camera.register()
+                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+
+                async def mcp(name, arguments, *, error=None):
+                    result = await session.call_tool(name, arguments)
+                    assert result.is_error == bool(error), result.structured_content
+                    if error:
+                        assert result.structured_content["error"]["code"] == error
+                    return result.structured_content
+
+                mission = await mcp("physical_execute", dict(
+                    action="mission.create", idempotency_key="create", mode="simulation",
+                    template_id="document_three_views", fixture_id="three_faces_v1", goal_text="Read temperature and infer",
+                ))
+                devices = (await mcp("physical_list", {"capability": temperature}))["devices"]
+                provider, = devices
+                declaration, = provider["capabilities"]
+                assert declaration["declared_by_device"] is True
+                assert declaration["input_schema"]["additionalProperties"] is False
+                assert declaration["output_schema"]["required"] == ["celsius"]
+                assert provider["simulated"]
+
+                def invoke(capability, arguments, target=device_id, epoch=registration.connection_epoch):
+                    return dict(action="capability.invoke", idempotency_key=capability, mission_id=mission["mission_id"],
+                                device_id=target, connection_epoch=epoch, capability=capability, arguments=arguments)
+
+                Draft202012Validator(tools["physical_execute"].input_schema).validate(invoke(temperature, {}))
+                await mcp("physical_execute", invoke(temperature, {"unexpected": True}), error="INVALID_ARGUMENT")
+                await mcp("physical_execute", invoke("env.other.v1", {}), error="UNSUPPORTED_CAPABILITY")
+                heartbeat = await serial.post(sensor_endpoint + "/heartbeat", json={**serial_session, "capabilities": [{
+                    "name": temperature, "health": "ready", "output_schema": {},
+                }]})
+                assert heartbeat.status_code == 422
+                reading = await mcp("physical_execute", invoke(temperature, {}))
+                endpoint = f"{sensor_endpoint}/operations/{reading['operation_id']}"
+                command = (await serial.post(sensor_endpoint + "/poll", json=serial_session)).json()["command"]
+                assert command["capability"] == temperature and command["arguments"] == {}
+                assert (await serial.post(endpoint + "/ack", json=serial_session)).is_success
+                bad_completion = await serial.post(endpoint + "/result", json={**serial_session, "result": {"celsius": "hot"}})
+                assert bad_completion.status_code == 422
+                completion = {**serial_session, "result": {"celsius": celsius}}
+                first = await serial.post(endpoint + "/result", json=completion)
+                assert first.is_success and (await serial.post(endpoint + "/result", json=completion)).json() == first.json()
+                status = (await mcp("physical_status", {"operation_id": reading["operation_id"]}))["snapshot"]
+                assert status["result"]["result"] == {"celsius": celsius} and status["result"]["simulated"]
+                assert status["evidences"] == [] and not status["eligible_for_progress"]
+
+                async def camera_operation(capability, arguments):
+                    request = invoke(capability, arguments, camera.name, camera.session["connection_epoch"])
+                    operation = await mcp("physical_execute", request)
+                    command = (await camera.post(camera.path + "/poll", json=camera.session))["command"]
+                    assert command["operation_id"] == operation["operation_id"]
+                    if arguments.get("source") == "evidence":
+                        denied = await camera.client.get(f"{camera.path}/operations/{operation['operation_id']}/input-image",
+                                                         headers={"X-Boot-Id": camera.session["boot_id"],
+                                                                  "X-Connection-Epoch": str(camera.session["connection_epoch"] + 1)})
+                        assert denied.status_code == 409
+                    await camera.execute(command, camera.session)
+                    return (await mcp("physical_status", {"operation_id": operation["operation_id"]}))["snapshot"]
+
+                evidence = await camera_operation(CAMERA, {"target_view": "front"})
+                await mcp("physical_execute", invoke(OCR, {"source": "frame", "evidence_id": "unexpected"},
+                                                     camera.name, camera.session["connection_epoch"]), error="INVALID_ARGUMENT")
+                await mcp("physical_execute", invoke(OCR, {"source": "evidence", "evidence_id": "missing"},
+                                                     camera.name, camera.session["connection_epoch"]), error="NO_VALID_EVIDENCE")
+                for capability, arguments, field in [
+                    (DETECT, {"source": "frame"}, "boxes"),
+                    (OCR, {"source": "evidence", "evidence_id": evidence["result"]["evidence_id"]}, "lines"),
+                ]:
+                    snapshot = await camera_operation(capability, arguments)
+                    assert snapshot["state"] == "succeeded" and snapshot["result"]["result"][field]
+                    assert snapshot["result"]["simulated"] and snapshot["evidences"] == []
+                    assert not snapshot["eligible_for_progress"]
 
     with socket.create_server(("127.0.0.1", 0)) as listener:
         asyncio.run(exercise(listener))

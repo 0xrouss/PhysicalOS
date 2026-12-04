@@ -13,7 +13,7 @@ El comando arranca el servidor real en `http://127.0.0.1:8000/mcp`, con base de 
 - `view pinecone-02 back` cambia lo que ve esa cámara. El comando de captura MCP no mueve el objeto.
 - `unplug pinecone-01` para el tráfico de esa cámara. El servidor la declara offline tras 2,5 segundos. `plug pinecone-01` simula un nuevo arranque y obtiene otra época.
 - `stick-01` imprime los mensajes y los prompts. Teclea `approve`, `reject` o `answer <choice_id>` para otros prompts. `status` muestra el estado local de los tres dispositivos.
-- `detect pinecone-02` y `ocr pinecone-02` imprimen resultados de ejemplo marcados como simulados. Son órdenes locales del simulador. El núcleo todavía no admite estas capacidades por MCP o HTTP.
+- Ambas PineaCam simulan `vision.detect.v1` y `vision.ocr.v1` por MCP. Invócalas con `{"source":"frame"}` o con `{"source":"evidence","evidence_id":"…"}`. `physical_status` marca el resultado como simulado. Las órdenes locales `detect pinecone-02` y `ocr pinecone-02` imprimen los mismos ejemplos en la terminal.
 
 ## Recorrido MCP
 

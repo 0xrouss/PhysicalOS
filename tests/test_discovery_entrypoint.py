@@ -40,7 +40,8 @@ def test_learned_sensor_is_launched_and_stopped_on_usb_changes(tmp_path, monkeyp
         port = listener.getsockname()[1]
         settings = Settings.load(profile="simulation", port=port)
         settings = replace(settings, devices={
-            **settings.devices, device_id: {"token": token, "simulated": True, "virtual": False, "capabilities": []},
+            **settings.devices, device_id: {"token": token, "simulated": True, "virtual": False,
+                                            "capabilities": [cap["name"] for cap in manifest["capabilities"]]},
         })
         app = create_app(settings)
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning", proxy_headers=False))
@@ -88,7 +89,8 @@ def test_learned_sensor_is_launched_and_stopped_on_usb_changes(tmp_path, monkeyp
             with ThreadPoolExecutor(max_workers=1) as executor:
                 first = await connect(executor)
                 registered = find_device()
-                assert registered["simulated"] and registered["capabilities"] == []
+                assert registered["simulated"]
+                assert [cap["name"] for cap in registered["capabilities"]] == ["env.temperature.v1"]
                 assert registered["adapter_kind"] == manifest["adapter_kind"]
                 child = first.process
                 attached.pop(interface.connection).stop()
