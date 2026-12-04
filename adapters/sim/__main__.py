@@ -232,10 +232,13 @@ async def run(settings):
                 await serving
                 return
             await asyncio.sleep(0.05)
-        token_file = settings.data_dir / "mcp-token"
-        token_file.write_text(settings.mcp_token + "\n")
-        token_file.chmod(0o600)
-        print(f"SIMULATED MCP at http://{settings.host}:{settings.port}/mcp\nBearer token file: {token_file}", flush=True)
+        for role in ("mcp", "operator"):
+            token_file = settings.data_dir / f"{role}-token"
+            token_file.write_text(getattr(settings, f"{role}_token") + "\n")
+            token_file.chmod(0o600)
+        print(f"SIMULATED MCP at http://{settings.host}:{settings.port}/mcp\n"
+              f"Bearer token file: {settings.data_dir / 'mcp-token'}\n"
+              f"Voice --token-dir: {settings.data_dir}", flush=True)
         devices = {name: Device(settings, name, images) for name in DEVICES}
         workers = [asyncio.create_task(device.run()) for device in devices.values()]
         terminal = asyncio.create_task(console(devices))

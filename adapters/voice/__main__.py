@@ -1,0 +1,395 @@
+"""StickS3 voice demo over USB, with a Mac simulation input and speaker."""
+
+import argparse
+import asyncio
+import base64
+import binascii
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from contextlib import asynccontextmanager, suppress
+from time import monotonic
+from uuid import uuid4
+
+from dotenv import load_dotenv
+import httpx
+import httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+from . import agent, audio
+
+
+MODEL = Path.home() / ".cache/whisper/ggml-small.bin"
+LOCK = Path("/tmp/sticks3-usb.lock")
+EVENT_PATH = "/api/operator/voice-events"
+
+
+class Bridge:
+    def __init__(self, args, http, session):
+        self.args = args
+        self.http = http
+        self.session = session
+
+    async def publish(self, turn_id, language, stage, text, **details):
+        event = dict(turn_id=turn_id, language=language, type="voice." + stage,
+                     text=text[:700], details=details)
+        (await self.http.post(EVENT_PATH, json=event)).raise_for_status()
+        print(json.dumps(event, ensure_ascii=False), flush=True)
+
+    async def call(self, name, **arguments):
+        return await agent.call(self.session, name, **arguments)
+
+    async def operations(self, mission_id, since, publish):
+        status = await self.call("physical_status", mission_id=mission_id, after_event_id=since)
+        states = []
+        for event in status["events"]:
+            if event["type"] == "operation.accepted":
+                operation = (await self.call("physical_status", operation_id=event["operation_id"]))["snapshot"]
+                await publish("decision", operation["capability"], backend="openclaw",
+                              device_id=operation["device_id"], arguments=operation["arguments"])
+                await publish("action", operation["capability"], **{
+                    field: operation[field] for field in
+                    ("device_id", "operation_id", "capability", "arguments", "state")
+                })
+                states.append(operation)
+        return states, status["next_event_id"]
+
+    async def openclaw_turn(self, text, language, mission, turn_id, publish):
+        mission_id = mission["mission_id"]
+        cursor = mission["next_event_id"]
+        running = asyncio.create_task(agent.openclaw(
+            text, language, mission_id, turn_id, self.args.openclaw_agent,
+            self.args.profile, self.args.openclaw_local,
+        ))
+        operations = []
+        try:
+            while True:
+                await asyncio.wait({running}, timeout=0.25)
+                latest, cursor = await self.operations(mission_id, cursor, publish)
+                operations.extend(latest)
+                if running.done():
+                    break
+            reply = await running
+            if operations:
+                snapshot = await self.wait_operation(operations[-1]["operation_id"])
+                return agent.result_reply(snapshot, language, self.args.profile)
+            await publish("decision", "No device action", backend="openclaw")
+            return reply
+        finally:
+            if not running.done():
+                running.cancel()
+                with suppress(asyncio.CancelledError):
+                    await running
+
+    async def choose(self, text, language, turn_id, publish):
+        profile = self.args.profile
+        devices = [
+            d for d in (await self.call("physical_list", online_only=True))["devices"]
+            if d["simulated"] == (profile == "simulation")
+        ]
+        if agent.discovery(text):
+            await publish("decision", "physical_list", backend="inventory")
+            return agent.inventory_reply(devices, language)
+
+        backend = self.args.agent
+        if backend != "openclaw":
+            choice = (await agent.llm_choice(text, devices, language) if backend == "llm"
+                      else agent.offline_choice(text, devices))
+            if not choice or "reply" in choice:
+                await publish("decision", "No device action", backend=backend)
+                return (choice or {}).get("reply") or agent.localized(
+                    language, "La acción solicitada no está disponible.", "The requested action is unavailable."
+                )
+            name, device_id, arguments = (choice[k] for k in ("capability", "device_id", "arguments"))
+            device = next((d for d in devices if d["device_id"] == device_id and any(
+                cap["name"] == name and cap["health"] == "ready" for cap in d["capabilities"]
+            )), None)
+            if device is None:
+                raise agent.ToolError("Selected provider is unavailable")
+            await publish("decision", name, backend=backend, device_id=device_id, arguments=arguments)
+
+        mission = await self.call("physical_execute", action="mission.create", idempotency_key=turn_id + "-mission",
+                                  template_id="document_three_views", fixture_id="three_faces_v1",
+                                  mode=profile, goal_text=text)
+        mission_id = mission["mission_id"]
+        try:
+            if backend == "openclaw":
+                return await self.openclaw_turn(text, language, mission, turn_id, publish)
+            return await self.invoke(mission_id, turn_id, name, device, arguments, publish, language)
+        finally:
+            await self.call("physical_execute", action="mission.cancel", idempotency_key=turn_id + "-close",
+                            mission_id=mission_id, reason="Voice turn ended")
+
+    async def invoke(self, mission_id, turn_id, name, device, arguments, publish, language):
+        device_id = device["device_id"]
+        operation = await self.call(
+            "physical_execute", action="capability.invoke", idempotency_key=turn_id + "-invoke",
+            mission_id=mission_id, device_id=device_id, connection_epoch=device["connection_epoch"],
+            capability=name, arguments=arguments,
+        )
+        operation_id = operation["operation_id"]
+        await publish("action", name, capability=name, device_id=device_id, arguments=arguments,
+                      operation_id=operation_id, state=operation["state"])
+        snapshot = await self.wait_operation(operation_id)
+        return agent.result_reply(snapshot, language, self.args.profile)
+
+    async def wait_operation(self, operation_id):
+        cursor = 0
+        async with asyncio.timeout(28):
+            while True:
+                status = await self.call("physical_status", operation_id=operation_id, after_event_id=cursor, wait_ms=800)
+                cursor = status["next_event_id"]
+                snapshot = status["snapshot"]
+                if snapshot["state"] in agent.TERMINAL:
+                    return snapshot
+
+    async def turn(self, *, text=None, pcm=None, send=None):
+        turn_id = str(uuid4())
+        language = "en" if self.args.language == "auto" else self.args.language
+        started = monotonic()
+        metrics = {}
+
+        async def publish(stage, message, **details):
+            await self.publish(turn_id, language, stage, message, **details)
+
+        with tempfile.TemporaryDirectory(prefix="physicalos-voice-") as tmp:
+            directory = Path(tmp)
+            try:
+                if pcm is not None:
+                    if not audio.MIN_BYTES <= len(pcm) <= audio.MAX_BYTES or len(pcm) % 2:
+                        raise ValueError("Invalid audio length")
+                    if send:
+                        await send("transcribing")
+                    text, detected = await asyncio.to_thread(audio.transcribe, pcm, self.args.model, self.args.language)
+                    language = "es" if detected == "es" else "en"
+                    metrics["whisper_ms"] = round((monotonic() - started) * 1000)
+                if language == "en" and self.args.language == "auto" and re.search(
+                    r"[¿¡áéíóúñ]|\b(?:haz|foto|mueve|pinza|puedo|quiero|dispositivos|brazo)\b", (text or "").lower()
+                ):
+                    language = "es"
+                text = " ".join((text or "").split())[:500]
+                if not text:
+                    raise ValueError("No speech recognized")
+                await publish("transcription", text, source="audio" if pcm is not None else "text", **metrics)
+                if send:
+                    await send("thinking")
+                recognized = monotonic()
+                reply = await self.choose(text, language, turn_id, publish)
+                metrics["agent_ms"] = round((monotonic() - recognized) * 1000)
+                reply = " ".join(reply.split())[:280]
+            except asyncio.CancelledError:
+                await publish("response", agent.localized(language, "Cancelado.", "Canceled."), canceled=True)
+                raise
+            except (agent.ToolError, ValueError, OSError, KeyError, IndexError, TypeError, TimeoutError,
+                    subprocess.SubprocessError, httpx.HTTPError) as error:
+                print(f"{type(error).__name__}: {error}" if isinstance(error, agent.ToolError)
+                      else type(error).__name__, file=sys.stderr)
+                reply = agent.localized(language, "No pude completar la solicitud.", "I could not complete the request.")
+                metrics["error"] = True
+
+            if send:
+                await send("reply", text=reply)
+            wav = None
+            try:
+                if not self.args.no_speech:
+                    tts_start = monotonic()
+                    wav = await asyncio.to_thread(audio.speak, reply, language)
+                    metrics["tts_ms"] = round((monotonic() - tts_start) * 1000)
+                metrics["ready_ms"] = round((monotonic() - started) * 1000)
+                await publish("response", reply, **metrics)
+                if wav:
+                    if send:
+                        await send("audio_begin", length=len(wav))
+                        for offset in range(0, len(wav), 768):
+                            await send("audio", data=base64.b64encode(wav[offset:offset + 768]).decode())
+                        await send("audio_end")
+                    else:
+                        path = directory / "reply.wav"
+                        path.write_bytes(wav)
+                        process = await asyncio.create_subprocess_exec("afplay", path)
+                        if await process.wait() != 0:
+                            raise RuntimeError("afplay failed")
+                        print(f"playback_complete_ms={round((monotonic()-started)*1000)}", flush=True)
+                if send:
+                    await send("done")
+            except asyncio.CancelledError:
+                raise
+            except (OSError, subprocess.SubprocessError):
+                metrics["tts_error"] = True
+                await publish("response", reply, **metrics)
+                if send:
+                    await send("audio_error")
+
+
+@asynccontextmanager
+async def connections(args):
+    headers = {"Authorization": "Bearer " + args.mcp_token}
+    operator = {"Authorization": "Bearer " + args.operator_token}
+    async with (
+        httpx.AsyncClient(base_url=args.url, headers=operator, trust_env=False) as http,
+        httpx2.AsyncClient(headers=headers, trust_env=False) as mcp,
+        streamable_http_client(args.url + "/mcp", http_client=mcp) as streams,
+        ClientSession(*streams) as session,
+    ):
+        await session.initialize()
+        yield Bridge(args, http, session)
+
+
+async def serial_turns(bridge, port):
+    import serial
+
+    try:
+        LOCK.mkdir()
+    except FileExistsError:
+        raise SystemExit(f"USB is in use ({LOCK}).")
+    try:
+        with serial.Serial(port, 115200, timeout=0.1, write_timeout=1, exclusive=True) as device:
+            # App runs in the friendly REPL on the same open port used for its protocol.
+            device.write(b"\x03\x03")
+            await asyncio.sleep(0.2)
+            device.reset_input_buffer()
+            device.write(b"exec(open('/flash/physicalos_voice.py').read())\r\n")
+            reading, data, expected = None, bytearray(), 0
+            active = None
+            task = None
+            buffer = b""
+            deadline = monotonic() + 5
+            ready = False
+
+            def send_for(turn):
+                async def send(phase, **fields):
+                    packet = json.dumps(dict(phase=phase, **fields), ensure_ascii=False).encode()
+                    frame = b"VOICE " + turn + b" " + base64.b64encode(packet) + b"\n"
+                    device.write(frame)
+                    await asyncio.sleep(0)
+                return send
+
+            try:
+                while True:
+                    if not ready and monotonic() > deadline:
+                        raise RuntimeError("Stick voice script did not start. Upload it with mpremote.")
+                    if task and task.done():
+                        await task
+                        task = None
+                    buffer += await asyncio.to_thread(device.read, device.in_waiting or 1)
+                    while b"\n" in buffer:
+                        line, buffer = buffer.split(b"\n", 1)
+                        line = line.strip()
+                        if line == b"VREADY":
+                            ready = True
+                            print(f"StickS3 ready on {port}", flush=True)
+                        elif ready and line.startswith(b"VBEGIN ") and not task:
+                            parts = line.split()
+                            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                                _, reading, size = parts
+                                data.clear()
+                                expected = int(size)
+                        elif reading and line.startswith(b"VA "):
+                            try:
+                                data.extend(base64.b64decode(line[3:], validate=True))
+                                if len(data) > min(expected, audio.MAX_BYTES):
+                                    reading = None
+                            except binascii.Error:
+                                reading = None
+                        elif reading and line == b"VEND":
+                            if len(data) == expected:
+                                active = reading
+                                task = asyncio.create_task(bridge.turn(pcm=bytes(data), send=send_for(active)))
+                            reading = None
+                        elif line.startswith(b"VCANCEL "):
+                            canceled = line.split()[-1]
+                            if canceled == reading:
+                                reading = None
+                            if task and canceled == active:
+                                task.cancel()
+                                with suppress(asyncio.CancelledError):
+                                    await task
+                                task = None
+                    if len(buffer) > 4096:
+                        buffer = b""
+            finally:
+                if task:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+                device.write(b"\x03")
+    finally:
+        LOCK.rmdir()
+
+
+def capture_microphone(args):
+    print(f"Recording {args.seconds:g}s from Mac input {args.mic_device}", flush=True)
+    return subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-f", "avfoundation", "-i", ":" + args.mic_device,
+         "-t", str(args.seconds), "-ar", str(audio.RATE), "-ac", "1", "-f", "s16le", "-"],
+        capture_output=True, check=True, timeout=args.seconds + 12,
+    ).stdout
+
+
+async def run(args):
+    async with connections(args) as bridge:
+        if args.text is not None:
+            await bridge.turn(text=args.text)
+        elif args.wav:
+            await bridge.turn(pcm=audio.wav_input(args.wav))
+        elif args.mic:
+            await bridge.turn(pcm=capture_microphone(args))
+        else:
+            await serial_turns(bridge, args.usb)
+
+
+def main():
+    load_dotenv()
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--text")
+    inputs.add_argument("--wav", type=Path)
+    inputs.add_argument("--mic", action="store_true")
+    inputs.add_argument("--usb", metavar="PORT")
+    parser.add_argument("--mic-device", default="default")
+    parser.add_argument("--seconds", default=4, type=float)
+    parser.add_argument("--language", default="auto", choices=("auto", "es", "en"))
+    parser.add_argument("--model", type=Path, default=MODEL)
+    parser.add_argument("--profile", default=os.getenv("PHYSICAL_OS_PROFILE", "simulation"),
+                        choices=("simulation", "physical"))
+    parser.add_argument("--agent", default="openclaw", choices=("openclaw", "llm", "offline"))
+    parser.add_argument("--openclaw-agent", default="main")
+    parser.add_argument("--openclaw-local", action="store_true")
+    parser.add_argument("--url", default="http://127.0.0.1:8000")
+    parser.add_argument("--token-dir", type=Path, help="directory printed by adapters.sim")
+    parser.add_argument("--no-speech", action="store_true")
+    args = parser.parse_args()
+    args.url = args.url.rstrip("/")
+    if not 0.5 <= args.seconds <= 10:
+        parser.error("--seconds must be between 0.5 and 10")
+    if args.agent == "offline" and args.profile != "simulation":
+        parser.error("The offline demo agent is available in simulation only")
+    if args.agent == "openclaw" and not shutil.which("openclaw"):
+        parser.error("Configure OpenClaw or select --agent llm or --agent offline")
+    if args.agent == "llm" and not all(os.getenv(key) for key in
+                                     ("VOICE_LLM_BASE_URL", "VOICE_LLM_MODEL", "VOICE_LLM_API_KEY")):
+        parser.error("Configure VOICE_LLM_BASE_URL, VOICE_LLM_MODEL and VOICE_LLM_API_KEY")
+    if args.text is None and not args.model.is_file():
+        parser.error(f"Missing Whisper model: {args.model}")
+    try:
+        for role in ("mcp", "operator"):
+            token = ((args.token_dir / f"{role}-token").read_text().strip() if args.token_dir
+                     else os.getenv(f"PHYSICAL_OS_{role.upper()}_TOKEN"))
+            if not token:
+                parser.error(f"Missing {role} token")
+            setattr(args, role + "_token", token)
+        asyncio.run(run(args))
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"{type(exc).__name__}: {exc}\n")
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

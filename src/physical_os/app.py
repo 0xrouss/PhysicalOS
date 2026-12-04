@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import device_api, operator_api
+from . import device_api, operator_api, voice_api
 from .mcp_server import build_mcp
 from .missions import Missions
 from .operations import Operations
@@ -87,5 +87,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(device_api.router)
     app.include_router(operator_api.router)
+    app.include_router(voice_api.router)
     app.mount("/", transport)
     return app
