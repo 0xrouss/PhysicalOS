@@ -116,8 +116,27 @@ class Operations:
             self.store.event("operation.reconciled", mission_id=op["mission_id"], device_id=op["device_id"],
                              operation_id=op["operation_id"], outcome=state)
 
+    def expire(self):
+        expired = self.store.rows("SELECT * FROM operations WHERE state='running' AND deadline_at<=?", (utc_now(),))
+        if expired:
+            with self.store.transaction():
+                for op in expired:
+                    self.transition(op, "unknown", error=Problem("operation_timeout", "Result was not confirmed in time").detail)
+                    if self.on_presentation_failure:
+                        self.on_presentation_failure(op, "presentation_timeout")
+
+    def invalidate_delivery(self, op, reason, *, restarted=False):
+        if op["state"] == "accepted":
+            message = "Runtime restarted before dispatch" if restarted else "Device session ended before dispatch"
+            code = "runtime_restarted_before_dispatch" if restarted else "device_disconnected_before_dispatch"
+            self.transition(op, "cancelled" if restarted else "failed", error=Problem(code, message, True).detail)
+        elif op["state"] == "running":
+            self.transition(op, "unknown", error=Problem(reason, "The dispatched operation could have executed").detail)
+        self.store.db.execute("UPDATE operations SET eligible_for_progress=0 WHERE operation_id=?", (op["operation_id"],))
+
     def poll(self, device_id: str, session: Session) -> dict:
         self.registry.expire()
+        self.expire()
         with self.store.transaction():
             device = self.registry.session(device_id, session)
             self.registry.touch(device_id)
@@ -166,6 +185,7 @@ class Operations:
 
     def ack(self, device_id: str, op_id: str, session: Session) -> dict:
         self.registry.expire()
+        self.expire()
         with self.store.transaction():
             self.delivery(device_id, op_id, session)
             self.registry.touch(device_id)
@@ -184,6 +204,7 @@ class Operations:
 
     def result(self, device_id: str, op_id: str, body: DeviceResult) -> dict:
         self.registry.expire()
+        self.expire()
         digest = hashlib.sha256(packed(body.model_dump(mode="json")).encode()).hexdigest()
         with self.store.transaction():
             op = self.delivery(device_id, op_id, body)
@@ -220,6 +241,7 @@ class Operations:
         if len(data) > self.settings.max_image_bytes:
             raise Problem("PAYLOAD_TOO_LARGE", "Image exceeds the byte limit", status=413)
         self.registry.expire()
+        self.expire()
         op = self.delivery(device_id, op_id, metadata)
         if op["capability"] != CAMERA:
             raise Problem("INVALID_ARGUMENT", "Operation does not accept an image", status=422)
@@ -227,6 +249,9 @@ class Operations:
         digest = hashlib.sha256((sha + packed(metadata.model_dump(mode="json"))).encode()).hexdigest()
         previous = self.previous(op, digest)
         if previous is not None:
+            with self.store.transaction():
+                self.delivery(device_id, op_id, metadata)
+                self.registry.touch(device_id)
             return previous
         inspection = await asyncio.to_thread(self.inspect, data, metadata, op["arguments"]["target_view"])
         evidence_id = new_id("ev")
@@ -236,10 +261,12 @@ class Operations:
         try:
             await asyncio.shield(writer)
             self.registry.expire()
+            self.expire()
             with self.store.transaction():
                 op = self.delivery(device_id, op_id, metadata)
                 previous = self.previous(op, digest)
                 if previous is not None:
+                    self.registry.touch(device_id)
                     return previous
                 if self.store.one("SELECT 1 FROM evidences WHERE device_id=? AND boot_id=? AND connection_epoch=? AND frame_seq=?",
                                   (device_id, metadata.boot_id, metadata.connection_epoch, metadata.frame_seq)):
@@ -264,4 +291,8 @@ class Operations:
                     path.unlink(missing_ok=True)
                 else:
                     # A client disconnect can cancel the handler before the worker publishes the file.
-                    writer.add_done_callback(lambda task: (task.exception(), path.unlink(missing_ok=True)))
+                    def cleanup(task):
+                        if not task.cancelled():
+                            task.exception()
+                        path.unlink(missing_ok=True)
+                    writer.add_done_callback(cleanup)

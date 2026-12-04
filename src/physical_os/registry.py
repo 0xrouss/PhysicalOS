@@ -1,5 +1,6 @@
 """Server-owned device sessions, capability health and resource availability."""
 
+from collections.abc import Callable
 from time import monotonic
 
 from .models import Heartbeat, ListInput, Register, Session
@@ -15,6 +16,7 @@ class Registry:
         self.store = storage
         self.settings = settings
         self.last_seen: dict[str, float] = {}
+        self.on_session_loss: Callable[[dict, str], None] | None = None
 
     def device(self, device_id: str) -> dict:
         row = self.store.one("SELECT * FROM devices WHERE device_id=?", (device_id,))
@@ -50,6 +52,8 @@ class Registry:
             if not previous and self.store.db.execute("SELECT count(*) FROM devices").fetchone()[0] >= 32:
                 raise Problem("DEVICE_BUSY", "Device inventory is full")
             same = previous and previous["status"] == "online" and previous["boot_id"] == raw.boot_id
+            if previous and previous["status"] == "online" and not same and self.on_session_loss:
+                self.on_session_loss(previous, "session_replaced")
             epoch = previous["connection_epoch"] if same else (previous["connection_epoch"] + 1 if previous else 1)
             changed = not same or any(previous[k] != args[k] for k in ("capabilities", "label", "adapter_kind", "metadata"))
             self.store.db.execute(
@@ -91,10 +95,17 @@ class Registry:
         if expired:
             with self.store.transaction():
                 for key in expired:
-                    self.last_seen.pop(key, None)
-                    self.store.db.execute("UPDATE devices SET status='offline' WHERE device_id=?", (key,))
-                    self.store.bump_registry()
-                    self.store.event("device.offline", device_id=key)
+                    device = self.device(key)
+                    self.offline(device, "heartbeat_expired")
+                    if self.on_session_loss:
+                        self.on_session_loss(device, "device_offline")
+
+    def offline(self, device: dict, reason: str) -> None:
+        device_id = device["device_id"]
+        self.store.db.execute("UPDATE devices SET status='offline' WHERE device_id=?", (device_id,))
+        self.last_seen.pop(device_id, None)
+        self.store.bump_registry()
+        self.store.event("device.offline", device_id=device_id, connection_epoch=device["connection_epoch"], reason=reason)
 
     def busy(self, device_id: str, epoch: int) -> set[str]:
         ops = self.store.rows(
@@ -110,6 +121,8 @@ class Registry:
         self.expire()
         visible = []
         for device in self.store.rows("SELECT * FROM devices ORDER BY device_id"):
+            if device["simulated"] and self.settings.profile == "physical":
+                continue
             if request.online_only and device["status"] != "online":
                 continue
             caps = [c for c in device["capabilities"] if c["name"] != "ui.clear.v1"]
