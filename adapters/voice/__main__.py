@@ -14,6 +14,7 @@ import sys
 import tempfile
 from contextlib import asynccontextmanager, suppress
 from time import monotonic
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from dotenv import load_dotenv
@@ -75,12 +76,14 @@ class Bridge:
                 operations.extend(latest)
                 if running.done():
                     break
-            reply = await running
+            await running
             if operations:
                 snapshot = await self.wait_operation(operations[-1]["operation_id"])
                 return agent.result_reply(snapshot, language, self.args.profile)
             await publish("decision", "No device action", backend="openclaw")
-            return reply
+            return agent.localized(
+                language, "No pude confirmar una acción del dispositivo.", "I could not confirm a device action."
+            )
         finally:
             if not running.done():
                 running.cancel()
@@ -99,20 +102,21 @@ class Bridge:
 
         backend = self.args.agent
         if backend != "openclaw":
-            choice = (await agent.llm_choice(text, devices, language) if backend == "llm"
+            choice = (await agent.llm_choice(text, devices) if backend == "llm"
                       else agent.offline_choice(text, devices))
-            if not choice or "reply" in choice:
+            if not choice or not choice.get("capability"):
                 await publish("decision", "No device action", backend=backend)
-                return (choice or {}).get("reply") or agent.localized(
+                return agent.localized(
                     language, "La acción solicitada no está disponible.", "The requested action is unavailable."
                 )
-            name, device_id, arguments = (choice[k] for k in ("capability", "device_id", "arguments"))
-            device = next((d for d in devices if d["device_id"] == device_id and any(
-                cap["name"] == name and cap["health"] == "ready" for cap in d["capabilities"]
-            )), None)
+            name, arguments = choice["capability"], choice["arguments"]
+            requested_id = choice.get("device_id")
+            device = next((d for d in devices if (
+                requested_id is None or requested_id == d["device_id"]
+            ) and agent.supports(d, name, arguments)), None)
             if device is None:
                 raise agent.ToolError("Selected provider is unavailable")
-            await publish("decision", name, backend=backend, device_id=device_id, arguments=arguments)
+            await publish("decision", name, backend=backend, device_id=device["device_id"], arguments=arguments)
 
         mission = await self.call("physical_execute", action="mission.create", idempotency_key=turn_id + "-mission",
                                   template_id="document_three_views", fixture_id="three_faces_v1",
@@ -372,9 +376,12 @@ def main():
         parser.error("The offline demo agent is available in simulation only")
     if args.agent == "openclaw" and not shutil.which("openclaw"):
         parser.error("Configure OpenClaw or select --agent llm or --agent offline")
-    if args.agent == "llm" and not all(os.getenv(key) for key in
-                                     ("VOICE_LLM_BASE_URL", "VOICE_LLM_MODEL", "VOICE_LLM_API_KEY")):
-        parser.error("Configure VOICE_LLM_BASE_URL, VOICE_LLM_MODEL and VOICE_LLM_API_KEY")
+    if args.agent == "llm":
+        base_url = urlsplit(os.getenv("VOICE_LLM_BASE_URL", ""))
+        if base_url.scheme not in {"http", "https"} or not base_url.hostname or not os.getenv("VOICE_LLM_MODEL"):
+            parser.error("Configure VOICE_LLM_BASE_URL and VOICE_LLM_MODEL")
+        if base_url.hostname not in {"127.0.0.1", "::1", "localhost"} and not os.getenv("VOICE_LLM_API_KEY"):
+            parser.error("Configure VOICE_LLM_API_KEY for a remote model")
     if args.text is None and not args.model.is_file():
         parser.error(f"Missing Whisper model: {args.model}")
     try:
