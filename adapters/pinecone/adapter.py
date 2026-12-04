@@ -41,15 +41,8 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 def error_code(data):
-    if isinstance(data, dict):
-        for key in ("error", "detail"):
-            nested = error_code(data.get(key))
-            if nested:
-                return nested
-        code = data.get("code")
-        if isinstance(code, str) and code in {"STALE_SESSION", "UNAUTHORIZED"}:
-            return code
-    return ""
+    error = data.get("error", {}) if isinstance(data, dict) else {}
+    return error.get("code", "") if isinstance(error, dict) else ""
 
 
 class DeviceAPI:
@@ -74,8 +67,6 @@ class DeviceAPI:
             result = json.loads(raw) if raw else {}
             if not isinstance(result, dict):
                 raise ValueError("Expected a JSON object")
-            if result.get("ok") is False:
-                raise RequestFailed("rejected", error_code(result))
             return result
         except HTTPError as exc:
             with exc:
@@ -215,7 +206,7 @@ class Adapter:
             LOG.warning("capture %s failed (%s)", operation_id, type(exc).__name__)
             self.repeat_post(path + "/result", {
                 **session,
-                "error": {"code": "CAPTURE_FAILED", "message": "PineaCam could not capture a JPEG",
+                "error": {"code": "NO_VALID_EVIDENCE", "message": "PineaCam could not capture a JPEG",
                           "retryable": True},
             }, ended)
             return
@@ -242,7 +233,8 @@ class Adapter:
                 command.get("boot_id") != self.boot_id or
                 command.get("connection_epoch") != self.session["connection_epoch"] or
                 command.get("capability") != CAPABILITY or type(timeout) is not int or timeout < 1):
-            LOG.warning("discarding incompatible command")
+            if command is not None:
+                LOG.warning("discarding incompatible command")
             return False
         key = (self.session["connection_epoch"], operation_id)
         if key in self.recent:

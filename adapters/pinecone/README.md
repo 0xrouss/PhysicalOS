@@ -45,18 +45,10 @@ python3 adapters/pinecone/deploy.py --interface enX --config adapters/pinecone/.
 
 Al definir `PINECONE_START_HOST`, el despliegue copia por USB y abre el proceso en una sesión SSH nueva sobre Wi-Fi. Confirma que `pinecone-01` llega a `ready` en el servidor y que se mantiene al retirar el USB del Mac. Dale alimentación independiente durante el cambio. Repite en otro terminal con `.env.pinecone-02` y la interfaz USB actual. Conserva ambas sesiones Wi-Fi abiertas y confirma en el servidor que figuran dos IDs y dos capacidades `ready`.
 
-## Prueba de desarrollo
+## Verificación
 
-```sh
-adapters/pinecone/.venv/bin/python adapters/pinecone/dev/mock_server.py
-```
+El adaptador usa el HTTP real de §10. El servidor debe provisionar cada ID con un token propio, `simulated: false`, `virtual: false` y `capabilities: ["vision.capture.v1"]` en su archivo local de dispositivos. Para una segunda cámara, añade `pinecone-02` explícitamente. Un fallo de captura devuelve el error `NO_VALID_EVIDENCE` por `/result`. Para ensayar la misión con el servidor real y sin hardware, sigue [Desarrollo sin hardware](../../README.md#desarrollo-sin-hardware).
 
-El script arranca en loopback un simulador de §10 y lanza el adaptador con `dev/fixture-simulated.jpg`, rotulada **SIMULATED**. Utiliza una identidad simulada distinta y un token efímero. Prueba registro, salud, ACK, JPEG multipart, heartbeat durante subida, pérdida de respuesta tras almacenar la imagen, reenvío idéntico, comando duplicado, error de captura y renovación de época. La prueba del Mac terminó con `PASS: 3 ACKs, 2 JPEGs, 1 identical retry, 1 capture failure, epochs 1→2`.
-
-La PineaCam física se probó por USB en Ubuntu 22.04 LTS aarch64, kernel 4.19.125 y MaixPy 4.12.6 (`maixcam2-2026-11-20-maixpy-v4.12.6`). El diagnóstico final guardó un JPEG de 640×480 y 20 177 bytes con luminancia media de 91/255. Tras el despliegue por SSH, un servidor de prueba en el Mac recibió el heartbeat durante la captura, un ACK y un JPEG físico de 640×480 y 54 312 bytes con `frame_seq=1`. Queda integrar con el servidor central y comprobar los marcadores de la misión.
+La PineaCam física se probó por USB en Ubuntu 22.04 LTS aarch64, kernel 4.19.125 y MaixPy 4.12.6 (`maixcam2-2026-11-20-maixpy-v4.12.6`). El diagnóstico final guardó un JPEG de 640×480 y 20 177 bytes con luminancia media de 91/255. Tras el despliegue por SSH, un servidor de prueba en el Mac recibió el heartbeat durante la captura, un ACK y un JPEG físico de 640×480 y 54 312 bytes con `frame_seq=1`. El servidor de ese ensayo era un receptor de prueba.
 
 En la prueba con dos PineaCam conectadas a la vez, macOS les asignó interfaces en subredes USB distintas. El servidor de prueba registró `pinecone-01` y `pinecone-02` a la vez, recibió heartbeats durante ambas capturas y decodificó dos JPEG de 640×480 (50 091 y 65 326 bytes). El diagnóstico con el perfil de la segunda cámara contra la interfaz de la primera se rechazó antes de capturar. La conexión simultánea por Wi-Fi queda pendiente de probar en la red del evento.
-
-## Detalles por acordar con el núcleo
-
-El §10 enumera el contenido del heartbeat y del error de captura sin fijar su JSON completo. Para la prueba, este cliente y el simulador usan `{boot_id, connection_epoch, capabilities}` en heartbeat y `{boot_id, connection_epoch, error: {code, message, retryable}}` en `/result`. Se propone documentar esas formas y el código `CAPTURE_FAILED` al integrar con el núcleo.

@@ -1,0 +1,130 @@
+"""Drive the interactive hardware simulator through the real MCP and device APIs."""
+
+import asyncio
+from collections import deque
+from pathlib import Path
+import socket
+import sys
+
+import httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+
+
+def test_three_views_with_camera_swap_and_terminal_approval():
+    async def exercise(port):
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "adapters.sim", "--port", str(port),
+            cwd=Path(__file__).resolve().parents[1], stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        output = deque(maxlen=30)
+
+        async def read_until(prefix):
+            while line := await process.stdout.readline():
+                decoded = line.decode().strip()
+                output.append(decoded)
+                if decoded.startswith(prefix):
+                    return decoded.removeprefix(prefix)
+            raise AssertionError(f"Simulator exited before printing {prefix!r}")
+
+        async def type_command(command):
+            process.stdin.write((command + "\n").encode())
+            await process.stdin.drain()
+
+        try:
+            async with asyncio.timeout(40):
+                token_path = await read_until("Bearer token file: ")
+                auth = {"Authorization": f"Bearer {Path(token_path).read_text().strip()}"}
+                async with (
+                    httpx2.AsyncClient(headers=auth, trust_env=False) as client,
+                    streamable_http_client(f"http://127.0.0.1:{port}/mcp", http_client=client) as streams,
+                    ClientSession(*streams) as session,
+                ):
+                    await session.initialize()
+
+                    async def call(tool, **payload):
+                        result = await session.call_tool(tool, payload)
+                        assert not result.is_error, result.structured_content
+                        return result.structured_content
+
+                    async def wait_for(query, predicate):
+                        while True:
+                            result = await query()
+                            if predicate(result):
+                                return result
+                            await asyncio.sleep(0.05)
+
+                    async def inventory():
+                        result = await call("physical_list")
+                        return {device["device_id"]: device for device in result["devices"]}
+
+                    devices = await wait_for(inventory, lambda result: len(result) == 3)
+                    assert set(devices) == {"pinecone-01", "pinecone-02", "stick-01"}
+                    assert all(device["simulated"] for device in devices.values())
+                    mission = await call("physical_execute", action="mission.create", idempotency_key="create",
+                                         mode="simulation", template_id="document_three_views",
+                                         fixture_id="three_faces_v1", goal_text="Verify hardware-free rehearsal")
+                    mission_id = mission["mission_id"]
+
+                    async def capture(name, view):
+                        action = await call("physical_execute", action="capability.invoke", idempotency_key=view,
+                                            mission_id=mission_id, device_id=name,
+                                            connection_epoch=devices[name]["connection_epoch"],
+                                            capability="vision.capture.v1", arguments={"target_view": view})
+
+                        async def status():
+                            result = await call("physical_status", operation_id=action["operation_id"])
+                            return result["snapshot"]
+
+                        terminal = await wait_for(status, lambda snapshot: snapshot["state"] not in {"accepted", "running"})
+                        assert terminal["state"] == "succeeded", terminal
+                        assert terminal["result"]["validation"]["accepted"], terminal
+
+                    await capture("pinecone-01", "front")
+                    await type_command("unplug pinecone-01")
+                    await wait_for(inventory, lambda result: "pinecone-01" not in result)
+                    await capture("pinecone-02", "side")
+                    await type_command("view pinecone-02 back")
+                    await type_command("status")
+                    await read_until("pinecone-02 plugged back")
+                    await capture("pinecone-02", "back")
+
+                    await type_command("plug pinecone-01")
+                    reconnected = await wait_for(inventory, lambda result: "pinecone-01" in result)
+                    assert reconnected["pinecone-01"]["connection_epoch"] > devices["pinecone-01"]["connection_epoch"]
+
+                    approval = await call("physical_execute", action="mission.request_approval",
+                                          idempotency_key="approve", mission_id=mission_id, device_id="stick-01")
+
+                    async def approval_status():
+                        return (await call("physical_status", operation_id=approval["operation_id"]))["snapshot"]
+
+                    await wait_for(approval_status, lambda result: result["state"] == "succeeded")
+                    await read_until("SIMULATED stick-01: Approve")
+                    await type_command("approve")
+
+                    async def mission_status():
+                        return (await call("physical_status", mission_id=mission_id))["snapshot"]
+
+                    completed = await wait_for(mission_status, lambda result: result["status"] == "completed")
+                    assert set(completed["accepted_views"]) == {"front", "side", "back"}
+                    assert all(evidence["simulated"] for evidence in completed["evidences"])
+                    assert {item["target_view"]: item["device_id"] for item in completed["evidences"]} == {
+                        "front": "pinecone-01", "side": "pinecone-02", "back": "pinecone-02",
+                    }
+        except (AssertionError, TimeoutError) as error:
+            raise AssertionError(f"Simulator output:\n" + "\n".join(output)) from error
+        finally:
+            if process.returncode is None:
+                try:
+                    await type_command("quit")
+                    await asyncio.wait_for(process.wait(), 5)
+                except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                    if process.returncode is None:
+                        process.kill()
+                    await process.wait()
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+    asyncio.run(exercise(port))

@@ -708,6 +708,8 @@ MaixPy documenta `camera.Camera(...)`, `read()` y conversión a JPEG; su tutoria
 
 El adaptador captura una vez por operación, mantiene el JPEG mientras necesita retransmitirlo y libera los recursos al terminar. Las credenciales y la URL LAN son configuración del adaptador, no constantes en el repositorio.
 
+El [adaptador PineaCam](adapters/pinecone/README.md) incluye diagnóstico y despliegue por SSH, con perfiles separados para dos cámaras USB o Wi-Fi.
+
 ### 13.2 M5Stack CoreS3-Lite
 
 La placa incorpora ESP32-S3, Wi-Fi de 2,4 GHz, cámara GC0308 de 0,3 MP y pantalla táctil. Verificar que la unidad es CoreS3-Lite y no otro modelo cuyo nombre se parezca. Utilizar pinout e inicialización oficiales del modelo exacto. [S8]
@@ -876,6 +878,17 @@ uv run physical-os doctor
 ```
 
 `doctor` comprueba base de datos, directorios, versiones, configuración y disponibilidad declarada. No debe iniciar capturas o mover hardware por sorpresa. Las pruebas físicas se ejecutan con una misión explícita.
+
+### Desarrollo sin hardware
+
+Desde la raíz, arranca el servidor real y los tres dispositivos de ensayo en loopback.
+
+```sh
+uv sync --group dev
+uv run python -m adapters.sim
+```
+
+Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando. En la terminal del simulador, usa `unplug pinecone-01`, `plug pinecone-01`, `view pinecone-02 back` y `approve` o `reject` cuando aparezca la solicitud en `stick-01`. El servidor marca estas identidades y sus JPEG como simulados. Su evidencia sólo cuenta en misiones de simulación. El [README del simulador](adapters/sim/README.md) incluye el recorrido completo.
 
 ### 16.3 Configuración OpenClaw
 
