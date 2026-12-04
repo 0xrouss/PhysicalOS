@@ -22,7 +22,7 @@ from physical_os.device_api import SIMULATORS
 from physical_os.markers import render_view_image
 from physical_os.missions import fixture_for
 from physical_os.models import DETECT, INFERENCE, OCR, Registration
-from physical_os.storage import CAMERA, SCREEN, Settings
+from physical_os.storage import CAMERA, SCREEN, Settings, port_in_use
 
 
 ARM_ID = "rebot-arm-01"
@@ -429,6 +429,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if port_in_use(args.port):
+        parser.error(f"Port {args.port} is already in use; stop the other PhysicalOS server "
+                     "(`uv run physical-os preflight` shows it) or choose --port")
     actuator, reason = (None, "disabled with --no-arm") if args.no_arm else arm_actuator()
     print(f"SIMULATED {ARM_ID}: " + ("Seeed DM kinematic follower (adapters.seeed_arm)" if actuator
                                      else f"not started ({reason})"), flush=True)
