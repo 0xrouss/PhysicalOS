@@ -24,6 +24,7 @@ from .telemetry import JOINTS as FOLLOWER_JOINTS
 
 
 STATE = "arm.state.v1"
+TELEMETRY_S = 0.2
 CAMERA = "vision.capture.v1"
 KINDS = {"follower": REBOT_KIND, "leader": "seeed_rebot_102", "wrist": "seeed_rebot_wrist"}
 DEVICES = {
@@ -132,7 +133,12 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
     motion_inhibited = False
 
     def capability():
-        return {"name": name, "health": "ready" if ready else "unavailable", "properties": properties}
+        live = dict(properties)
+        if name == STATE and callable(getattr(actuator, "positions", None)):
+            # Kinematic followers publish joints with every heartbeat so viewers can animate without polling.
+            live["joints"] = [{"joint_id": joint, "position_rad": round(float(value), 5)}
+                              for joint, value in actuator.positions().items()]
+        return {"name": name, "health": "ready" if ready else "unavailable", "properties": live}
 
     def motion_caps(declare=False):
         return [
@@ -185,12 +191,16 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
         actuator.prepare()
         task = asyncio.create_task(asyncio.to_thread(actuator.run, command.capability, command.arguments, budget))
         heartbeat = monotonic()
+        # Joint telemetry rides on heartbeats; send them faster while a published model is moving.
+        period = registration.heartbeat_interval_ms / 1000
+        if callable(getattr(actuator, "positions", None)):
+            period = min(period, TELEMETRY_S)
         try:
             while not task.done():
                 await asyncio.wait([task], timeout=interval)
                 if not task.done() and monotonic() >= heartbeat:
                     await post(client, path + "/heartbeat", {**session, "capabilities": [capability(), *motion_caps()]})
-                    heartbeat = monotonic() + registration.heartbeat_interval_ms / 1000
+                    heartbeat = monotonic() + period
                 if not task.done() and STOP in motion_health:
                     if stop := await poll():
                         if stop.capability != STOP:

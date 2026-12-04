@@ -101,15 +101,8 @@ def offline_choice(text, devices):
         for cap in device["capabilities"]:
             if cap["health"] != "ready":
                 continue
-            selected, values = name, arguments
-            if device["simulated"] and device["device_id"] == "rebot-arm-01":
-                # The joint-only UI fixture models a positive step from its neutral pose.
-                if name == "arm.nudge.v1" and cap["name"] == "arm.move_joints.v1":
-                    selected, values = cap["name"], {"joint_id": 1, "delta_rad": 0.017}
-                elif name == "arm.gripper.v1" and "delta_rad" in cap.get("input_schema", {}).get("required", []):
-                    values = {"delta_rad": 0.017}
-            if cap["name"] == selected and Draft202012Validator(cap.get("input_schema", {})).is_valid(values):
-                return dict(capability=selected, device_id=device["device_id"], arguments=values)
+            if cap["name"] == name and Draft202012Validator(cap.get("input_schema", {})).is_valid(arguments):
+                return dict(capability=name, device_id=device["device_id"], arguments=arguments)
     return None
 
 

@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass, field
 import json
 from ipaddress import ip_address
+import secrets
 from time import monotonic
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -17,6 +18,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import Field, JsonValue, ValidationError
 
+from .missions import CONSOLE_GOAL
 from .models import CLEAR, Contract, Id, ListInput, Text, execute_input
 from .storage import Problem, utc_now
 
@@ -24,7 +26,6 @@ from .storage import Problem, utc_now
 STAGES = ("connected", "identified", "deploying", "deployed", "registered", "capabilities",
           "unknown", "error", "disconnected")
 TRANSPORTS = ("usb", "network", "serial", "wifi")
-CONSOLE_GOAL = "Operator console session: manual actions from the PhysicalOS screen."
 
 
 @dataclass
@@ -34,6 +35,18 @@ class ConsoleState:
     attachments: dict = field(default_factory=dict)
     peers: dict = field(default_factory=dict)
     transports: dict = field(default_factory=dict)
+
+    logins: dict = field(default_factory=dict)
+
+    def issue_login(self, token: str, ttl_seconds: float = 120) -> str:
+        """One-time code that lets the demo command open an already signed-in console tab."""
+        code = secrets.token_urlsafe(24)
+        self.logins[code] = (token, monotonic() + ttl_seconds)
+        return code
+
+    def redeem_login(self, code: str) -> str | None:
+        token, expires = self.logins.pop(code, (None, 0))
+        return token if monotonic() < expires else None
 
     def prune(self, keep_seconds: float = 90) -> None:
         cutoff = monotonic() - keep_seconds
@@ -202,7 +215,8 @@ def snapshot(runtime, after_event_id: int = 0) -> dict:
     if latest:
         mission = missions.snapshot(latest["mission_id"])
         mission.pop("devices", None)
-    events = store.rows("SELECT * FROM events WHERE event_id>? ORDER BY event_id DESC LIMIT 200", (after_event_id,))
+    events = store.rows("""SELECT * FROM events WHERE event_id>? AND type!='capability.properties_changed'
+                           ORDER BY event_id DESC LIMIT 200""", (after_event_id,))
     events.reverse()
     voice = store.rows("SELECT * FROM events WHERE type LIKE 'voice.%' ORDER BY event_id DESC LIMIT 40")
     voice.reverse()
@@ -268,6 +282,19 @@ def _execute(runtime, payload: dict) -> dict:
         from .mcp_server import validation_message
         raise Problem("INVALID_ARGUMENT", validation_message(error), status=422) from error
     return runtime.missions.execute(request, client="operator")
+
+
+class LoginRequest(Contract):
+    code: Annotated[str, Field(min_length=16, max_length=64)]
+
+
+@router.post("/api/console/login")
+async def login(body: LoginRequest, request: Request):
+    """Exchange a single-use code printed by the demo command for the operator token (loopback by middleware)."""
+    token = request.app.state.runtime.console.redeem_login(body.code)
+    if token is None:
+        raise Problem("UNAUTHORIZED", "The sign-in code is invalid, used or expired", status=401)
+    return {"token": token}
 
 
 @router.post("/api/operator/control")

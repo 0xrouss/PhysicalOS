@@ -108,9 +108,13 @@ class Registry:
                         raise Problem("INVALID_ARGUMENT", "Heartbeat cannot change declared contracts", status=422)
                 caps.append({**cap, **update})
             if caps != device["capabilities"]:
+                health = {cap["name"]: cap["health"] for cap in device["capabilities"]}
+                changed = [cap["name"] for cap in caps if cap["health"] != health.get(cap["name"])]
                 self.store.db.execute("UPDATE devices SET capabilities=? WHERE device_id=?", (packed(caps), device_id))
                 self.store.bump_registry()
-                self.store.event("capability.health_changed", device_id=device_id)
+                # Property-only updates (live telemetry) are journaled separately from health changes.
+                self.store.event("capability.health_changed" if changed else "capability.properties_changed",
+                                 device_id=device_id)
             self.touch(device_id)
         return {"ok": True}
 

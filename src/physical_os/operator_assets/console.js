@@ -9,7 +9,7 @@
     const TITLES = {
         'vision.capture.v1': 'Capture photo', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text',
         'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask the human',
-        'arm.state.v1': 'Read joints', 'arm.move_joints.v1': 'Move joint', 'arm.home.v1': 'Return home',
+        'arm.state.v1': 'Read joints', 'arm.move_joints.v1': 'Set joint angles', 'arm.home.v1': 'Return home',
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
         'arm.move_joint.v1': 'Turn joint', 'arm.pose.v1': 'Go to posture', 'arm.move_to.v1': 'Move to point',
         'arm.wrist_rotate.v1': 'Rotate wrist', 'arm.tool_state.v1': 'Read tool pose', 'arm.stop.v1': 'Stop arm',
@@ -311,6 +311,9 @@
         const out = [];
         for (const cap of device.capabilities) {
             for (const [key, value] of Object.entries(cap.properties || {})) {
+                // Descriptions are long prose: they go on the button tooltip and in the action dialog instead.
+                if (key === 'description' || (typeof value === 'string' && value.length > 40)) continue;
+                if (out.some(([k]) => k === key.replace(/_/g, ' '))) continue;
                 if (['string', 'number', 'boolean'].includes(typeof value)) out.push([key.replace(/_/g, ' '), typeof value === 'number' ? +value.toFixed(3) : String(value)]);
             }
         }
@@ -338,12 +341,15 @@
             if (!node) {
                 node = el('article');
                 node.addEventListener('animationend', () => { const f = flashes.get(id); if (f) f.until = 0; node.classList.remove('fresh', 'gone'); });
+                node.top = el('div', { class: 'device-top' });
+                node.caps = el('div', { class: 'caps-list' });
+                node.append(node.top, node.caps);
                 nodes.devices.set(id, node);
             }
             const flash = flashes.get(id);
             node.className = `device ${device.status === 'online' ? '' : 'offline'} ${flash && flash.until > now ? flash.kind : ''}`;
             const busy = device.busy_resources || [];
-            fill(node,
+            fill(node.top,
                 el('div', { class: 'device-head' }, icon(deviceKind(device)),
                     el('div', {}, el('div', { class: 'device-name' }, deviceName(device)), el('div', { class: 'device-id' }, id)),
                     el('span', { class: 'status' }, device.status)),
@@ -354,12 +360,18 @@
                     el('span', { class: 'tag' }, `epoch ${device.connection_epoch}`),
                     el('span', { class: 'tag', title: device.boot_id }, `seen ${ago(device.last_seen_at)}`),
                     busy.length ? el('span', { class: 'tag busy' }, `busy: ${busy.join(', ')}`) : null),
-                facts(device).length ? el('div', { class: 'data-row' }, facts(device).map(([k, v]) => el('div', { class: 'datum' }, el('b', {}, v), el('span', {}, k)))) : null,
-                el('div', { class: 'caps-list' }, device.capabilities.map(cap => el('button', {
-                    type: 'button', class: `cap ${cap.health}`, title: cap.name,
+                facts(device).length ? el('div', { class: 'data-row' }, facts(device).map(([k, v]) => el('div', { class: 'datum' }, el('b', {}, v), el('span', {}, k)))) : null);
+            // Buttons are rebuilt only when they change, so a click never lands on a node replaced mid-press.
+            const capsKey = JSON.stringify([device.status, device.virtual, device.connection_epoch, device.capabilities.map(c => [c.name, c.health, !!c.declared_by_device])]);
+            if (node.caps.dataset.key !== capsKey) {
+                node.caps.dataset.key = capsKey;
+                node.caps.replaceChildren(...device.capabilities.map(cap => el('button', {
+                    type: 'button', class: `cap ${cap.health}`,
+                    title: cap.properties?.description ? `${cap.name} · ${cap.properties.description}` : cap.name,
                     disabled: device.status !== 'online' || cap.health !== 'ready' || device.virtual,
-                    onclick: () => openAction(device, cap),
-                }, el('span', { class: 'dot' }), capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared' }, 'declared') : null))));
+                    onclick: () => openAction(byId(id) || device, (byId(id) || device).capabilities.find(c => c.name === cap.name) || cap),
+                }, el('span', { class: 'dot' }), capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared' }, 'declared') : null)));
+            }
             return node;
         });
         if (!list.length) list.push(el('div', { class: 'empty' }, S.profile === 'physical'
@@ -371,6 +383,9 @@
     // ---------- mission views ----------
     function renderViews() {
         const mission = S.mission;
+        const key = JSON.stringify([mission?.mission_id, mission?.accepted_views, (mission?.evidences || []).map(e => e.evidence_id)]);
+        if ($('#views').dataset.key === key) return;
+        $('#views').dataset.key = key;
         $('#views').replaceChildren(...VIEWS.map(view => {
             const evidenceId = mission?.accepted_views?.[view];
             const evidence = mission?.evidences?.find(e => e.evidence_id === evidenceId);
@@ -408,6 +423,17 @@
             case 'ui.prompt.v1': return `“${args.prompt}”${op.interaction?.answer ? ` → ${op.interaction.answer}` : op.interaction ? ` · ${op.interaction.state}` : ''}`;
             default: {
                 if (Array.isArray(r.joints)) return r.joints.map(j => `J${j.joint_id} ${rad(j.position_rad)}`).join('  ');
+                if (op.capability.startsWith('arm.')) {
+                    // Spell out what was asked, then the arm's reported state.
+                    const asked = Object.entries(args).map(([k, v]) => Array.isArray(v)
+                        ? `${k.replace(/_(rad|m)$/, '')} ${v.map(n => +Number(n).toFixed(3)).join(', ')}` : `${k.replace(/_/g, ' ')} ${v}`).join(' · ');
+                    const facts = [];
+                    if (Array.isArray(r.position_m)) facts.push(`tool at ${r.position_m.map(n => n.toFixed(3)).join(', ')} m`);
+                    if (typeof r.gripper_percent === 'number') facts.push(`jaw ${Math.round(r.gripper_percent)} %`);
+                    if (Array.isArray(r.joints_rad) && !r.position_m) facts.push(r.joints_rad.map((v, i) => `J${i + 1} ${rad(v)}`).join(' '));
+                    if (r.interrupt_requested !== undefined) facts.push(r.interrupt_requested ? 'interrupted the running move' : 'nothing was moving');
+                    return [asked, facts.join(' · ')].filter(Boolean).join(' → ');
+                }
                 if (r.joint_id !== undefined && r.position_rad !== undefined) return `J${r.joint_id} → ${rad(r.position_rad)} rad`;
                 const text = JSON.stringify(Object.keys(r).length ? r : args);
                 return text === '{}' ? '' : text;
@@ -502,9 +528,13 @@
         const tabs = [['latest', 'Latest'], ['photo', 'Last photo'], ...arms.map(d => [`arm:${d.device_id}`, `${deviceName(d).split(' (')[0]} · ${d.device_id}`])];
         if (selected) tabs.push(['op', 'Selected']);
         if (!tabs.some(([k]) => k === tab)) tab = 'latest';
-        $('#stage-tabs').replaceChildren(...tabs.map(([key, label]) => el('button', {
-            type: 'button', role: 'tab', 'aria-selected': String(key === tab), onclick: () => { tab = key; if (key !== 'op') selected = null; render(); },
-        }, label)));
+        const tabsKey = JSON.stringify([tabs, tab]);
+        if ($('#stage-tabs').dataset.key !== tabsKey) {
+            $('#stage-tabs').dataset.key = tabsKey;
+            $('#stage-tabs').replaceChildren(...tabs.map(([key, label]) => el('button', {
+                type: 'button', role: 'tab', 'aria-selected': String(key === tab), onclick: () => { tab = key; if (key !== 'op') selected = null; render(); },
+            }, label)));
+        }
         let target = null;
         let armId = null;
         if (tab === 'op') target = S.operations.find(op => op.operation_id === selected);
@@ -647,64 +677,116 @@
         fill(ui.caption, el('b', {}, deviceName(device)),
             arm?.updated_at ? `Joint state ${ago(arm.updated_at)} · URDF kinematic model · drag to orbit` : 'No joint reading yet · press Read joints',
             device?.simulated ? el('div', {}, el('span', { class: 'tag sim' }, 'SIMULATED')) : null);
+        if (!ui.rows) {
+            ui.rows = window.ArmModel.LIMITS.map((_, i) => {
+                const marker = el('i');
+                const val = el('span', { class: 'val' }, '—');
+                return { marker, val, node: el('div', { class: 'joint' }, el('span', { class: 'name' }, i === 6 ? 'Grip' : `J${i + 1}`),
+                    el('span', { class: 'bar' }, marker), val) };
+            });
+            ui.controls = el('div', { class: 'arm-controls' });
+            ui.side.replaceChildren(el('div', { class: 'section-title' }, 'Joints'), ...ui.rows.map(r => r.node), ui.controls);
+        }
+        // Joint rows update in place so live telemetry never rebuilds the buttons under the pointer.
+        window.ArmModel.LIMITS.forEach(([low, high], i) => {
+            const value = q[i];
+            const row = ui.rows[i];
+            row.marker.hidden = value === undefined;
+            if (value !== undefined) row.marker.style.left = `calc(${Math.min(100, Math.max(0, (value - low) / (high - low) * 100))}% - 1.5px)`;
+            row.val.textContent = value === undefined ? '—' : `${rad(value)} rad`;
+        });
         const caps = Object.fromEntries((device?.capabilities || []).map(c => [c.name, c]));
         const online = device?.status === 'online';
-        const sig = JSON.stringify([q, Object.keys(caps), online]);
+        const sig = JSON.stringify([Object.values(caps).map(c => [c.name, c.health]), online, device?.connection_epoch]);
         if (sig === ui.sig) return;
         ui.sig = sig;
-        const rows = window.ArmModel.LIMITS.map(([low, high], i) => {
-            const value = q[i];
-            const pct = value === undefined ? null : Math.min(100, Math.max(0, (value - low) / (high - low) * 100));
-            return el('div', { class: 'joint' }, el('span', { class: 'name' }, i === 6 ? 'Grip' : `J${i + 1}`),
-                el('span', { class: 'bar' }, pct === null ? null : el('i', { style: `left:calc(${pct}% - 1.5px)` })),
-                el('span', { class: 'val' }, value === undefined ? '—' : `${rad(value)} rad`));
-        });
-        const run = (name, args) => el('button', {
-            class: 'btn', type: 'button', disabled: !online || !caps[name] || caps[name].health !== 'ready',
+        ui.controls.replaceChildren(...armControls(device, caps, online));
+    }
+
+    // Every declared arm.* capability gets a control; arguments come from its input_schema.
+    function armControls(device, caps, online) {
+        const ready = name => online && caps[name]?.health === 'ready';
+        const button = (name, args, text, cls = 'btn', title = '') => el('button', {
+            class: cls, type: 'button', disabled: !ready(name), title: title || `${name} ${JSON.stringify(args)}`,
             onclick: () => invoke(device, name, args),
-        });
-        const jog = el('div', { class: 'jog' });
-        const button = (name, args, text, cls = 'btn') => Object.assign(run(name, args), { textContent: text, className: cls });
-        if (caps['arm.stop.v1']) jog.append(button('arm.stop.v1', {}, 'STOP', 'btn wide stop'));
-        if (caps['arm.state.v1']) jog.append(button('arm.state.v1', {}, 'Read joints', 'btn wide'));
-        else if (caps['arm.tool_state.v1']) jog.append(button('arm.tool_state.v1', {}, 'Read joints', 'btn wide'));
-        const nudge = caps['arm.nudge.v1'];
-        (nudge?.input_schema?.properties?.direction?.enum || []).forEach(direction =>
-            jog.append(button('arm.nudge.v1', { direction, cm: 1 }, `Nudge ${direction}`)));
-        const turn = caps['arm.move_joint.v1'];
-        if (turn) {
-            const step = Math.min(10, turn.input_schema?.properties?.delta_deg?.maximum ?? 10);
-            for (let id = 1; id <= 6; id++) {
-                jog.append(button('arm.move_joint.v1', { joint: id, delta_deg: -step }, `J${id} −${step}°`));
-                jog.append(button('arm.move_joint.v1', { joint: id, delta_deg: step }, `J${id} +${step}°`));
-            }
-        }
-        (caps['arm.pose.v1']?.input_schema?.properties?.name?.enum || []).forEach(name =>
-            jog.append(button('arm.pose.v1', { name }, `Pose ${name.replace(/_/g, ' ')}`)));
-        const move = caps['arm.move_joints.v1']?.input_schema?.properties?.delta_rad ? caps['arm.move_joints.v1'] : null;
-        if (move) {
-            const max = move.input_schema?.properties?.delta_rad?.maximum ?? 0.2;
-            const step = Math.min(0.15, max);
-            const ids = move.input_schema?.properties?.joint_id?.enum || [1];
-            ids.forEach(id => {
-                jog.append(Object.assign(run('arm.move_joints.v1', { joint_id: id, delta_rad: -step }), { textContent: `J${id} −` }));
-                jog.append(Object.assign(run('arm.move_joints.v1', { joint_id: id, delta_rad: step }), { textContent: `J${id} +` }));
-            });
-        }
+        }, text);
+        const form = (name, text, preset) => el('button', {
+            class: 'btn', type: 'button', disabled: !ready(name), title: `${name} · edit arguments`,
+            onclick: () => openAction(device, caps[name], typeof preset === 'function' ? preset() : preset),
+        }, text);
+        const enumOf = (name, field) => caps[name]?.input_schema?.properties?.[field]?.enum || [];
+        const groups = [];
+        const group = (title, cls, ...items) => {
+            const kept = items.flat().filter(Boolean);
+            if (kept.length) groups.push(el('div', { class: 'arm-group' }, el('div', { class: 'eyebrow' }, title), el('div', { class: `jog ${cls}` }, kept)));
+        };
+        group('Safety', 'two',
+            caps['arm.stop.v1'] && button('arm.stop.v1', {}, 'STOP', 'btn wide stop', 'Interrupt the current arm operation'),
+            caps['arm.state.v1'] && button('arm.state.v1', {}, 'Read joints'),
+            caps['arm.tool_state.v1'] && button('arm.tool_state.v1', {}, 'Where is the tool?'));
         const grip = caps['arm.gripper.v1'];
         if (grip) {
             const props = grip.input_schema?.properties || {};
             if (props.delta_rad) {
                 const step = Math.min(0.05, props.delta_rad.maximum ?? 0.05);
-                jog.append(Object.assign(run('arm.gripper.v1', { delta_rad: step }), { textContent: 'Grip open' }));
-                jog.append(Object.assign(run('arm.gripper.v1', { delta_rad: -step }), { textContent: 'Grip close' }));
+                group('Gripper', 'three', button('arm.gripper.v1', { delta_rad: step }, 'Open'), button('arm.gripper.v1', { delta_rad: -step }, 'Close'));
             } else {
-                const [field, spec] = Object.entries(props).find(([, s]) => s.enum) || [];
-                (spec?.enum || []).filter(value => value !== 'percent').forEach(value => jog.append(button('arm.gripper.v1', { [field]: value }, `Grip ${value}`)));
+                const actions = enumOf('arm.gripper.v1', 'action');
+                group('Gripper', 'three',
+                    actions.includes('open') && button('arm.gripper.v1', { action: 'open' }, 'Open'),
+                    actions.includes('close') && button('arm.gripper.v1', { action: 'close' }, 'Close'),
+                    actions.includes('percent') && button('arm.gripper.v1', { action: 'percent', percent: 50 }, '50 %'));
             }
         }
-        if (caps['arm.home.v1']) jog.append(Object.assign(run('arm.home.v1', {}), { textContent: 'Home base', className: 'btn wide' }));
-        ui.side.replaceChildren(el('div', { class: 'section-title' }, 'Joints'), ...rows, jog);
+        const directions = enumOf('arm.nudge.v1', 'direction');
+        if (directions.length) {
+            const cm = Math.min(1, caps['arm.nudge.v1'].input_schema.properties.cm?.maximum ?? 1);
+            const label = { forward: 'Forward', back: 'Back', left: 'Left', right: 'Right', up: 'Up', down: 'Down' };
+            group(`Nudge tool · ${cm} cm`, 'three', directions.map(direction =>
+                button('arm.nudge.v1', { direction, cm }, label[direction] || direction)));
+        }
+        group('Named pose', 'three', enumOf('arm.pose.v1', 'name').map(name =>
+            button('arm.pose.v1', { name }, name.replace(/_/g, ' '))));
+        const wrist = caps['arm.wrist_rotate.v1'];
+        const turn = caps['arm.move_joint.v1'];
+        const deg = spec => Math.min(10, spec?.maximum ?? 10);
+        group('Wrist and joints', 'four',
+            wrist && button('arm.wrist_rotate.v1', { delta_deg: -deg(wrist.input_schema.properties.delta_deg) }, `Wrist −${deg(wrist.input_schema.properties.delta_deg)}°`, 'btn two-col'),
+            wrist && button('arm.wrist_rotate.v1', { delta_deg: deg(wrist.input_schema.properties.delta_deg) }, `Wrist +${deg(wrist.input_schema.properties.delta_deg)}°`, 'btn two-col'),
+            turn && [1, 2, 3, 4, 5, 6].flatMap(joint => {
+                const step = Math.min(5, turn.input_schema.properties.delta_deg?.maximum ?? 5);
+                return [button('arm.move_joint.v1', { joint, delta_deg: -step }, `J${joint} −${step}°`),
+                    button('arm.move_joint.v1', { joint, delta_deg: step }, `J${joint} +${step}°`)];
+            }));
+        const legacy = caps['arm.move_joints.v1']?.input_schema?.properties?.delta_rad ? caps['arm.move_joints.v1'] : null;
+        if (legacy) {
+            const step = Math.min(0.15, legacy.input_schema.properties.delta_rad.maximum ?? 0.15);
+            group('Joints', 'four', (legacy.input_schema.properties.joint_id?.enum || [1]).flatMap(id => [
+                button('arm.move_joints.v1', { joint_id: id, delta_rad: -step }, `J${id} −`),
+                button('arm.move_joints.v1', { joint_id: id, delta_rad: step }, `J${id} +`)]));
+        }
+        const joints = () => jointArray(S.arms?.[device.device_id]).slice(0, 6).map(v => Number((v ?? 0).toFixed(3)));
+        const pick = caps['arm.pick.v1']?.properties?.target;
+        group('Targets', 'two',
+            caps['arm.home.v1'] && button('arm.home.v1', {}, 'Home', 'btn'),
+            caps['arm.move_to.v1'] && form('arm.move_to.v1', 'Move to XYZ…', () => {
+                const [x, y, z] = lastResult(device.device_id, 'arm.tool_state.v1')?.position_m || [0.28, -0.03, 0.5];
+                return { x: +x.toFixed(3), y: +y.toFixed(3), z: +z.toFixed(3) };
+            }),
+            caps['arm.move_joints.v1'] && !legacy && form('arm.move_joints.v1', 'Set joint angles…', () => ({ joints_rad: joints() })),
+            caps['arm.move_pose.v1'] && form('arm.move_pose.v1', 'Move to pose…', () => {
+                const state = lastResult(device.device_id, 'arm.tool_state.v1');
+                return { position_m: (state?.position_m || [0.28, -0.03, 0.5]).map(v => +v.toFixed(3)),
+                    rpy_rad: (state?.rpy_rad || [0, 0, 0]).map(v => +v.toFixed(3)) };
+            }),
+            caps['arm.pick.v1'] && (pick?.target_id && pick?.position_m
+                ? button('arm.pick.v1', { target_id: pick.target_id, position_m: pick.position_m }, `Pick ${pick.target_id}`, 'btn', 'Pick, lift and return the commissioned target')
+                : form('arm.pick.v1', 'Pick target…', {})));
+        return groups;
+    }
+    function lastResult(deviceId, capability) {
+        const op = S.operations.find(o => o.device_id === deviceId && o.capability === capability && o.state === 'succeeded');
+        return op?.result?.result;
     }
 
     // ---------- actions ----------
@@ -791,18 +873,20 @@
     }
 
     let current = null;
-    function openAction(device, cap) {
+    function openAction(device, cap, preset = {}) {
         const dialog = $('#action');
         $('#action-device').textContent = `${deviceName(device)} · ${device.device_id} · epoch ${device.connection_epoch}`;
         $('#action-title').textContent = capTitle(cap.name);
         $('#action-name').textContent = cap.name;
         $('#action-error').textContent = '';
+        $('#action-about').textContent = cap.properties?.description || cap.input_schema?.description || '';
         let fields = builtinFields(device, cap);
         const schema = cap.input_schema;
         if (!fields) {
             if (schema && typeof schema === 'object' && schema.type === 'object' && !schema.oneOf && !schema.anyOf) {
                 const required = new Set(schema.required || []);
-                fields = Object.entries(schema.properties || {}).map(([name, spec]) => fieldFor(name, spec, required.has(name)));
+                fields = Object.entries(schema.properties || {}).map(([name, spec]) =>
+                    fieldFor(name, preset[name] === undefined ? spec : { ...spec, default: preset[name] }, required.has(name)));
             } else {
                 fields = [{ node: el('label', {}, 'arguments (JSON)', el('textarea', { id: 'f-raw' }, '{}')), read: () => ['__raw', JSON.parse($('#f-raw').value)] }];
             }
@@ -829,6 +913,7 @@
         $('#action-title').textContent = 'Request human approval';
         $('#action-name').textContent = 'mission.request_approval';
         $('#action-error').textContent = '';
+        $('#action-about').textContent = 'The chosen screen shows Approve and Reject; the mission completes only on Approve.';
         const select = el('select', { id: 'f-target' }, screens.map(d => el('option', { value: d.device_id }, `${deviceName(d)} · ${d.device_id}`)));
         $('#action-fields').replaceChildren(el('label', { for: 'f-target' }, 'show it on', select));
         current = { approval: true, select };
@@ -861,6 +946,11 @@
     document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => $('#action').close()));
 
     // ---------- operator device ----------
+    // A notice dismisses on click; operator prompts stay until answered or cleared by the server.
+    $('#prompt').querySelector('.prompt-card').addEventListener('click', () => {
+        if ($('#prompt').dataset.mode === 'toast') $('#prompt').hidden = true;
+    });
+
     const operatorView = {
         clear() {
             const card = $('#prompt');
@@ -918,12 +1008,7 @@
         $('#login-error').textContent = message || '';
     }
 
-    $('#login-form').addEventListener('submit', async event => {
-        event.preventDefault();
-        const input = $('#token');
-        const candidate = input.value.trim();
-        input.value = '';
-        if (!candidate) return;
+    async function open(candidate) {
         token = candidate;
         try {
             S = await api('/api/operator/state');
@@ -936,5 +1021,26 @@
         setInterval(tick, 1000);
         setInterval(() => refreshSoon(0), 4000);
         window.OperatorScreen.start(candidate, operatorView).catch(error => toast(`Operator screen stopped (${error.message})`));
+    }
+
+    $('#login-form').addEventListener('submit', event => {
+        event.preventDefault();
+        const input = $('#token');
+        const candidate = input.value.trim();
+        input.value = '';
+        if (candidate) open(candidate);
     });
+
+    // `physical-os demo` opens /#login=<one-time code>; trade it for the token and drop it from the address bar.
+    const code = new URLSearchParams(location.hash.slice(1)).get('login');
+    if (code) {
+        history.replaceState(null, '', location.pathname);
+        fetch('/api/console/login', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+        }).then(async response => {
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error?.message || `HTTP ${response.status}`);
+            return open(data.token);
+        }).catch(error => logout(`${error.message}. Paste the operator token instead.`));
+    }
 })();

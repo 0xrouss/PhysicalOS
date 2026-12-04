@@ -148,6 +148,8 @@ PHYSICAL_OS_DEVICE_ID=sim-rebot PHYSICAL_OS_DEVICE_LABEL="reBot simulado" \
 
 Configura OpenClaw con `http://127.0.0.1:8000/mcp` y el token MCP, distinto del token del seguidor. El simulador usa Pinocchio, el URDF DM y las mallas oficiales para calcular las poses y comprobar el plano. Reproduce el agarre como secuencia cinemática sin un modelo de contacto. Los resultados llevan `simulated: true` y la misión debe usar el modo del brazo registrado. [Configuración MCP de OpenClaw](../../README.md#163-configuración-openclaw) · [Investigación y límites](RESEARCH.md)
 
+Para la consola en vivo no hace falta configurar la identidad a mano: `uv run python -m adapters.seeed_arm.sdk_setup` instala el SDK fijado en `~/.cache/physical-os` y `uv run physical-os demo` lanza este mismo seguidor como `rebot-arm-01` junto al resto del simulador. Con un actuador cinemático, el heartbeat incluye `properties.joints` en `arm.state.v1` (siete `{joint_id, position_rad}`, con la pinza como eje 7) y se envía cada 0,2 s mientras se mueve.
+
 Añade `--meshcat` al adaptador `--simulate-dm` y abre la URL local que imprime. La vista 3D sigue las seis articulaciones y las dos mordazas mientras llegan órdenes por MCP.
 
 ### Checklist física supervisada

@@ -245,3 +245,68 @@ def test_discovery_reporter_queues_display_stages(monkeypatch):
                         "device_id": "pinecone-01", "hardware": "PineaCam"}
     finally:
         daemon.REPORTER = previous
+
+
+def test_agent_mission_supersedes_the_console_session(tmp_path):
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        arm = Device(client, settings, "arm-01")
+        await arm.register([{"name": "arm.state.v1", "health": "ready", "input_schema": ARM["arm.state.v1"]["input_schema"],
+                             "output_schema": ARM["arm.state.v1"]["output_schema"]}])
+        console = (await client.post("/api/operator/invoke", headers=operator, json=dict(
+            device_id="arm-01", capability="arm.state.v1", arguments={}, idempotency_key="read"))).json()
+        missions = app.state.runtime.missions
+
+        def create(key):
+            return missions.execute(execute_input.validate_python(dict(
+                action="mission.create", idempotency_key=key, template_id="document_three_views",
+                fixture_id="three_faces_v1", goal_text="Agent mission", mode="physical")), client="mcp")
+        agent = create("agent-1")
+        old = missions.get(console["mission_id"])
+        assert agent["state"] == "active" and old["status"] == "cancelled" and old["reason"] == "superseded_by_agent"
+        assert app.state.runtime.store.one("SELECT state FROM operations WHERE operation_id=?",
+                                           (console["operation_id"],))["state"] == "cancelled"
+        # A real agent mission is never superseded, and console actions now join it.
+        with pytest.raises(Exception, match="Another mission"):
+            create("agent-2")
+        joined = (await client.post("/api/operator/invoke", headers=operator, json=dict(
+            device_id="arm-01", capability="arm.state.v1", arguments={}, idempotency_key="read-2"))).json()
+        assert joined["mission_id"] == agent["mission_id"] and not joined["mission_created"]
+    run(settings, exercise)
+
+
+def test_heartbeat_joint_telemetry_drives_the_arm_view(tmp_path):
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        arm = Device(client, settings, "arm-01")
+        state_cap = {"name": "arm.state.v1", "health": "ready", "input_schema": ARM["arm.state.v1"]["input_schema"],
+                     "output_schema": ARM["arm.state.v1"]["output_schema"]}
+        await arm.register([state_cap])
+        for value in (0.1, 0.2):
+            joints = [{"joint_id": i, "position_rad": value * i} for i in range(1, 8)]
+            reply = await client.post("/v1/devices/arm-01/heartbeat", headers=arm.auth, json={
+                **arm.session, "capabilities": [{"name": "arm.state.v1", "health": "ready", "properties": {"joints": joints}}]})
+            assert reply.is_success, reply.text
+        state = (await client.get("/api/operator/state", headers=operator)).json()
+        live = state["arms"]["arm-01"]
+        assert live["source"] == "heartbeat" and live["joints"][2]["position_rad"] == pytest.approx(0.6)
+        types = [e["type"] for e in state["events"]]
+        assert "capability.properties_changed" not in types and types.count("capability.health_changed") == 0
+        journal = app.state.runtime.store.rows("SELECT type FROM events WHERE type='capability.properties_changed'")
+        assert len(journal) == 2
+    run(settings, exercise)
+
+
+def test_demo_login_code_is_single_use(tmp_path):
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        code = app.state.runtime.console.issue_login(settings.operator_token)
+        reply = await client.post("/api/console/login", json={"code": code})
+        assert reply.json() == {"token": settings.operator_token}
+        assert (await client.post("/api/console/login", json={"code": code})).status_code == 401
+        expired = app.state.runtime.console.issue_login(settings.operator_token, ttl_seconds=-1)
+        assert (await client.post("/api/console/login", json={"code": expired})).status_code == 401
+    run(settings, exercise)

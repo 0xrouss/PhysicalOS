@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import sys
 
+import httpx
 import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
@@ -34,6 +35,7 @@ def test_three_views_with_camera_swap_and_terminal_approval():
 
         try:
             async with asyncio.timeout(40):
+                has_arm = not (await read_until("SIMULATED rebot-arm-01: ")).startswith("not started")
                 token_path = await read_until("Bearer token file: ")
                 auth = {"Authorization": f"Bearer {Path(token_path).read_text().strip()}"}
                 async with (
@@ -59,12 +61,30 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                         result = await call("physical_list")
                         return {device["device_id"]: device for device in result["devices"]}
 
-                    expected = {"pinecone-01", "stick-01", "rebot-arm-01"}
-                    devices = await wait_for(inventory, lambda result: expected <= result.keys())
+                    # rebot-arm-01 is the seeed_arm DM follower; it needs the pinned Seeed SDK (sdk_setup).
+                    expected = {"pinecone-01", "stick-01"} | ({"rebot-arm-01"} if has_arm else set())
+                    def ready(result):
+                        arm = result.get("rebot-arm-01", {"capabilities": []})["capabilities"]
+                        return expected <= result.keys() and all(cap["health"] == "ready" for cap in arm)
+                    devices = await wait_for(inventory, ready)
                     assert set(devices) == expected
-                    arm = {cap["name"]: cap for cap in devices["rebot-arm-01"]["capabilities"]}
-                    assert arm["arm.move_joints.v1"]["declared_by_device"] and "delta_rad" in arm["arm.move_joints.v1"]["input_schema"]["properties"]
                     assert all(device["simulated"] for device in devices.values())
+                    operator = {"Authorization": "Bearer " + Path(token_path).with_name("operator-token").read_text().strip()}
+                    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=operator, trust_env=False) as console:
+                        if "rebot-arm-01" in devices:
+                            arm = {cap["name"]: cap for cap in devices["rebot-arm-01"]["capabilities"]}
+                            assert len(arm) == 13 and all(cap["declared_by_device"] for cap in arm.values())
+                            assert arm["arm.nudge.v1"]["input_schema"]["properties"]["direction"]["enum"]
+                            manual = (await console.post("/api/operator/invoke", json=dict(
+                                device_id="rebot-arm-01", capability="arm.nudge.v1", arguments={"direction": "up", "cm": 1},
+                                idempotency_key="console-nudge"))).json()
+                            assert manual.get("mission_created"), manual
+                        else:
+                            manual = (await console.post("/api/operator/invoke", json=dict(
+                                device_id="stick-01", capability="ui.display.v1", arguments={"text": "Console"},
+                                idempotency_key="console-display"))).json()
+                            assert manual.get("mission_created"), manual
+                    # The agent's mission replaces the console session instead of failing with MISSION_BUSY.
                     mission = await call("physical_execute", action="mission.create", idempotency_key="create",
                                          mode="simulation", template_id="document_three_views",
                                          fixture_id="three_faces_v1", goal_text="Verify hardware-free rehearsal")

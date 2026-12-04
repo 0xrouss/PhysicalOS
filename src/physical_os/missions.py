@@ -8,6 +8,8 @@ from .storage import CAMERA, Problem, new_id, packed, utc_now
 
 
 TERMINAL = {"completed", "cancelled"}
+# The live console opens this mission for manual actions; an agent's mission.create supersedes it.
+CONSOLE_GOAL = "Operator console session: manual actions from the PhysicalOS screen."
 
 
 def fixture_for(fixture_id):
@@ -85,9 +87,12 @@ class Missions:
         if mission["status"] not in states:
             raise Problem("MISSION_NOT_ACTIVE", f"Mission is {mission['status']}")
 
-    def _create(self, request):
-        prior = self.store.one("SELECT 1 FROM missions WHERE status NOT IN ('completed','cancelled')")
-        if prior:
+    def _create(self, request, client):
+        prior = self.store.one("SELECT * FROM missions WHERE status NOT IN ('completed','cancelled')")
+        if prior and prior["goal_text"] == CONSOLE_GOAL and client != "operator":
+            self._state(prior["mission_id"], "cancelled", "superseded_by_agent")
+            self.cancel_work(prior["mission_id"], "superseded_by_agent")
+        elif prior:
             raise Problem("MISSION_BUSY", "Another mission is still open")
         fixture = fixture_for(request.fixture_id)
         mission_id, now = new_id("mission"), utc_now()
@@ -103,16 +108,16 @@ class Missions:
         self.expire()
 
         def perform():
-            result = self._apply(request)
+            result = self._apply(request, client)
             if client == "mcp":
                 self.store.db.execute("UPDATE missions SET last_agent_activity_at=? WHERE mission_id=?",
                                       (utc_now(), result["mission_id"]))
             return result
         return self.operations.once(client, request, perform)
 
-    def _apply(self, request):
+    def _apply(self, request, client):
         if isinstance(request, CreateMission):
-            return self._create(request)
+            return self._create(request, client)
         mission_id = request.mission_id
         mission = self.get(mission_id)
         if isinstance(request, Note):

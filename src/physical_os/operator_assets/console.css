@@ -244,9 +244,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .joint .bar { height: .4rem; border-radius: 3px; background: var(--ink-3); position: relative; overflow: hidden; }
 .joint .bar i { position: absolute; top: 0; bottom: 0; width: 3px; background: var(--accent); border-radius: 2px; transition: left .5s; }
 .joint .val { font-family: var(--mono); font-size: .85rem; min-width: 4.2rem; text-align: right; }
-.jog { display: grid; grid-template-columns: repeat(2, 1fr); gap: .35rem; margin-top: .4rem; }
-.jog .btn { padding: .35rem .3rem; font-size: .8rem; }
+.arm-controls { display: grid; gap: .7rem; margin-top: .4rem; }
+.arm-group .eyebrow { margin-bottom: .3rem; }
+.jog { display: grid; grid-template-columns: repeat(2, 1fr); gap: .35rem; }
+.jog.three { grid-template-columns: repeat(3, 1fr); }
+.jog.four { grid-template-columns: repeat(4, 1fr); }
+.jog .btn { padding: .35rem .3rem; font-size: .8rem; text-transform: none; }
 .jog .wide { grid-column: 1 / -1; }
+.jog .two-col { grid-column: span 2; }
 .jog .stop { background: var(--offline); color: #1a0402; border-color: transparent; font-weight: 800; letter-spacing: .14em; }
 
 /* ---------- voice ---------- */
@@ -285,14 +290,16 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .event-line .what { font-weight: 500; color: var(--text-2); font-size: .9rem; }
 
 /* ---------- prompt ---------- */
+/* The fading band is decorative: only the card takes the pointer, so the page under it stays clickable. */
 .prompt {
     position: fixed; inset: auto 0 0 0; z-index: 40; display: grid; place-items: center; padding: 1.4rem;
+    pointer-events: none;
     background: linear-gradient(0deg, rgba(7,9,11,.96), rgba(7,9,11,.75) 70%, transparent);
 }
 .prompt-card {
     width: min(62rem, 100%); background: var(--ink-2); border: 1px solid var(--operator); border-radius: 18px;
     padding: 1.4rem 1.6rem; box-shadow: 0 0 0 6px rgba(255,157,92,.08), 0 30px 80px rgba(0,0,0,.6);
-    animation: drop .45s cubic-bezier(.2,.9,.3,1.2);
+    animation: drop .45s cubic-bezier(.2,.9,.3,1.2); pointer-events: auto;
 }
 .prompt-kind { font-family: var(--mono); font-size: .78rem; text-transform: uppercase; letter-spacing: .14em; color: var(--operator); }
 .prompt-card p { font-size: 1.9rem; margin: .4rem 0 1.1rem; letter-spacing: -.01em; }

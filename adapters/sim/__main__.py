@@ -2,13 +2,16 @@
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import secrets
 import sys
 import tempfile
 from time import monotonic
 from uuid import uuid4
+import webbrowser
 
 import httpx
 import uvicorn
@@ -21,52 +24,33 @@ from physical_os.models import DETECT, INFERENCE, OCR, Registration
 from physical_os.storage import CAMERA, SCREEN, Settings
 
 
-# SIMULATED reBot Arm B601-DM joints using the follower manifest's declared contracts.
-ARM_MANIFEST = Path(__file__).resolve().parents[2] / "discovery" / "manifests" / "rebot-follower.json"
-ARM = ("arm.state.v1", "arm.move_joints.v1", "arm.home.v1", "arm.gripper.v1")
-# Joint 7 is the gripper. Values are nominal URDF radians for a readable resting pose.
-ARM_HOME = {1: 0.0, 2: -0.9, 3: -1.9, 4: 0.35, 5: 0.0, 6: 0.0, 7: 0.0}
-ARM_LIMITS = {1: (-2.8, 2.8), 2: (-3.14, 0.0), 3: (-3.14, 0.0), 4: (-1.87, 1.57), 5: (-1.57, 1.57),
-          6: (-3.14, 3.14), 7: (-0.6, 0.6)}
+ARM_ID = "rebot-arm-01"
 
 
-def arm_contracts():
-    declared = {item["name"]: item for item in json.loads(ARM_MANIFEST.read_text())["capabilities"]}
-    return [{"name": name, "health": "ready", "input_schema": declared[name]["input_schema"],
-             "output_schema": declared[name]["output_schema"]} for name in ARM]
+def sdk_paths():
+    """REBOT_SDK_* when set, otherwise the location `python -m adapters.seeed_arm.sdk_setup` installs to."""
+    from adapters.seeed_arm.sdk_setup import HOME
+
+    root = os.environ.get("REBOT_SDK_ROOT") or str(HOME / "reBotArm_control_py")
+    python = os.environ.get("REBOT_SDK_PYTHON") or str(HOME / "rebot-sdk-venv" / "bin" / "python")
+    if not Path(root).is_dir() or not Path(python).is_file():
+        return None
+    return root, python
 
 
-class Joints:
-    def __init__(self):
-        self.position = dict(ARM_HOME)
-
-    def state(self):
-        return {"joints": [{"joint_id": key, "position_rad": round(value, 5)} for key, value in self.position.items()],
-                "missing_joints": []}
-
-    async def move(self, joint_id, target):
-        low, high = ARM_LIMITS[joint_id]
-        target = min(high, max(low, target))
-        await asyncio.sleep(0.6)
-        self.position[joint_id] = target
-        return {"joint_id": joint_id, "position_rad": round(target, 5), "target_rad": round(target, 5)}
-
-    async def execute(self, capability, args):
-        if capability == "arm.state.v1":
-            return self.state()
-        if capability == "arm.move_joints.v1":
-            joint = args.get("joint_id", 1)
-            return await self.move(joint, self.position[joint] + args["delta_rad"])
-        if capability == "arm.home.v1":
-            joint = args.get("joint_id", 1)
-            return await self.move(joint, ARM_HOME[joint])
-        if capability == "arm.gripper.v1":
-            return await self.move(7, self.position[7] + args["delta_rad"])
-        raise ValueError(capability)
+def arm_actuator():
+    """The seeed_arm kinematic follower (Pinocchio + official DM URDF), or None with the reason."""
+    paths = sdk_paths()
+    if paths is None:
+        return None, "Seeed SDK not found; run `uv run python -m adapters.seeed_arm.sdk_setup`"
+    try:
+        from adapters.seeed_arm.simulation import SimulatedMotion
+        return SimulatedMotion(*paths), None
+    except (ImportError, OSError, ValueError) as error:
+        return None, f"Seeed DM simulator unavailable: {error}"
 
 
-DEVICES = {"pinecone-01": (CAMERA, *INFERENCE), "pinecone-02": (CAMERA, *INFERENCE), "stick-01": tuple(SCREEN),
-           "rebot-arm-01": ARM}
+DEVICES = {"pinecone-01": (CAMERA, *INFERENCE), "pinecone-02": (CAMERA, *INFERENCE), "stick-01": tuple(SCREEN)}
 HARDWARE = {"pinecone": ("PineaCam", "network", "359f", "2200"), "stick": ("M5Stack StickS3", "serial", "303a", "1001"),
             "rebot": ("Seeed reBot Arm B601-DM", "usb", "0c72", "000c")}
 EXAMPLES = {
@@ -110,9 +94,7 @@ class Device:
             base_url=f"http://{settings.host}:{settings.port}", trust_env=False,
             headers={"Authorization": "Bearer " + settings.devices[name]["token"]},
         )
-        self.capabilities = (arm_contracts() if name.startswith("rebot-") else
-                             [{"name": cap, "health": "ready"} for cap in DEVICES[name]])
-        self.arm = Joints() if name.startswith("rebot-") else None
+        self.capabilities = [{"name": cap, "health": "ready"} for cap in settings.devices[name]["capabilities"]]
         self.announcing = None
         self.images = images
         self.view = "side" if name == "pinecone-02" else "front"
@@ -236,15 +218,6 @@ class Device:
                 "image": ("simulated.jpg", self.images[self.view], "image/jpeg"),
             })
             return
-        if self.arm is not None:
-            try:
-                result = await self.arm.execute(capability, args)
-            except (KeyError, ValueError):
-                await self.post(path + "/result", json={**session, "error": {
-                    "code": "UNSUPPORTED_ARGUMENT", "message": "SIMULATED arm cannot run this request", "retryable": False}})
-                return
-            await self.post(path + "/result", json={**session, "result": result})
-            return
         if capability in INFERENCE_EXAMPLES:
             if args["source"] == "evidence":
                 response = await self.client.get(path + "/input-image", headers={
@@ -283,6 +256,43 @@ class Device:
         await self.post(f"{self.path}/interactions/{identifier}/response", json=body)
         if self.prompt is command:
             self.prompt = None
+
+
+class ArmDevice(Device):
+    """rebot-arm-01 runs the real seeed_arm follower loop against the simulated DM model."""
+
+    def __init__(self, settings, actuator):
+        self.actuator = actuator
+        self.adapter = None
+        super().__init__(settings, ARM_ID, {})
+        self.client.event_hooks["response"].append(self.registered)
+
+    async def registered(self, response):
+        if response.request.url.path == "/v1/devices/register" and response.is_success:
+            await response.aread()
+            self.session = {"boot_id": response.json()["boot_id"],
+                            "connection_epoch": response.json()["connection_epoch"]}
+
+    async def run(self):
+        from adapters.seeed_arm import discovered
+
+        asyncio.create_task(self.initial())
+        async with self.client:
+            while True:
+                if self.plugged and self.adapter is None:
+                    reader = lambda _: discovered.joint_state(self.actuator.positions())
+                    self.adapter = asyncio.create_task(discovered.run(
+                        self.client, reader, "follower", self.name, "SIMULATED reBot Arm B601-DM",
+                        simulated=True, actuator=self.actuator))
+                elif not self.plugged and self.adapter is not None:
+                    self.adapter.cancel()
+                    await asyncio.gather(self.adapter, return_exceptions=True)
+                    self.adapter = None
+                if self.adapter is not None and self.adapter.done():
+                    error = self.adapter.exception()
+                    self.output(f"follower stopped: {error!r}; restarting")
+                    self.adapter = None
+                await asyncio.sleep(0.1)
 
 
 HELP = "plug/unplug <device> | view <camera> <front|side|back> | approve | reject | answer <choice> | detect/ocr <camera> | status | quit"
@@ -324,9 +334,10 @@ async def console(devices):
         transport.close()
 
 
-async def run(settings):
+async def run(settings, actuator=None, open_console=False):
     images = fixture_images()
-    server = uvicorn.Server(uvicorn.Config(create_app(settings), host=settings.host, port=settings.port,
+    app = create_app(settings)
+    server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port,
                                           log_level="warning", proxy_headers=False))
     serving = asyncio.create_task(server.serve())
     workers = []
@@ -346,6 +357,14 @@ async def run(settings):
               f"Console at http://{settings.host}:{settings.port}/ "
               f"(operator token file: {settings.data_dir / 'operator-token'})", flush=True)
         devices = {name: Device(settings, name, images) for name in DEVICES}
+        if actuator is not None:
+            devices[ARM_ID] = ArmDevice(settings, actuator)
+        if open_console:
+            code = app.state.runtime.console.issue_login(settings.operator_token)
+            url = f"http://{settings.host}:{settings.port}/#login={code}"
+            print(f"Opening the console: http://{settings.host}:{settings.port}/", flush=True)
+            if not webbrowser.open(url):
+                print(f"Open {url} within two minutes to sign in", flush=True)
         workers = [asyncio.create_task(device.run()) for device in devices.values()]
         terminal = asyncio.create_task(console(devices))
         workers.append(terminal)
@@ -360,14 +379,40 @@ async def run(settings):
         await serving
 
 
-def main():
+def add_arm(settings, actuator):
+    from adapters.seeed_arm.discovered import STATE
+
+    settings.devices[ARM_ID] = {"token": secrets.token_urlsafe(32), "simulated": True, "virtual": False,
+                                "capabilities": [STATE, *actuator.contract()]}
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
-    args = parser.parse_args()
+    parser.add_argument("--open", action="store_true", help="Open the live console, already signed in")
+    parser.add_argument("--meshcat", action="store_true", help="Also show the simulated arm in MeshCat")
+    parser.add_argument("--no-arm", action="store_true", help="Skip the Seeed DM arm simulator")
+    args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
-    with tempfile.TemporaryDirectory(prefix="physical-os-sim-") as directory:
-        asyncio.run(run(simulation_settings(Path(directory), args.port)))
+    actuator, reason = (None, "disabled with --no-arm") if args.no_arm else arm_actuator()
+    print(f"SIMULATED {ARM_ID}: " + ("Seeed DM kinematic follower (adapters.seeed_arm)" if actuator
+                                     else f"not started ({reason})"), flush=True)
+    view = nullcontext()
+    if actuator is not None and args.meshcat:
+        from adapters.seeed_arm.meshcat_view import preview
+        view = preview(actuator.root, actuator.python)
+    with tempfile.TemporaryDirectory(prefix="physical-os-sim-") as directory, view as publish:
+        if publish:
+            actuator.preview = publish
+            actuator.show()
+        settings = simulation_settings(Path(directory), args.port)
+        if actuator is not None:
+            add_arm(settings, actuator)
+        try:
+            asyncio.run(run(settings, actuator, args.open))
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":
