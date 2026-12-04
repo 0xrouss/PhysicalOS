@@ -104,7 +104,7 @@ def decode_jpeg(
 
 
 @lru_cache(maxsize=8)
-def _detector(dictionary: str) -> cv2.aruco.ArucoDetector:
+def marker_detector(dictionary: str) -> cv2.aruco.ArucoDetector:
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
     return cv2.aruco.ArucoDetector(aruco_dictionary(dictionary), params)
@@ -113,7 +113,7 @@ def _detector(dictionary: str) -> cv2.aruco.ArucoDetector:
 def detect_markers(image: np.ndarray, dictionary: str = "DICT_4X4_50") -> tuple[int, ...]:
     """Sorted unique marker IDs found in a BGR or grayscale image."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-    _, ids, _ = _detector(dictionary).detectMarkers(gray)
+    _, ids, _ = marker_detector(dictionary).detectMarkers(gray)
     return tuple(sorted({int(i) for i in ids.ravel()})) if ids is not None else ()
 
 
