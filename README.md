@@ -168,7 +168,7 @@ Pinecone y M5 no necesitan ejecutar un servidor MCP. Implementan nuestro protoco
 
 El runtime recibe imágenes y telemetría mediante los adaptadores. OpenClaw solicita acciones de alto nivel y recibe observaciones seleccionadas. No se envía vídeo continuo al modelo ni se utiliza MCP como bucle de control de motores.
 
-En macOS, el demonio de [descubrimiento USB](discovery/README.md) identifica y despliega adaptadores de hardware provisionado al conectar sus interfaces. El demonio registra las bajas USB localmente. Los adaptadores se registran con el protocolo §10 y el servidor determina su presencia por heartbeat.
+En macOS, el demonio de [descubrimiento USB y Wi-Fi](discovery/README.md) identifica y despliega adaptadores de hardware provisionado. En Wi-Fi localiza las PineaCam cuyo perfil indica un host y verifica ambas MAC antes de desplegar. Los adaptadores se registran con el protocolo §10 y el servidor determina su presencia por heartbeat.
 
 ## 5. Stack y organización del código
 
@@ -884,7 +884,7 @@ uv run physical-os serve --profile physical --host 0.0.0.0
 
 En modo físico no se crean cámaras simuladas automáticamente. Si no hay hardware, se muestra un catálogo vacío de cámaras y un bloqueo explícito.
 
-Como alternativa al arranque manual en el Mac, prepara `discovery/.env` y ejecuta `uv run python -m discovery.service install`. El servicio de usuario inicia Physical OS y discovery juntos. La [guía de descubrimiento USB](discovery/README.md) describe el estado, los logs y la desinstalación.
+Como alternativa al arranque manual en el Mac, prepara `discovery/.env` y ejecuta `uv run python -m discovery.service install`. El servicio de usuario inicia Physical OS y discovery juntos. La [guía de descubrimiento](discovery/README.md) describe el estado, los logs y la desinstalación.
 
 Comandos de validación que deberá proporcionar el repositorio:
 

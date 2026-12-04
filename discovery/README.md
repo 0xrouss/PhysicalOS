@@ -1,4 +1,4 @@
-# Descubrimiento USB de PhysicalOS en macOS
+# Descubrimiento USB y Wi-Fi de PhysicalOS en macOS
 
 El demonio revisa el árbol USB de IOKit una vez por segundo. Asocia cada interfaz de red `enX` o puerto `/dev/cu.usbmodem*` con los descriptores del dispositivo y distingue conexiones nuevas aunque macOS reutilice el nombre de la interfaz. El log muestra conexión, identidad, despliegue, registro aceptado por el servidor y capacidades. Al retirar el cable, el demonio registra la desconexión y cierra su sesión de despliegue. El servidor calcula la presencia con el heartbeat del §10.
 
@@ -23,6 +23,19 @@ Para trabajar en primer plano, ejecuta `uv run physical-os serve --profile physi
 Guarda la MAC Linux de `eth0` para cada ID. El sondeo verifica la clave SSH previamente confiada y lee el hostname y la MAC por la interfaz USB. Los dos dispositivos probados anuncian el mismo descriptor USB y pueden compartir hostname y clave SSH de fábrica. El emparejamiento se hace por MAC. Si la IP USB cambia, usa un alias de sondeo previamente verificado en `known_hosts`. El despliegue upstream también necesita la clave verificada bajo el alias `physical-os-<device_id>`. El acceso puede usar la llave/agente de OpenSSH o la contraseña de `discovery/.env`.
 
 El proceso llama a `adapters/pinecone/deploy.py --interface enX`, con la MAC y el hostname esperados. El adaptador envía el registro a la IPv4 del Mac en ese enlace USB. Su autoprueba captura y decodifica un JPEG. El demonio reutiliza el bloqueo del adaptador y conserva un proceso por identidad activa.
+
+### PineaCam por Wi-Fi
+
+El mismo demonio busca por Wi-Fi las PineaCam con `WIFI_HOST` definido en su perfil. Conecta el Mac y las cámaras a la misma LAN IPv4 con comunicación directa entre clientes. Para cada cámara provisionada, conserva su token y la MAC de `eth0` y añade estos campos a `discovery/.env`.
+
+```dotenv
+DISCOVERY_DEVICE_PINECONE_01_WIFI_HOST=pineacam-equipo-01.local
+DISCOVERY_DEVICE_PINECONE_01_WLAN0_MAC=02:00:00:00:00:01
+```
+
+Sustituye los valores por el nombre mDNS o la IPv4 de la cámara y su MAC de `wlan0`. Puedes leer la MAC con `cat /sys/class/net/wlan0/address` desde la consola de esa unidad o por un enlace USB ya verificado. Verifica su clave SSH bajo el alias `physical-os-<device_id>` y reinicia discovery para cargar el perfil.
+
+Discovery comprueba por ARP que la dirección corresponde a la MAC de `wlan0` antes de abrir SSH. Verifica la clave SSH y lee la MAC de `eth0` antes de desplegar. La cámara registra y envía heartbeats a la IPv4 del Mac en la ruta hacia ella. El demonio mantiene un adaptador por identidad entre USB y Wi-Fi y vuelve a resolver el nombre al reconectar. Con `--observe` puedes confirmar el emparejamiento sin desplegar.
 
 ### StickS3
 
@@ -55,5 +68,7 @@ Para ensayar el cambio de dispositivo sin USB, usa [Desarrollo sin hardware](../
 ## Prueba física
 
 Provisiona una cámara y arranca el servidor y el demonio. Conecta la PineaCam con un cable de datos. Espera las líneas `identificado como PineaCam`, `adaptador desplegado y en ejecución`, `registrado` y `autoprueba JPEG superada`. Comprueba en el servidor que el heartbeat de la cámara publique `vision.capture.v1` con estado `ready`. Retira el cable y verifica el evento `desconectado` en el log y, tras el timeout de heartbeat, el estado offline en el servidor. Vuelve a enchufar el cable y verifica que el mismo ID abra una época de registro nueva.
+
+Para Wi-Fi, arranca discovery con el perfil configurado y enciende la PineaCam con alimentación independiente. Comprueba en `physical_list` que el mismo ID publica `vision.capture.v1` con estado `ready`. Apágala, espera el timeout de heartbeat y comprueba que al volver a encenderla obtiene una época nueva.
 
 Para el StickS3, con la red y la identidad ya configuradas, conecta su cable USB, espera `registrado` y verifica las capacidades de pantalla en el servidor. Envía una instrucción seguida de una decisión simple y comprueba que el servidor reciba la respuesta del botón. Retira el cable para comprobar la detección de baja USB. Si otra persona está usando el puerto serie, espera a que libere el bloqueo.

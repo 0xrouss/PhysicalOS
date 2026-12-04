@@ -11,12 +11,13 @@ from string import Formatter
 import subprocess
 import sys
 
-from .macos import SERIAL_LOCK, serial_banner, ssh_banner, usb_ipv4
+from .macos import Interface, SERIAL_LOCK, serial_banner, ssh_banner, usb_ipv4, wifi_ipv4
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 MAC = re.compile(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}")
+LOCAL_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+local\.?", re.IGNORECASE)
 DEVICE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 GENERIC_IDENTITIES = {"usb_serial": "serial", "usb_location": "location"}
@@ -75,7 +76,9 @@ class Adapters:
         if not 1 <= self.port <= 65535:
             raise ValueError("DISCOVERY_SERVER_PORT debe estar entre 1 y 65535.")
         self.pairings = {}
+        self.wifi_targets = {}
         profile_keys = set()
+        wifi_macs = set()
         for device_id in settings.get("DISCOVERY_DEVICE_IDS", "").split(","):
             device_id = device_id.strip()
             if not device_id:
@@ -97,6 +100,24 @@ class Adapters:
                     raise ValueError(f"Identidad de hardware repetida para {device_id}.")
                 self.pairings[key] = device_id
 
+            host = self.device_setting(device_id, "WIFI_HOST")
+            if not host:
+                continue
+            try:
+                ipaddress.IPv4Address(host)
+            except ValueError:
+                if len(host) > 254 or not LOCAL_HOST.fullmatch(host):
+                    raise ValueError(f"WIFI_HOST debe ser un nombre .local o una IPv4 para {device_id}.") from None
+            wlan0_mac = self.device_setting(device_id, "WLAN0_MAC").lower()
+            eth0_mac = self.device_setting(device_id, "ETH0_MAC").lower()
+            if not MAC.fullmatch(wlan0_mac) or not MAC.fullmatch(eth0_mac):
+                raise ValueError(f"El perfil Wi-Fi de {device_id} requiere las MAC de wlan0 y eth0.")
+            if wlan0_mac in wifi_macs:
+                raise ValueError(f"MAC wlan0 repetida para {device_id}.")
+            wifi_macs.add(wlan0_mac)
+            connection = f"wifi:{device_id}"
+            self.wifi_targets[connection] = Interface(connection, "wifi", device_id, product="PineaCam")
+
     def device_setting(self, device_id, suffix):
         key = device_id.upper().replace("-", "_")
         return self.settings.get(f"DISCOVERY_DEVICE_{key}_{suffix}", "")
@@ -107,6 +128,14 @@ class Adapters:
         return env
 
     def identify(self, interface):
+        if interface.transport == "wifi":
+            if self.wifi_targets.get(interface.connection) != interface:
+                return Probe({}, {"ssh": "perfil Wi-Fi no configurado"})
+            manifest = next((entry for entry in self.manifests if entry["adapter_kind"] == "pinecone"), None)
+            if manifest is None:
+                raise ValueError("Falta el manifiesto de PineaCam para discovery por Wi-Fi.")
+            return self.pinecone_probe(interface, manifest)
+
         matches = [entry for entry in self.manifests if all(
             getattr(interface, key, None) == value for key, value in entry["match"].items()
         )]
@@ -147,19 +176,30 @@ class Adapters:
         return Probe(manifest, {identity: value, "paired": bool(device_id)}, device_id)
 
     def pinecone_probe(self, interface, manifest):
-        local, peer = usb_ipv4(interface.name, maixcam=True)
+        wifi = interface.transport == "wifi"
+        if wifi:
+            local, peer = wifi_ipv4(
+                self.device_setting(interface.name, "WIFI_HOST"),
+                self.device_setting(interface.name, "WLAN0_MAC").lower(),
+            )
+            alias = f"physical-os-{interface.name}"
+            proxy = []
+        else:
+            local, peer = usb_ipv4(interface.name, maixcam=True)
+            alias = self.settings.get("DISCOVERY_PINECONE_PROBE_HOST_KEY_ALIAS") or peer
+            proxy = ["-o", f"ProxyCommand=/usr/bin/nc -4 -n -b {interface.name} -G 4 %h %p"]
         evidence = {"local_ipv4": local, "peer_ipv4": peer}
         if not peer:
-            return Probe(manifest, {**evidence, "ssh": "en espera de la dirección IPv4 USB"}, retry=True)
+            waiting = ("en espera del host Wi-Fi con la MAC configurada" if wifi
+                       else "en espera de la dirección IPv4 USB")
+            return Probe(manifest, {**evidence, "ssh": waiting}, retry=True)
         user = self.settings.get("DISCOVERY_PINECONE_SSH_USER") or "root"
-        alias = self.settings.get("DISCOVERY_PINECONE_PROBE_HOST_KEY_ALIAS") or peer
         if not re.fullmatch(r"[a-zA-Z0-9_.-]+", alias) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", user):
             raise ValueError("Usuario SSH o alias de clave SSH inválido.")
         command = [
             str(HERE / "bin/ssh"), "-T", "-o", "ConnectTimeout=4",
             "-o", f"HostKeyAlias={alias}", "-o", "ControlPath=none",
-            "-o", f"ProxyCommand=/usr/bin/nc -4 -n -b {interface.name} -G 4 %h %p",
-            "-l", user, "--", peer, "hostname; cat /sys/class/net/eth0/address",
+            *proxy, "-l", user, "--", peer, "hostname; cat /sys/class/net/eth0/address",
         ]
         try:
             result = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL,
@@ -171,16 +211,19 @@ class Adapters:
             reason = next((line for line in ("Host key verification failed", "Permission denied",
                                             "REMOTE HOST IDENTIFICATION HAS CHANGED")
                            if line in stderr), "conexión no disponible")
-            return Probe(manifest, {**evidence, "ssh": reason,
-                                   "ssh_banner": ssh_banner(interface.name, peer)}, retry=True)
+            if not wifi:
+                evidence["ssh_banner"] = ssh_banner(interface.name, peer)
+            return Probe(manifest, {**evidence, "ssh": reason}, retry=True)
         lines = result.stdout.decode(errors="replace").splitlines()
         if len(lines) != 2 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,253}", lines[0]):
-            return Probe(manifest, {**evidence, "ssh": "respuesta de identidad inválida"})
+            return Probe(manifest, {**evidence, "ssh": "respuesta de identidad inválida"}, retry=wifi)
         hostname, mac = lines[0], lines[1].lower()
         if not MAC.fullmatch(mac):
-            return Probe(manifest, {**evidence, "ssh": "sin MAC eth0 válida"})
-        return Probe(manifest, {**evidence, "hostname": hostname, "eth0_mac": mac},
-                     self.pairings.get(("ETH0_MAC", mac), ""))
+            return Probe(manifest, {**evidence, "ssh": "sin MAC eth0 válida"}, retry=wifi)
+        device_id = self.pairings.get(("ETH0_MAC", mac), "")
+        if wifi and device_id != interface.name:
+            return Probe(manifest, {**evidence, "ssh": "MAC eth0 ajena al perfil Wi-Fi"}, retry=True)
+        return Probe(manifest, {**evidence, "hostname": hostname, "eth0_mac": mac}, device_id)
 
     def stick_probe(self, interface, manifest, device_id):
         try:
@@ -223,7 +266,9 @@ class Adapters:
                 "PINECONE_START_HOST": "",
             }
             profile.write_text("".join(f"{key}={value}\n" for key, value in config.items()))
-            argv = [sys.executable, "-u", str(path), "--config", str(profile), "--interface", interface.name]
+            endpoint = (["--host", probe.evidence["peer_ipv4"]] if interface.transport == "wifi"
+                        else ["--interface", interface.name])
+            argv = [sys.executable, "-u", str(path), "--config", str(profile), *endpoint]
             return argv, self.ssh_env()
 
         path = self.stick_root / probe.manifest["deployment"]

@@ -1,4 +1,4 @@
-"""Inventory USB interfaces and collect bounded, read-only probe evidence."""
+"""Inventory macOS USB interfaces and verify configured network peers."""
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -7,7 +7,9 @@ from pathlib import Path
 import plistlib
 import re
 from select import select
+import socket
 import subprocess
+from time import monotonic
 
 
 SERIAL_LOCK = Path("/tmp/sticks3-usb.lock")
@@ -73,12 +75,19 @@ def usb_snapshot():
     return {interface.connection: interface for interface in found.values()}
 
 
-def usb_ipv4(name, *, maixcam):
+def interface_ipv4(name):
     try:
         local = ipaddress.IPv4Address(output(["/usr/sbin/ipconfig", "getifaddr", name]).strip().decode())
     except (subprocess.CalledProcessError, ValueError):
-        return None, None
+        return None
     if local.is_link_local or local.is_loopback:
+        return None
+    return local
+
+
+def usb_ipv4(name, *, maixcam):
+    local = interface_ipv4(name)
+    if local is None:
         return None, None
     if maixcam:
         peer = ipaddress.IPv4Address(local.packed[:3] + b"\x01")
@@ -90,6 +99,43 @@ def usb_ipv4(name, *, maixcam):
         except (subprocess.CalledProcessError, ValueError):
             return str(local), None
     return str(local), str(peer) if peer != local else None
+
+
+def wifi_ipv4(host, wlan0_mac):
+    """Match a configured host on the routed link before attempting SSH."""
+    try:
+        replies = socket.getaddrinfo(host, None, family=socket.AF_INET, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return None, None
+    deadline = monotonic() + 4
+    for peer in dict.fromkeys(reply[4][0] for reply in replies):
+        if monotonic() >= deadline:
+            break
+        address = ipaddress.IPv4Address(peer)
+        if address.is_loopback or address.is_unspecified or address.is_multicast:
+            continue
+        try:
+            route = output(["/sbin/route", "-n", "get", peer], timeout=1).decode()
+            interface = re.search(r"(?m)^\s*interface: (en\d+)\s*$", route)
+            if not interface:
+                continue
+            name = interface[1]
+            # One ICMP request populates ARP even when the camera drops ICMP replies.
+            subprocess.run(["/sbin/ping", "-n", "-c", "1", "-W", "400", "-b", name, peer],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=1, check=False)
+            entry = output(["/usr/sbin/arp", "-n", "-i", name, peer], timeout=1).decode()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        neighbor = re.search(
+            rf"\({re.escape(peer)}\) at ((?:[0-9a-f]{{1,2}}:){{5}}[0-9a-f]{{1,2}}) on {name}\b",
+            entry, re.IGNORECASE,
+        )
+        if not neighbor:
+            continue
+        mac = ":".join(octet.zfill(2) for octet in neighbor[1].lower().split(":"))
+        if mac == wlan0_mac and (local := interface_ipv4(name)) and local != address:
+            return str(local), peer
+    return None, None
 
 
 def ssh_banner(interface, peer):
