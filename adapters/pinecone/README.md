@@ -17,7 +17,7 @@ Enchufa la cámara con un cable USB-C de datos, espera a que arranque y vuelve a
 adapters/pinecone/.venv/bin/python adapters/pinecone/diagnose.py
 ```
 
-El script deduce el extremo SSH a partir de la interfaz USB como indica Sipeed. Si hay varias interfaces o la IP difiere, pasa `--host <dirección-o-nombre-de-la-cámara>` o completa `PINECONE_SSH_HOST` en `.env`. SSH usa la verificación de host y la autenticación habituales. Para credenciales o acceso específicos de la imagen OpenBMB, consulta al soporte de la unidad.
+El script deduce el extremo SSH de una única interfaz USB como indica Sipeed. Si hay varias, usa `--interface enX` con la interfaz que muestre `networksetup -listallhardwareports`, o guarda esa selección en `PINECONE_SSH_INTERFACE`. macOS vincula el socket a esa interfaz aunque varias cámaras anuncien la misma IP. Para conexión por hostname o IP conocida, usa `--host <hostname-o-IP>` o `PINECONE_SSH_HOST`. SSH conserva una clave por perfil identificado con `PHYSICAL_OS_DEVICE_ID`, incluso si sus direcciones cambian. Para credenciales o acceso específicos de OpenBMB, consulta al soporte de la unidad.
 
 El diagnóstico imprime kernel/OS/MaixPy y busca procesos con dispositivos de vídeo abiertos. Los descriptores AX son pistas y la inicialización de MaixPy comprueba el acceso real. Si hay conflicto, cierra la aplicación desde su UI o detén la ejecución desde MaixVision. La cámara espera un segundo y descarta 15 frames antes de codificar un único JPEG. El script lo decodifica con Pillow y exige una luminancia media de 32/255 antes de guardarlo en `adapters/pinecone/pinecone-diagnostic.jpg`. Usa `--replace` para actualizar la foto o `--output <archivo-nuevo.jpg>` para conservarla. [API de cámara](https://wiki.sipeed.com/maixpy/api/maix/camera.html) · [Conversión JPEG](https://wiki.sipeed.com/maixpy/doc/en/video/jpeg_streaming.html)
 
@@ -30,6 +30,20 @@ python3 adapters/pinecone/deploy.py
 ```
 
 El proceso corre en primer plano por SSH, con registros visibles. Pulsa Ctrl+C para pararlo. En el servidor, la capacidad aparece `unavailable` al arrancar y pasa a `ready` tras capturar y decodificar un JPEG en MaixPy. Tras un fallo de cámara, pasa a `unavailable` y se vuelve a comprobar. El heartbeat continúa durante captura y subida. Cada operación obtiene un JPEG nuevo y un `frame_seq`. Si la subida sufre un fallo transitorio, se intentan hasta tres envíos del mismo cuerpo, con pausas de 1 y 2 s. El servidor puede conciliar un resultado tardío de una sesión vigente.
+
+## Demo con dos PineaCam
+
+Esta variante de §3.3 usa la segunda PineaCam como cámara y mantiene M5 para la entrada física. Provisiona en el servidor dos identidades físicas con tokens distintos, por ejemplo `pinecone-01` y `pinecone-02`. Copia `.env.example` a `.env.pinecone-01` y `.env.pinecone-02`, aplica `chmod 600` y guarda en cada archivo el ID, token, etiqueta y `PINECONE_EXPECTED_HOSTNAME` de esa cámara. El diagnóstico imprime el hostname en la línea del kernel. El perfil comprueba ese nombre antes de copiar o capturar. Asigna los IDs por unidad y consérvalos si cambian los puertos USB o las direcciones.
+
+Configura la Wi-Fi del evento en **Settings → WiFi Settings** de cada cámara, con el Mac en la misma red y acceso entre clientes. Guarda el hostname Wi-Fi (con `.local` si funciona el descubrimiento) o la IP Wi-Fi de cada cámara en su `PINECONE_START_HOST`. Pon la misma URL LAN del servidor central en `PHYSICAL_OS_DEVICE_URL` de ambos perfiles. La red y su contraseña se configuran en el dispositivo. [Guía de conexión MaixCAM2](https://en.wiki.sipeed.com/maixpy/doc/en/README_MaixCAM2.html)
+
+Conecta la primera cámara por USB de datos y copia el adaptador. Sustituye `enX` por la interfaz de la cámara que estás preparando.
+
+```sh
+python3 adapters/pinecone/deploy.py --interface enX --config adapters/pinecone/.env.pinecone-01
+```
+
+Al definir `PINECONE_START_HOST`, el despliegue copia por USB y abre el proceso en una sesión SSH nueva sobre Wi-Fi. Confirma que `pinecone-01` llega a `ready` en el servidor y que se mantiene al retirar el USB del Mac. Dale alimentación independiente durante el cambio. Repite en otro terminal con `.env.pinecone-02` y la interfaz USB actual. Conserva ambas sesiones Wi-Fi abiertas y confirma en el servidor que figuran dos IDs y dos capacidades `ready`.
 
 ## Prueba de desarrollo
 

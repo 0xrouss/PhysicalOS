@@ -3,7 +3,7 @@
 import os
 
 
-def read_config(path):
+def read_config(path, *, prefer_file=False):
     values = {}
     if path.is_file():
         for line in path.read_text().splitlines():
@@ -17,4 +17,4 @@ def read_config(path):
             if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
                 value = value[1:-1]
             values[key.strip()] = value
-    return {**values, **os.environ}
+    return {**os.environ, **values} if prefer_file else {**values, **os.environ}

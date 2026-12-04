@@ -10,7 +10,7 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from capture import WIDTH, HEIGHT, check_jpeg
-from ssh_target import HERE, add_ssh_options, ssh_command, ssh_target
+from ssh_target import HERE, add_ssh_options, camera_config, hostname_guard, ssh_command, ssh_target
 
 MIN_MEAN_LUMINANCE = 32
 
@@ -30,9 +30,11 @@ def main():
     try:
         if args.output.exists() and not args.replace:
             raise ValueError("Ya existe el archivo de salida. Usa --replace o indica otro --output.")
-        argv, python = ssh_target(args)
+        values = camera_config(args)
+        argv, python = ssh_target(args, values)
         remote = f"""
 set -eu
+{hostname_guard(values)}
 umask 077
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' 0
