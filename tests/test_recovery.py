@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from time import monotonic
 from uuid import uuid4
 
 import httpx
@@ -75,6 +76,20 @@ def test_reconcile_current_epoch_and_resume_saved_mission(tmp_path, monkeypatch)
             assert (await upload(client, pine_id, pine, front, 1, "front")).json()["validation"]["accepted"]
             assert runtime.operations.get(front)["state"] == "succeeded"
             assert runtime.store.one("SELECT 1 FROM events WHERE type='operation.reconciled' AND operation_id=?", (front,))
+
+            lost = invoke(pine_id, pine, "lost-camera", CAMERA, {"target_view": "side"})["operation_id"]
+            assert (await device_post(client, pine_id, "/poll", json=pine)).json()["command"]["operation_id"] == lost
+            with monkeypatch.context() as clock:
+                expired_time = monotonic() + settings.offline_ms / 1000 + 1
+                clock.setattr("physical_os.registry.monotonic", lambda: expired_time)
+                assert (await device_post(client, pine_id, "/poll", json=pine)).json()["error"]["code"] == "STALE_SESSION"
+                assert runtime.operations.get(lost)["state"] == "unknown"
+                assert list(runtime.missions.snapshot(mission)["accepted_views"]) == ["front"]
+            previous = pine
+            pine = await register(client, pine_id, CAMERA)
+            other = await register(client, other_id, CAMERA, "ui.prompt.v1")
+            assert pine["connection_epoch"] == previous["connection_epoch"] + 1
+            assert (await upload(client, pine_id, previous, lost, 2, "side")).json()["error"]["code"] == "STALE_SESSION"
 
             dispatched = invoke(pine_id, pine, "side", CAMERA, {"target_view": "side"})["operation_id"]
             assert (await device_post(client, pine_id, "/poll", json=pine)).json()["command"]["operation_id"] == dispatched
