@@ -10,6 +10,7 @@ from time import monotonic
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
+from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -162,6 +163,20 @@ async def ack(device_id: str, op_id: str, body: Session, request: Request):
 async def result(device_id: str, op_id: str, body: DeviceResult, request: Request):
     identity(request, device_id)
     return request.app.state.runtime.operations.result(device_id, op_id, body)
+
+
+@router.get("/{device_id}/operations/{op_id}/input-image")
+async def input_image(device_id: str, op_id: str, request: Request):
+    identity(request, device_id)
+    try:
+        session = Session.model_validate({
+            "boot_id": request.headers["X-Boot-Id"],
+            "connection_epoch": int(request.headers["X-Connection-Epoch"]),
+        })
+    except (KeyError, ValueError) as error:
+        raise Problem("INVALID_ARGUMENT", "Supply the device session headers", status=422) from error
+    path = request.app.state.runtime.operations.input_image(device_id, op_id, session)
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 class BodyTooLarge(MultiPartException):

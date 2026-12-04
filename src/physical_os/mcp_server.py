@@ -7,7 +7,7 @@ from mcp.server import Server
 from mcp_types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool, ToolAnnotations
 from pydantic import ValidationError
 
-from .models import ListInput, StatusInput, execute_input
+from .models import CLEAR, ListInput, StatusInput, execute_input
 from .storage import Problem, packed, utc_now
 
 
@@ -38,14 +38,11 @@ def execute_schema():
     actions = []
     for action, branch in schema.pop("discriminator")["mapping"].items():
         actions.append(action)
-        variants = [definitions[branch.rsplit("/", 1)[1]]] if isinstance(branch, str) else [
-            definitions[ref.rsplit("/", 1)[1]] for ref in branch["discriminator"]["mapping"].values()
-        ]
-        for variant in variants:
-            for name, field in variant["properties"].items():
-                choices = fields.setdefault(name, [])
-                if field not in choices:
-                    choices.append(field)
+        variant = definitions[branch.rsplit("/", 1)[1]]
+        for name, field in variant["properties"].items():
+            choices = fields.setdefault(name, [])
+            if field not in choices:
+                choices.append(field)
     properties = {name: choices[0] if len(choices) == 1 else {"anyOf": choices} for name, choices in fields.items()}
     properties["action"] = {"type": "string", "enum": actions}
     # Provider-constrained JSON function schemas need a top-level type even
@@ -126,7 +123,7 @@ def validation_message(error):
 def build_mcp(runtime):
     reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     tools = {
-        "physical_list": Tool(name="physical_list", description="List devices, capability health and busy resources.",
+        "physical_list": Tool(name="physical_list", description="List devices, capability health, declared schemas and busy resources.",
                               input_schema=ListInput.model_json_schema(), annotations=reads),
         "physical_execute": Tool(
             name="physical_execute",
@@ -135,6 +132,7 @@ def build_mcp(runtime):
                         "capability.invoke requires mission_id, device_id, connection_epoch, capability and arguments. "
                         "vision.capture.v1 arguments are {target_view: front, side or back}. "
                         "ui.display.v1 arguments are {text}. ui.prompt.v1 arguments are {prompt, choices: [{id, label}]}. "
+                        "For other capabilities, read the selected provider's input_schema from physical_list. "
                         "mission.note requires mission_id and text. mission.resume requires mission_id. "
                         "mission.pause and mission.cancel require mission_id and reason. "
                         "mission.request_approval requires mission_id and device_id. "
@@ -158,9 +156,7 @@ def build_mcp(runtime):
             if params.name == "physical_list":
                 result = runtime().registry.inventory(ListInput.model_validate(args))
             elif params.name == "physical_execute":
-                if args.get("action") == "capability.invoke" and args.get("capability") not in {
-                    "vision.capture.v1", "ui.display.v1", "ui.prompt.v1",
-                }:
+                if args.get("action") == "capability.invoke" and args.get("capability") == CLEAR:
                     raise Problem("UNSUPPORTED_CAPABILITY", "Choose an agent-invocable capability", status=422)
                 result = runtime().missions.execute(execute_input.validate_python(args))
             elif params.name == "physical_status":

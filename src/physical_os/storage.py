@@ -16,7 +16,9 @@ import tempfile
 from uuid import uuid4
 
 from dotenv import dotenv_values
+from pydantic import TypeAdapter
 
+from .models import CAPTURE as CAMERA, CLEAR, DISPLAY, INFERENCE, PROMPT, CapabilityName
 
 def utc_now(milliseconds: int = 0) -> str:
     return (datetime.now(UTC) + timedelta(milliseconds=milliseconds)).isoformat()
@@ -40,8 +42,8 @@ class Problem(Exception):
         return {"schema_version": 1, "ok": False, "error": self.detail}
 
 
-CAMERA = "vision.capture.v1"
-SCREEN = ["ui.display.v1", "ui.prompt.v1", "ui.clear.v1"]
+SCREEN = [DISPLAY, PROMPT, CLEAR]
+allowed_capabilities = TypeAdapter(list[CapabilityName])
 
 
 def _create_file(path: Path, contents: str) -> None:
@@ -81,7 +83,7 @@ def init_config() -> None:
             env_file.writelines(f"{key}={json.dumps(value)}\n" for key, value in missing.items())
             env_file.flush()
             os.fsync(env_file.fileno())
-    caps = {"pinecone-01": [CAMERA], "m5-01": [CAMERA, *SCREEN], "stick-01": SCREEN,
+    caps = {"pinecone-01": [CAMERA, *INFERENCE], "m5-01": [CAMERA, *SCREEN], "stick-01": SCREEN,
             "sim-camera-01": [CAMERA], "sim-m5-01": [CAMERA, *SCREEN]}
     credentials = {name: {"token": secrets.token_urlsafe(32), "simulated": name.startswith("sim-"),
                           "virtual": False, "capabilities": allowed} for name, allowed in caps.items()}
@@ -128,8 +130,9 @@ class Settings:
             if (name == "operator-ui" or type(identity.get("simulated")) is not bool
                     or type(identity.get("virtual")) is not bool):
                 raise ValueError("Invalid server-owned device classification")
-            if not identity["token"] or identity["token"] in tokens or not set(identity["capabilities"]) <= {CAMERA, *SCREEN}:
+            if not identity["token"] or identity["token"] in tokens:
                 raise ValueError("Invalid or duplicated device credentials")
+            allowed_capabilities.validate_python(identity["capabilities"], strict=True)
             tokens.add(identity["token"])
         return cls(directory, profile, host or value("HOST", "127.0.0.1"), port or positive("PORT", 8000),
                    mcp, operator, devices, positive("HEARTBEAT_MS", 2000), positive("OFFLINE_MS", 8000),

@@ -20,8 +20,10 @@ from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-from capture import HEIGHT, WIDTH, check_jpeg
+from capture import HEIGHT, MAX_JPEG_BYTES, WIDTH, check_jpeg
 from config import read_config
+from local_vision import DETECT, OCR, VisionError, VisionWorker
+from manifest import LOCAL_TOOLS
 
 CAPABILITY = "vision.capture.v1"
 CAPTURE_SCRIPT = Path(__file__).resolve().with_name("capture.py")
@@ -57,17 +59,27 @@ class DeviceAPI:
             body, content_type = payload
         else:
             body, content_type = json.dumps(payload).encode(), "application/json"
-        request = Request(self.url + path, body, headers={
-            "Authorization": f"Bearer {self.token}",
-            "Content-Type": content_type,
-        }, method="POST")
+        request = Request(self.url + path, body, headers={"Content-Type": content_type}, method="POST")
+        raw = self.request(request, 65536)
         try:
-            with self.opener.open(request, timeout=3) as response:
-                raw = response.read(65536)
             result = json.loads(raw) if raw else {}
             if not isinstance(result, dict):
                 raise ValueError("Expected a JSON object")
             return result
+        except ValueError as exc:
+            raise RequestFailed(type(exc).__name__, transient=True) from None
+
+    def input_image(self, path, session, timeout):
+        request = Request(self.url + path + "/input-image", headers={
+            "X-Boot-Id": session["boot_id"], "X-Connection-Epoch": str(session["connection_epoch"]),
+        })
+        return self.request(request, MAX_JPEG_BYTES + 1, timeout=min(timeout, 3))
+
+    def request(self, request, limit, timeout=3):
+        request.add_header("Authorization", f"Bearer {self.token}")
+        try:
+            with self.opener.open(request, timeout=timeout) as response:
+                return response.read(limit)
         except HTTPError as exc:
             with exc:
                 try:
@@ -114,7 +126,7 @@ def capture_jpeg(fixture, timeout):
 
 
 class Adapter:
-    def __init__(self, api, device_id, label, fixture, stop):
+    def __init__(self, api, device_id, label, fixture, stop, inference=(DETECT, OCR)):
         self.api = api
         self.device_id = device_id
         self.label = label
@@ -123,6 +135,9 @@ class Adapter:
         self.boot_id = str(uuid4())
         self.path = f"/v1/devices/{quote(device_id, safe='')}"
         self.ready = False
+        self.inference = () if fixture else inference
+        self.inference_ready = set()
+        self.vision = VisionWorker()
         self.frame_seq = 0
         self.recent = OrderedDict()
         self.session = None
@@ -136,14 +151,26 @@ class Adapter:
                 "max_width": WIDTH, "max_height": HEIGHT,
                 "output_mime_types": ["image/jpeg"],
             },
-        }]
+        }, *(
+            {"name": name, "health": "ready" if name in self.inference_ready else "unavailable",
+             "properties": LOCAL_TOOLS[name]["properties"]}
+            for name in self.inference
+        )]
 
     def register(self):
-        response = self.api.post("/v1/devices/register", {
+        payload = {
             "schema_version": 1, "device_id": self.device_id, "boot_id": self.boot_id,
             "label": self.label, "adapter_kind": "pinecone",
             "capabilities": self.capabilities(),
-        })
+        }
+        try:
+            response = self.api.post("/v1/devices/register", payload)
+        except RequestFailed as exc:
+            if exc.code != "UNSUPPORTED_CAPABILITY" or not self.inference:
+                raise
+            LOG.warning("Server identity does not allow the configured inference capabilities; registering capture only")
+            self.inference = ()
+            response = self.api.post("/v1/devices/register", {**payload, "capabilities": self.capabilities()})
         if response.get("simulated") is not bool(self.fixture) or response.get("virtual") is not False:
             raise ValueError("Server classification must match this adapter's mode (physical or SIMULATED)")
         if (response.get("schema_version") != 1 or
@@ -163,12 +190,21 @@ class Adapter:
 
     def probe(self):
         try:
-            capture_jpeg(self.fixture, timeout=10)
+            jpeg = capture_jpeg(self.fixture, timeout=10)
         except Exception as exc:
             LOG.warning("camera probe failed (%s)", type(exc).__name__)
             return False
         LOG.info("camera probe passed (%sx%s %s)", WIDTH, HEIGHT,
                  "SIMULATED" if self.fixture else "JPEG")
+        available = set()
+        for capability in self.inference:
+            try:
+                self.vision.infer(capability, jpeg, timeout=15)
+            except (OSError, ValueError, VisionError) as exc:
+                LOG.warning("probe %s failed (%s)", capability, type(exc).__name__)
+            else:
+                available.add(capability)
+        self.inference_ready = available
         return True
 
     def repeat_post(self, path, payload, ended):
@@ -196,7 +232,30 @@ class Adapter:
             return
         remaining = deadline - monotonic()
         if remaining <= 0:
-            LOG.warning("command %s expired before capture", operation_id)
+            LOG.warning("command %s expired before execution", operation_id)
+            return
+
+        capability = command["capability"]
+        if capability != CAPABILITY:
+            try:
+                if command["arguments"]["source"] == "frame":
+                    jpeg = capture_jpeg(self.fixture, timeout=min(10, remaining))
+                else:
+                    jpeg = self.api.input_image(path, session, remaining)
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Inference deadline exceeded")
+                result = self.vision.infer(capability, jpeg, remaining)
+            except (OSError, subprocess.SubprocessError, ValueError, VisionError, RequestFailed) as exc:
+                if isinstance(exc, RequestFailed) and exc.code == "STALE_SESSION":
+                    raise
+                LOG.warning("inference %s failed (%s)", operation_id, type(exc).__name__)
+                self.repeat_post(path + "/result", {**session, "error": {
+                    "code": "inference_failed", "message": "PineaCam could not complete local inference",
+                    "retryable": True,
+                }}, ended)
+            else:
+                self.repeat_post(path + "/result", {**session, "result": result}, ended)
             return
 
         try:
@@ -232,7 +291,7 @@ class Adapter:
                 command.get("device_id") != self.device_id or
                 command.get("boot_id") != self.boot_id or
                 command.get("connection_epoch") != self.session["connection_epoch"] or
-                command.get("capability") != CAPABILITY or type(timeout) is not int or timeout < 1):
+                command.get("capability") not in (CAPABILITY, *self.inference) or type(timeout) is not int or timeout < 1):
             if command is not None:
                 LOG.warning("discarding incompatible command")
             return False
@@ -274,12 +333,12 @@ class Adapter:
                             next_probe = monotonic() + 5
                             next_heartbeat = 0
                             probing = False
-                    if pending is None and not self.ready and monotonic() >= next_probe:
-                        pending = executor.submit(self.probe)
-                        probing = True
                     if self.session is None:
                         heartbeat_interval, poll_interval = self.register()
                         next_heartbeat = next_poll = 0
+                    if pending is None and not self.ready and monotonic() >= next_probe:
+                        pending = executor.submit(self.probe)
+                        probing = True
                     if monotonic() >= next_heartbeat:
                         next_heartbeat = monotonic() + heartbeat_interval
                         self.api.post(self.path + "/heartbeat", {
@@ -321,10 +380,16 @@ def main():
     stop = Event()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda _signal, _frame: stop.set())
+    inference = tuple(filter(None, values.get("PINECONE_INFERENCE", f"{DETECT},{OCR}").split(",")))
+    if not set(inference) <= {DETECT, OCR} or len(set(inference)) != len(inference):
+        parser.error("PINECONE_INFERENCE must list distinct vision.detect.v1 and/or vision.ocr.v1")
+    adapter = Adapter(DeviceAPI(url, token), device_id, label, args.fixture, stop, inference)
     try:
-        Adapter(DeviceAPI(url, token), device_id, label, args.fixture, stop).run()
+        adapter.run()
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
+    finally:
+        adapter.vision.close()
 
 
 if __name__ == "__main__":

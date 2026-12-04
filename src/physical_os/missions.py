@@ -151,7 +151,7 @@ class Missions:
             self._state(mission_id, "awaiting_approval")
             return queued
         assert isinstance(request, Invoke)
-        arguments = request.arguments.model_dump(mode="json")
+        arguments = request.arguments
         if request.capability == "ui.prompt.v1":
             return self._prompt(mission, request.device_id, request.connection_epoch, "guidance", arguments, request.idempotency_key)
         return self.operations.queue(mission, request.device_id, request.connection_epoch, request.capability,

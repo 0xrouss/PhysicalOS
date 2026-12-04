@@ -3,12 +3,19 @@
 from collections.abc import Callable
 from time import monotonic
 
-from .models import Heartbeat, ListInput, Register, Session
-from .storage import CAMERA, Problem, Settings, Storage, packed, utc_now
+from .capability_schema import check_schema
+from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, INFERENCE, INFERENCE_RESULTS, Heartbeat, ListInput, Register, Session
+from .storage import CAMERA, SCREEN, Problem, Settings, Storage, packed, utc_now
 
 
-def resource(capability: str) -> str:
-    return "camera" if capability == CAMERA else "display"
+def resources(capability: str, arguments: dict) -> set[str]:
+    if capability == CAMERA:
+        return {"camera"}
+    if capability in SCREEN:
+        return {"display"}
+    if capability in INFERENCE:
+        return {"camera", "npu"} if arguments["source"] == "frame" else {"npu"}
+    return {"device"}
 
 
 class Registry:
@@ -42,9 +49,19 @@ class Registry:
 
     def register(self, raw: Register, identity: dict) -> dict:
         self.expire()
-        args = raw.model_dump(mode="json")
+        args = raw.model_dump(mode="json", exclude_none=True)
         capabilities = args["capabilities"]
         self._check_capabilities({c["name"] for c in capabilities}, identity["capabilities"])
+        schemas = self._declared_schemas(capabilities)
+        for cap in capabilities:
+            name = cap["name"]
+            if name in BUILTIN_CAPABILITIES and ("input_schema" in cap or "output_schema" in cap):
+                raise Problem("INVALID_ARGUMENT", f"{name} uses the built-in contract", status=422)
+        for name, (input_schema, output_schema) in schemas.items():
+            if input_schema is None or output_schema is None:
+                raise Problem("INVALID_ARGUMENT", f"{name} requires input_schema and output_schema", status=422)
+            check_schema(input_schema, "input_schema")
+            check_schema(output_schema, "output_schema")
         with self.store.transaction():
             previous = self.store.one("SELECT * FROM devices WHERE device_id=?", (raw.device_id,))
             if previous and previous["status"] == "disabled":
@@ -52,6 +69,8 @@ class Registry:
             if not previous and self.store.db.execute("SELECT count(*) FROM devices").fetchone()[0] >= 32:
                 raise Problem("DEVICE_BUSY", "Device inventory is full")
             same = previous and previous["status"] == "online" and previous["boot_id"] == raw.boot_id
+            if same and packed(self._declared_schemas(previous["capabilities"])) != packed(schemas):
+                raise Problem("INVALID_ARGUMENT", "Start a new device session to change declared contracts", status=422)
             if previous and previous["status"] == "online" and not same and self.on_session_loss:
                 self.on_session_loss(previous, "session_replaced")
             epoch = previous["connection_epoch"] if same else (previous["connection_epoch"] + 1 if previous else 1)
@@ -79,15 +98,26 @@ class Registry:
         self.expire()
         with self.store.transaction():
             device = self.session(device_id, request)
-            updates = {item.name: item.model_dump(mode="json") for item in request.capabilities}
+            updates = {item.name: item.model_dump(mode="json", exclude_none=True) for item in request.capabilities}
             self._check_capabilities(set(updates), [c["name"] for c in device["capabilities"]])
-            caps = [updates.get(c["name"], c) for c in device["capabilities"]]
+            caps = []
+            for cap in device["capabilities"]:
+                update = updates.get(cap["name"], {})
+                for field in ("input_schema", "output_schema"):
+                    if field in update and packed(update[field]) != packed(cap.get(field)):
+                        raise Problem("INVALID_ARGUMENT", "Heartbeat cannot change declared contracts", status=422)
+                caps.append({**cap, **update})
             if caps != device["capabilities"]:
                 self.store.db.execute("UPDATE devices SET capabilities=? WHERE device_id=?", (packed(caps), device_id))
                 self.store.bump_registry()
                 self.store.event("capability.health_changed", device_id=device_id)
             self.touch(device_id)
         return {"ok": True}
+
+    @staticmethod
+    def _declared_schemas(capabilities):
+        return {c["name"]: (c.get("input_schema"), c.get("output_schema"))
+                for c in capabilities if c["name"] not in BUILTIN_CAPABILITIES}
 
     def expire(self) -> None:
         cutoff = monotonic() - self.settings.offline_ms / 1000
@@ -109,10 +139,10 @@ class Registry:
 
     def busy(self, device_id: str, epoch: int) -> set[str]:
         ops = self.store.rows(
-            "SELECT capability FROM operations WHERE device_id=? AND connection_epoch=? AND state IN ('accepted','running','unknown')",
+            "SELECT capability,arguments FROM operations WHERE device_id=? AND connection_epoch=? AND state IN ('accepted','running','unknown')",
             (device_id, epoch),
         )
-        taken = {resource(op["capability"]) for op in ops}
+        taken = {resource for op in ops for resource in resources(op["capability"], op["arguments"])}
         if self.store.one("SELECT 1 FROM interactions WHERE target_device_id=? AND state='pending'", (device_id,)):
             taken.add("display")
         return taken
@@ -128,6 +158,13 @@ class Registry:
             caps = [c for c in device["capabilities"] if c["name"] != "ui.clear.v1"]
             if request.capability and not any(c["name"] == request.capability for c in caps):
                 continue
+            for cap in caps:
+                name = cap["name"]
+                if name in INFERENCE:
+                    cap.update(input_schema=COMMAND_ARGUMENTS[name].json_schema(),
+                               output_schema=INFERENCE_RESULTS[name].model_json_schema())
+                elif name not in BUILTIN_CAPABILITIES:
+                    cap["declared_by_device"] = True
             device.update(schema_version=1, capabilities=caps,
                           busy_resources=sorted(self.busy(device["device_id"], device["connection_epoch"])))
             visible.append(device)

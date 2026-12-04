@@ -1,4 +1,4 @@
-"""Shared wire contracts for README §§6–11. All device and MCP inputs are closed."""
+"""Shared wire contracts for README §§6–11."""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -29,7 +29,15 @@ Timestamp = Annotated[AwareDatetime, Field(strict=False)]
 BootId = Annotated[str, AfterValidator(lambda value: str(UUID(value))), Field(json_schema_extra={"format": "uuid"})]
 View = Literal["front", "side", "back"]
 Mode = Literal["physical", "simulation"]
-CapabilityName = Literal["vision.capture.v1", "ui.display.v1", "ui.prompt.v1", "ui.clear.v1"]
+CapabilityName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\.v[1-9][0-9]*$", max_length=128)]
+CAPTURE = "vision.capture.v1"
+DETECT = "vision.detect.v1"
+OCR = "vision.ocr.v1"
+INFERENCE = (DETECT, OCR)
+DISPLAY = "ui.display.v1"
+PROMPT = "ui.prompt.v1"
+CLEAR = "ui.clear.v1"
+BUILTIN_CAPABILITIES = {CAPTURE, *INFERENCE, DISPLAY, PROMPT, CLEAR}
 MissionState = Literal["active", "paused", "awaiting_approval", "completed", "cancelled"]
 OperationState = Literal["accepted", "running", "succeeded", "failed", "unknown", "cancelled"]
 InteractionState = Literal["pending", "responded", "cancelled", "expired"]
@@ -40,10 +48,12 @@ class Capability(Contract):
     name: CapabilityName
     health: Literal["ready", "unavailable"]
     properties: Properties = Field(default_factory=dict)
+    input_schema: dict[str, JsonValue] | bool | None = None
+    output_schema: dict[str, JsonValue] | bool | None = None
 
 
 class Capabilities(Contract):
-    capabilities: Annotated[list[Capability], Field(max_length=4)]
+    capabilities: Annotated[list[Capability], Field(max_length=64)]
 
     @model_validator(mode="after")
     def unique_names(self) -> Self:
@@ -97,6 +107,18 @@ class Choice(Contract):
 
 class CaptureArgs(Contract):
     target_view: View
+
+
+class FrameArgs(Contract):
+    source: Literal["frame"]
+
+
+class EvidenceArgs(Contract):
+    source: Literal["evidence"]
+    evidence_id: Id
+
+
+InferenceArgs = Annotated[FrameArgs | EvidenceArgs, Field(discriminator="source")]
 
 
 class DisplayArgs(Contract):
@@ -191,26 +213,30 @@ class Invoke(MissionAction):
     action: Literal["capability.invoke"]
     device_id: Id
     connection_epoch: Epoch
+    capability: CapabilityName
+    arguments: dict[str, JsonValue]
+
+    @model_validator(mode="after")
+    def check_arguments(self) -> Self:
+        if self.capability == CLEAR:
+            raise ValueError("ui.clear.v1 is internal")
+        validate_command_arguments(self.capability, self.arguments)
+        return self
 
 
-class Capture(Invoke):
-    capability: Literal["vision.capture.v1"]
-    arguments: CaptureArgs
+COMMAND_ARGUMENTS = {
+    CAPTURE: TypeAdapter(CaptureArgs), DETECT: TypeAdapter(InferenceArgs), OCR: TypeAdapter(InferenceArgs),
+    DISPLAY: TypeAdapter(DisplayArgs), PROMPT: TypeAdapter(PromptArgs), CLEAR: TypeAdapter(ClearArgs),
+}
 
 
-class Display(Invoke):
-    capability: Literal["ui.display.v1"]
-    arguments: DisplayArgs
+def validate_command_arguments(capability, arguments):
+    if capability in COMMAND_ARGUMENTS:
+        COMMAND_ARGUMENTS[capability].validate_python(arguments)
 
 
-class Prompt(Invoke):
-    capability: Literal["ui.prompt.v1"]
-    arguments: PromptArgs
-
-
-Invocable = Annotated[Capture | Display | Prompt, Field(discriminator="capability")]
 ExecuteInput = Annotated[
-    CreateMission | Note | Pause | Resume | Cancel | RequestApproval | CancelInteraction | Invocable,
+    CreateMission | Note | Pause | Resume | Cancel | RequestApproval | CancelInteraction | Invoke,
     Field(discriminator="action"),
 ]
 execute_input = TypeAdapter(ExecuteInput)
@@ -228,16 +254,13 @@ class Command(Session):
     mission_id: Id
     device_id: Id
     capability: CapabilityName
-    arguments: CaptureArgs | DisplayArgs | PromptArgs | ClearArgs
+    arguments: dict[str, JsonValue]
     execution_timeout_ms: Annotated[int, Field(gt=0)]
     interaction: InteractionDelivery | None = None
 
     @model_validator(mode="after")
     def check_delivery(self) -> Self:
-        expected = {"vision.capture.v1": CaptureArgs, "ui.display.v1": DisplayArgs,
-                    "ui.prompt.v1": PromptArgs, "ui.clear.v1": ClearArgs}
-        if not isinstance(self.arguments, expected[self.capability]):
-            raise ValueError("Command arguments do not match the capability")
+        validate_command_arguments(self.capability, self.arguments)
         if (self.capability == "ui.prompt.v1") != (self.interaction is not None):
             raise ValueError("Prompt commands require an interaction delivery")
         return self
@@ -262,6 +285,45 @@ class ClearResult(Contract):
     interaction_id: Id | None = None
 
 
+Score = Annotated[float, Field(ge=0, le=1)]
+Point = Annotated[list[int], Field(min_length=2, max_length=2)]
+
+
+class Detection(Contract):
+    label: Text
+    score: Score
+    x: int
+    y: int
+    w: Annotated[int, Field(ge=0)]
+    h: Annotated[int, Field(ge=0)]
+
+
+class OCRLine(Contract):
+    text: Annotated[str, Field(max_length=256)]
+    score: Score
+    box: Annotated[list[Point], Field(min_length=4, max_length=4)]
+
+
+class InferenceResult(Contract):
+    model: Id
+    width: Annotated[int, Field(ge=1, le=1280)]
+    height: Annotated[int, Field(ge=1, le=960)]
+    inference_ms: Annotated[float, Field(ge=0)]
+    truncated: bool
+
+
+class DetectionResult(InferenceResult):
+    boxes: Annotated[list[Detection], Field(max_length=100)]
+
+
+class OCRResult(InferenceResult):
+    lines: Annotated[list[OCRLine], Field(max_length=40)]
+
+
+INFERENCE_RESULTS = {DETECT: DetectionResult, OCR: OCRResult}
+display_result = TypeAdapter(DisplayResult | ClearResult)
+
+
 class ErrorDetail(Contract):
     code: Id
     message: Text
@@ -269,12 +331,13 @@ class ErrorDetail(Contract):
 
 
 class DeviceResult(Session):
-    result: DisplayResult | ClearResult | None = None
+    result: JsonValue = None
     error: ErrorDetail | None = None
 
     @model_validator(mode="after")
     def one_outcome(self) -> Self:
-        if (self.result is None) == (self.error is None):
+        has_result = "result" in self.model_fields_set
+        if (self.error is None and not has_result) or (self.error is not None and self.result is not None):
             raise ValueError("Supply exactly one of result or error")
         return self
 
@@ -337,7 +400,7 @@ class Operation(Session):
     mission_id: Id
     device_id: Id
     capability: CapabilityName
-    arguments: Properties
+    arguments: dict[str, JsonValue]
     idempotency_key: Id
     state: OperationState
     eligible_for_progress: bool

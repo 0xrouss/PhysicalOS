@@ -10,9 +10,7 @@
       "self_test": "capture_and_decode_jpeg",
       "resources": ["camera"],
       "properties": {"max_width": 640, "max_height": 480, "output_mime_types": ["image/jpeg"]}
-    }
-  ],
-  "local_tools": [
+    },
     {
       "name": "vision.detect.v1",
       "execution": "local",

@@ -10,8 +10,11 @@ from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING
 
-from .models import DeviceResult, ImageMetadata, Session, View
-from .registry import Registry, resource
+from pydantic import ValidationError
+
+from .capability_schema import validate_instance
+from .models import BUILTIN_CAPABILITIES, CLEAR, INFERENCE, INFERENCE_RESULTS, PROMPT, DeviceResult, ImageMetadata, Session, View, display_result
+from .registry import Registry, resources
 from .storage import CAMERA, Problem, Settings, Storage, new_id, packed, utc_now
 
 
@@ -91,11 +94,18 @@ class Operations:
         if device["status"] != "online":
             raise Problem("DEVICE_OFFLINE", "Device is offline", True)
         cap = next((item for item in device["capabilities"] if item["name"] == capability), None)
+        if cap is None and capability not in BUILTIN_CAPABILITIES:
+            raise Problem("UNSUPPORTED_CAPABILITY", "This device has not declared the capability", status=422)
         if cap is None or cap["health"] != "ready":
             raise Problem("CAPABILITY_UNAVAILABLE", "Capability is unavailable", True)
-        if capability == CAMERA and mission["mode"] == "physical" and device["simulated"]:
-            raise Problem("NO_VALID_EVIDENCE", "A physical mission requires a physical capture")
-        if capability != "ui.clear.v1" and resource(capability) in self.registry.busy(device_id, device["connection_epoch"]):
+        if capability not in BUILTIN_CAPABILITIES:
+            validate_instance(cap["input_schema"], arguments, "arguments")
+        if capability in (CAMERA, *INFERENCE) and mission["mode"] == "physical" and device["simulated"]:
+            message = "A physical mission requires a physical capture" if capability == CAMERA else "Inference requires a physical camera in this mission"
+            raise Problem("NO_VALID_EVIDENCE", message)
+        if capability in INFERENCE and arguments["source"] == "evidence":
+            self.evidence_path(mission["mission_id"], arguments["evidence_id"], mission["mode"])
+        if capability != CLEAR and resources(capability, arguments) & self.registry.busy(device_id, device["connection_epoch"]):
             raise Problem("DEVICE_BUSY", "Device resource is reserved", True)
         op_id = new_id("op")
         self.store.insert("operations", operation_id=op_id, mission_id=mission["mission_id"], device_id=device_id,
@@ -148,10 +158,9 @@ class Operations:
                 mission = self.store.one("SELECT status FROM missions WHERE mission_id=?", (op["mission_id"],))
                 prompt = self.store.one("SELECT * FROM interactions WHERE display_operation_id=?", (op["operation_id"],))
                 cap = op["capability"]
-                if cap == "ui.clear.v1" and self.store.one(
-                    """SELECT 1 FROM operations WHERE device_id=? AND connection_epoch=?
-                       AND state IN ('running','unknown') AND capability!='vision.capture.v1'""",
-                    (device_id, session.connection_epoch),
+                if cap == CLEAR and self.store.one(
+                    """SELECT 1 FROM operations WHERE device_id=? AND connection_epoch=? AND state IN ('running','unknown')
+                       AND capability IN ('ui.display.v1','ui.prompt.v1','ui.clear.v1')""", (device_id, session.connection_epoch)
                 ):
                     continue
                 expected = "awaiting_approval" if prompt and prompt["kind"] == "approval" else "active"
@@ -163,7 +172,7 @@ class Operations:
                     if self.on_presentation_failure:
                         self.on_presentation_failure(op, "presentation_unavailable")
                     continue
-                timeout = self.settings.capture_ms if cap == CAMERA else self.settings.display_ms
+                timeout = self.settings.display_ms if cap in {"ui.display.v1", PROMPT, CLEAR} else self.settings.capture_ms
                 self.store.db.execute("UPDATE operations SET state='running', dispatched_at=?, deadline_at=? WHERE operation_id=?",
                                       (utc_now(), utc_now(timeout), op["operation_id"]))
                 self.store.event("operation.dispatched", mission_id=op["mission_id"], device_id=device_id, operation_id=op["operation_id"])
@@ -192,6 +201,24 @@ class Operations:
             self.store.db.execute("UPDATE operations SET acknowledged_at=coalesce(acknowledged_at,?) WHERE operation_id=?", (utc_now(), op_id))
         return {"ok": True, "operation_id": op_id}
 
+    def evidence_path(self, mission_id: str, evidence_id: str, mode: str) -> Path:
+        evidence = self.store.one("SELECT * FROM evidences WHERE evidence_id=? AND mission_id=?", (evidence_id, mission_id))
+        if evidence is None or (mode == "physical" and evidence["simulated"]):
+            raise Problem("NO_VALID_EVIDENCE", "Evidence is unavailable in this mission", status=404)
+        path = self.store.files / evidence["storage_path"]
+        if not path.is_file():
+            raise Problem("NO_VALID_EVIDENCE", "Evidence file is missing", status=404)
+        return path
+
+    def input_image(self, device_id: str, op_id: str, session: Session) -> Path:
+        self.registry.expire()
+        self.expire()
+        op = self.delivery(device_id, op_id, session)
+        if op["capability"] not in INFERENCE or op["arguments"]["source"] != "evidence" or op["state"] not in {"running", "unknown"}:
+            raise Problem("INVALID_ARGUMENT", "Operation does not accept an input image", status=422)
+        mission = self.store.one("SELECT mode FROM missions WHERE mission_id=?", (op["mission_id"],))
+        return self.evidence_path(op["mission_id"], op["arguments"]["evidence_id"], mission["mode"])
+
     @staticmethod
     def previous(op: dict, digest: str) -> dict | None:
         if op["completion_hash"] is None:
@@ -205,9 +232,28 @@ class Operations:
     def result(self, device_id: str, op_id: str, body: DeviceResult) -> dict:
         self.registry.expire()
         self.expire()
-        digest = hashlib.sha256(packed(body.model_dump(mode="json")).encode()).hexdigest()
         with self.store.transaction():
             op = self.delivery(device_id, op_id, body)
+            capability = op["capability"]
+            result = body.result
+            payload = body.model_dump(mode="json")
+            if body.error is None:
+                try:
+                    if capability == CAMERA:
+                        # Preserve the legacy typed result envelope even though JPEGs complete captures.
+                        display_result.validate_python(result)
+                    elif capability in INFERENCE:
+                        result = INFERENCE_RESULTS[capability].model_validate(result).model_dump(mode="json")
+                    elif capability in BUILTIN_CAPABILITIES:
+                        typed = display_result.validate_python(result)
+                        payload["result"] = typed.model_dump(mode="json")
+                        result = typed.model_dump(exclude_none=True)
+                except ValidationError as error:
+                    raise Problem("INVALID_ARGUMENT", "Result does not match the capability contract", status=422) from error
+            try:
+                digest = hashlib.sha256(packed(payload).encode()).hexdigest()
+            except ValueError as error:
+                raise Problem("INVALID_ARGUMENT", "Result must contain finite JSON values", status=422) from error
             self.registry.touch(device_id)
             previous = self.previous(op, digest)
             if previous is not None:
@@ -218,17 +264,24 @@ class Operations:
                 if self.on_presentation_failure:
                     self.on_presentation_failure(op, "device_error")
                 return response
-            if op["capability"] == CAMERA:
+            if capability == CAMERA:
                 raise Problem("NO_VALID_EVIDENCE", "Complete a capture by uploading its JPEG", status=422)
-            result = body.result.model_dump(exclude_none=True)
-            if op["capability"] == "ui.prompt.v1":
+            if capability not in BUILTIN_CAPABILITIES or capability in INFERENCE:
+                device = self.registry.device(device_id)
+                if capability not in BUILTIN_CAPABILITIES:
+                    cap = next(c for c in device["capabilities"] if c["name"] == capability)
+                    validate_instance(cap["output_schema"], result, "result")
+                response.update(result=result, simulated=device["simulated"])
+                self.transition(op, "succeeded", result=response, digest=digest)
+                return response
+            if capability == PROMPT:
                 interaction = self.store.one("SELECT * FROM interactions WHERE display_operation_id=?", (op_id,))
                 if not interaction or not result.get("displayed") or result.get("interaction_id") != interaction["interaction_id"]:
                     raise Problem("STALE_INTERACTION", "Presentation does not match the prompt")
                 if interaction["state"] == "pending" and interaction["expires_at"] > utc_now():
                     self.store.db.execute("UPDATE interactions SET delivered_boot_id=?,delivered_connection_epoch=? WHERE display_operation_id=?",
                                           (body.boot_id, body.connection_epoch, op_id))
-            elif op["capability"] == "ui.clear.v1":
+            elif capability == CLEAR:
                 if result.get("interaction_id") != op["arguments"]["interaction_id"]:
                     raise Problem("STALE_INTERACTION", "Clear result refers to a different prompt")
             elif not result.get("displayed"):

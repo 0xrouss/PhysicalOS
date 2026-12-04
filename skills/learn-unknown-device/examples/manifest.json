@@ -10,5 +10,17 @@
   },
   "identity": "usb_serial",
   "deployment": "skills/learn-unknown-device/examples/serial_sensor.py",
-  "capabilities": []
+  "capabilities": [
+    {
+      "name": "env.temperature.v1",
+      "self_test": "parse_fixture_serial_frame",
+      "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+      "output_schema": {
+        "type": "object",
+        "properties": {"celsius": {"type": "number", "minimum": -40, "maximum": 125}},
+        "required": ["celsius"],
+        "additionalProperties": false
+      }
+    }
+  ]
 }
