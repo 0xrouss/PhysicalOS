@@ -1,23 +1,30 @@
 """Persistent per-resource dispatch and idempotent device completions."""
 
+from __future__ import annotations
+
 import asyncio
 from collections.abc import Callable
 import hashlib
 import os
 from pathlib import Path
 import tempfile
+from typing import TYPE_CHECKING
 
-from .models import DeviceResult, FrameInspection, ImageMetadata, Session
+from .models import DeviceResult, ImageMetadata, Session, View
 from .registry import Registry, resource
 from .storage import CAMERA, Problem, Settings, Storage, new_id, packed, utc_now
 
 
-def inspect_image(data: bytes, metadata: ImageMetadata) -> FrameInspection:
+if TYPE_CHECKING:
+    from .verification import Observation
+
+
+def inspect_image(data: bytes, metadata: ImageMetadata, target_view: View) -> Observation:
     from .missions import fixture_for
     fixture = fixture_for("three_faces_v1")
-    from .verification import Reason
+    from .verification import Observation, Reason
     try:
-        from .vision import ImageRejected, decode_jpeg, observe
+        from .vision import OBSERVERS, ImageRejected, decode_jpeg
     except ModuleNotFoundError as error:
         raise Problem("NO_VALID_EVIDENCE", "Install the image verification module", True, 503) from error
 
@@ -28,8 +35,13 @@ def inspect_image(data: bytes, metadata: ImageMetadata) -> FrameInspection:
         raise Problem(code, str(error), status=413 if code == "PAYLOAD_TOO_LARGE" else 422) from error
     if (decoded.width, decoded.height) != (metadata.width, metadata.height):
         raise Problem("NO_VALID_EVIDENCE", "JPEG dimensions disagree with metadata", status=422)
-    facts = observe(decoded, fixture.marker_dictionaries())
-    return FrameInspection.model_validate(facts.to_dict())
+    condition = fixture.condition(target_view)
+    if condition is None:
+        return Observation(width=decoded.width, height=decoded.height)
+    observer = OBSERVERS.get(condition["type"])
+    if observer is None:
+        raise Problem("NO_VALID_EVIDENCE", "The fixture has no observer for this view", status=422)
+    return observer.observe(decoded, condition)
 
 
 def save_file(folder: Path, name: str, data: bytes) -> Path:
@@ -50,7 +62,7 @@ class Operations:
     def __init__(self, store: Storage, registry: Registry, settings: Settings):
         self.store, self.registry, self.settings = store, registry, settings
         self.inspect = inspect_image
-        self.validate_view: Callable[[dict, dict, FrameInspection], dict] | None = None
+        self.validate_view: Callable[[dict, dict, Observation], dict] | None = None
         self.on_presentation_failure: Callable[[dict, str], None] | None = None
 
     def get(self, op_id: str) -> dict:
@@ -216,7 +228,7 @@ class Operations:
         previous = self.previous(op, digest)
         if previous is not None:
             return previous
-        inspection = await asyncio.to_thread(self.inspect, data, metadata)
+        inspection = await asyncio.to_thread(self.inspect, data, metadata, op["arguments"]["target_view"])
         evidence_id = new_id("ev")
         writer = asyncio.create_task(asyncio.to_thread(save_file, self.store.files, f"{evidence_id}.jpg", data))
         path = self.store.files / f"{evidence_id}.jpg"
@@ -234,7 +246,7 @@ class Operations:
                     raise Problem("IDEMPOTENCY_CONFLICT", "Frame sequence already belongs to another operation")
                 evidence = metadata.model_dump(mode="json", exclude={"schema_version"})
                 evidence.update(evidence_id=evidence_id, operation_id=op_id, mission_id=op["mission_id"], device_id=device_id,
-                                received_at=utc_now(), sha256=sha, storage_path=path.name, detected_markers=inspection.detected_markers,
+                                received_at=utc_now(), sha256=sha, storage_path=path.name, detected_markers=list(inspection.data.get("detected_markers", [])),
                                 target_view=op["arguments"]["target_view"], simulated=self.registry.device(device_id)["simulated"],
                                 validation={"accepted": False, "reason": "unverified"})
                 self.store.insert("evidences", **evidence)

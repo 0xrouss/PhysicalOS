@@ -167,18 +167,19 @@ class Missions:
         return dict(queued, interaction_id=identifier)
 
     def accept_view(self, operation, evidence, inspection):
-        from .verification import Observation, Reason, Verdict, evaluate_view
+        from .verification import Reason, Verdict, evaluate_view
         mission_id, target = operation["mission_id"], evidence["target_view"]
         mission = self.get(mission_id)
-        markers = tuple(inspection.detected_markers)
+        observed = {"detected_markers": evidence["detected_markers"]}
         if mission["mode"] == "physical" and evidence["simulated"]:
-            return Verdict(False, Reason.SIMULATED_NOT_ALLOWED, markers).to_validation()
+            return Verdict(False, Reason.SIMULATED_NOT_ALLOWED, observed).to_validation()
         if mission["status"] != "active" or not operation["eligible_for_progress"]:
-            return {"accepted": False, "reason": "operation_ineligible", "detected_markers": list(markers)}
+            return {"accepted": False, "reason": "operation_ineligible", **observed}
         rows = self.view_rows(mission_id)
-        verdict = evaluate_view(fixture_for(mission["fixture_id"]), target,
-                                Observation(markers, inspection.marker_dictionary, inspection.width, inspection.height),
-                                evidence["sha256"], {v["view"]: v["evidence_id"] for v in rows}, {v["sha256"] for v in rows})
+        verdict = evaluate_view(
+            fixture_for(mission["fixture_id"]), target, inspection, evidence["sha256"],
+            {view["view"]: view["evidence_id"] for view in rows}, {view["sha256"] for view in rows},
+        )
         if verdict.accepted:
             self.store.insert("mission_views", mission_id=mission_id, view=target,
                               evidence_id=evidence["evidence_id"], sha256=evidence["sha256"])
