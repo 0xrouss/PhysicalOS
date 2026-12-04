@@ -89,9 +89,7 @@ class Attachment:
                 capabilities = ", ".join(adapters.capabilities(self.probe.manifest))
                 log(name, f"{device_id} → capacidades declaradas: {capabilities}")
             if camera_test:
-                log(name, f"{device_id} → autoprueba JPEG superada → vision.capture.v1 ready")
-            if test := re.search(r"\bself-test (vision\.(?:detect|ocr)\.v1) passed\b", line):
-                log(name, f"{device_id} → autoprueba superada → {test[1]} ready")
+                log(name, f"{device_id} → autoprueba JPEG superada")
             if "already has a running adapter" in line:
                 log(name, f"{device_id} → sesión de despliegue previa activa")
             if "device request failed" in line or line.startswith("Device API "):

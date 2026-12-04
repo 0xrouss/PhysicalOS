@@ -873,7 +873,7 @@ uv run physical-os serve --profile physical --host 0.0.0.0
 
 En modo físico no se crean cámaras simuladas automáticamente. Si no hay hardware, se muestra un catálogo vacío de cámaras y un bloqueo explícito.
 
-En el Mac, prepara `discovery/.env` con las identidades provisionadas y arranca `python3 -m discovery` en otra terminal. El log sigue identificación, despliegue y registro. Las opciones para observar sin desplegar y probar la reconexión están en la [guía de descubrimiento USB](discovery/README.md).
+En el Mac, prepara `discovery/.env` con las identidades provisionadas y arranca `uv run --with mpremote==1.27.0 python -m discovery` en otra terminal. El log sigue identificación, despliegue y registro. Las opciones para observar sin desplegar y probar la reconexión están en la [guía de descubrimiento USB](discovery/README.md).
 
 Comandos de validación que deberá proporcionar el repositorio:
 

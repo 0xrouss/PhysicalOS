@@ -163,14 +163,7 @@ class Adapters:
         return Probe(manifest, {"repl": match[1].decode(), "module": "M5"}, device_id)
 
     def capabilities(self, manifest):
-        capabilities = manifest["capabilities"]
-        reference = manifest.get("capability_manifest")
-        if reference and (path := self.pinecone_root / reference).is_file():
-            upstream = json.loads(path.read_text())
-            if upstream["schema_version"] == 1 and upstream["adapter_kind"] == manifest["adapter_kind"]:
-                capabilities = upstream["capabilities"]
-        return [entry["name"] for entry in capabilities
-                if not entry.get("enable") or self.settings.get(entry["enable"]) == "1"]
+        return [entry["name"] for entry in manifest["capabilities"]]
 
     def launch(self, interface, probe, staging):
         device_id = probe.device_id
@@ -195,7 +188,6 @@ class Adapters:
                 "PINECONE_SSH_PORT": "22",
                 "PINECONE_REMOTE_PYTHON": self.settings.get("DISCOVERY_PINECONE_REMOTE_PYTHON") or "python3",
                 "PINECONE_START_HOST": "",
-                "PINECONE_LOCAL_AI": self.settings.get("PINECONE_LOCAL_AI") or "0",
             }
             profile.write_text("".join(f"{key}={value}\n" for key, value in config.items()))
             argv = [sys.executable, "-u", str(path), "--config", str(profile), "--interface", interface.name]
