@@ -28,6 +28,10 @@ def main():
     serve.add_argument("--profile", choices=["physical", "simulation"])
     serve.add_argument("--host")
     serve.add_argument("--port", type=int)
+    demo = commands.add_parser("demo", help="Run the server, simulated hardware and the signed-in console together.")
+    demo.add_argument("--port", type=int, default=8000)
+    demo.add_argument("--meshcat", action="store_true", help="Also show the simulated arm in MeshCat")
+    demo.add_argument("--no-browser", action="store_true", help="Do not open the console in a browser")
     sim = commands.add_parser("sim")
     sim.add_argument("device", choices=list(SIMULATORS))
     availability = sim.add_mutually_exclusive_group()
@@ -43,6 +47,15 @@ def main():
             init_config()
             Settings.load()
             print("Local credentials are ready in .env and the configured device credentials file.")
+            return
+        if args.command == "demo":
+            root = Path(__file__).resolve().parents[2]
+            if not (root / "adapters" / "sim" / "__main__.py").is_file():
+                parser.error("demo runs from a PhysicalOS source checkout")
+            sys.path.insert(0, str(root))
+            from adapters.sim.__main__ import main as simulate
+            simulate(["--port", str(args.port), *(["--meshcat"] if args.meshcat else []),
+                      *([] if args.no_browser else ["--open"])])
             return
         if args.command == "serve":
             settings = Settings.load(args.profile, args.host, args.port)

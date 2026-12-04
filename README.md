@@ -279,7 +279,7 @@ Esto permite que la cámara del M5 funcione mientras hay una petición humana en
 
 `Evidence` contiene `evidence_id`, `mission_id`, `operation_id`, `device_id`, `boot_id`, `connection_epoch`, `frame_seq`, `captured_at_device`, `received_at`, `sha256`, `mime_type`, `width`, `height`, `storage_path`, `detected_markers`, `target_view`, `validation`, `simulated`.
 
-`Event` contiene `event_id` entero creciente, `type`, `mission_id` opcional, `device_id` opcional, `operation_id` opcional, `created_at` y `payload` compacto. Ejemplos: `device.joined`, `device.offline`, `capability.health_changed`, `operation.succeeded`, `operation.unknown`, `view.accepted`, `interaction.responded`, `mission.completed`, `agent.note`.
+`Event` contiene `event_id` entero creciente, `type`, `mission_id` opcional, `device_id` opcional, `operation_id` opcional, `created_at` y `payload` compacto. Ejemplos: `device.joined`, `device.offline`, `capability.health_changed`, `capability.properties_changed` (sólo cambian `properties`, como la telemetría articular), `operation.succeeded`, `operation.unknown`, `view.accepted`, `interaction.responded`, `mission.completed`, `agent.note`.
 
 Los heartbeats correctos no generan eventos de UI uno por uno. Se publican cambios de estado relevantes. El cursor de eventos sirve para continuar lecturas; no sustituye al snapshot persistente de la misión.
 
@@ -782,7 +782,8 @@ La vista técnica secundaria puede enseñar `device_id`, época, operación, lat
 | `GET /api/operator/stream` | SSE: un mensaje `change` por cada lote de eventos del journal y keepalive cada 10 s. Admite `after_event_id`. |
 | `GET /api/operator/evidence/{evidence_id}` | Bytes de una imagen con autorización de operador. |
 | `POST /api/operator/control` | `create`, `pause`, `resume`, `cancel`, `request_approval` (con `device_id`) o `note`, con clave idempotente. |
-| `POST /api/operator/invoke` | Ejecuta a mano una capacidad (`device_id`, `capability`, `arguments`, `idempotency_key`). Abre una misión de consola si no hay ninguna abierta. |
+| `POST /api/operator/invoke` | Ejecuta a mano una capacidad (`device_id`, `capability`, `arguments`, `idempotency_key`). Abre una misión de consola si no hay ninguna abierta. Un `mission.create` de MCP cancela esa misión de consola con motivo `superseded_by_agent`. |
+| `POST /api/console/login` | Cambia el código de un solo uso de `physical-os demo` (`{"code"}`) por el token de operador. Caduca a los dos minutos. Solo loopback. |
 | `POST /api/discovery/report` | Etapa de discovery solo para mostrar: `connected`, `identified`, `deploying`, `deployed`, `registered`, `capabilities`, `unknown`, `error` o `disconnected`. Solo loopback. |
 
 Las rutas `/api/operator/*` exigen el token de operador desde loopback. Las acciones manuales pasan por `Missions.execute` con el cliente `operator`, con las mismas validaciones, idempotencia y reservas que MCP. La consola etiqueta cada operación como `agent` (MCP), `voice` (clave MCP con prefijo `voice:`), `operator` o `system`. Los eventos `discovery.*` y `voice.*` se guardan en el journal y no aparecen en `physical_status` de una misión. El [README de la consola](src/physical_os/operator_assets/README.md) describe la pantalla.
@@ -916,7 +917,16 @@ Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando
 
 ### Consola en vivo para la demo
 
-`uv run physical-os` sirve MCP, la API de dispositivos y la consola en `http://127.0.0.1:8000/`. Pega el token de `uv run physical-os token`. La pantalla muestra cada dispositivo con estado, época, transporte, datos y todas sus capacidades, el registro de acciones con resultados (fotos, cajas de detección, texto OCR, articulaciones), el brazo reBot sobre el URDF oficial, la transcripción de voz y la aprobación humana. Cada capacidad tiene un botón para lanzarla a mano. Sin hardware, `uv run python -m adapters.sim` arranca la misma consola con dispositivos simulados. [Guía de la consola](src/physical_os/operator_assets/README.md)
+Sin hardware, un solo comando arranca el servidor, el simulador y la consola con la sesión ya iniciada:
+
+```sh
+uv run python -m adapters.seeed_arm.sdk_setup   # una vez: SDK DM fijado en ~/.cache/physical-os
+uv run physical-os demo                         # --port, --meshcat, --no-browser
+```
+
+El navegador recibe un código de un solo uso en el fragmento de la URL, que caduca a los dos minutos, y lo cambia por el token de operador. El brazo `rebot-arm-01` es el adaptador `adapters/seeed_arm` con el modelo cinemático DM y sus 13 capacidades. Sin el SDK, la demo arranca sin el brazo y lo indica en la terminal.
+
+Con hardware, `uv run physical-os` sirve MCP, la API de dispositivos y la consola en `http://127.0.0.1:8000/`. Pega el token de `uv run physical-os token`. La pantalla muestra cada dispositivo con estado, época, transporte, datos y todas sus capacidades, el registro de acciones con resultados (fotos, cajas de detección, texto OCR, articulaciones), el brazo reBot sobre el URDF oficial animado con la telemetría del heartbeat, la transcripción de voz y la aprobación humana. Cada capacidad tiene un botón para lanzarla a mano. Las acciones manuales abren una misión de consola; cuando OpenClaw crea su misión, el servidor cancela esa sesión de consola (`superseded_by_agent`) en lugar de responder `MISSION_BUSY`. [Guía de la consola](src/physical_os/operator_assets/README.md)
 
 ### Aprender un dispositivo USB desconocido
 
