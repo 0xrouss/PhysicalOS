@@ -36,10 +36,14 @@ def output(argv, timeout=5):
                           timeout=timeout, check=True).stdout
 
 
-def usb_snapshot():
-    tree = plistlib.loads(output(
+def usb_tree():
+    return plistlib.loads(output(
         ["/usr/sbin/ioreg", "-a", "-l", "-w", "0", "-r", "-c", "IOUSBHostDevice", "-d", "12"]
     ))
+
+
+def usb_snapshot():
+    tree = usb_tree()
     found = {}
 
     def walk(rows, usb=None):
