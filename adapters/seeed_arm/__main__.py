@@ -1,4 +1,4 @@
-"""Publish Seeed Studio reBot B601-DM status and passive telemetry in PhysicalOS."""
+"""Publish Seeed Studio reBot B601-DM status and telemetry in PhysicalOS."""
 
 import argparse
 import asyncio
@@ -16,6 +16,7 @@ import httpx
 
 from physical_os.models import Command, Registration
 
+from . import active_can
 from .pcan import USB_CHANNELS, reader as pcan_reader
 from .telemetry import CAPABILITY as TELEMETRY
 from .telemetry import OUTPUT_SCHEMA as TELEMETRY_OUTPUT_SCHEMA, simulated_telemetry
@@ -57,11 +58,11 @@ async def post(client, route, body):
     return response.json()
 
 
-def telemetry_capability(bridge):
-    return {"name": TELEMETRY, "health": "ready" if bridge == "connected" else "unavailable"}
+def telemetry_capability(bridge, name):
+    return {"name": name, "health": "ready" if bridge == "connected" else "unavailable"}
 
 
-async def poll(client, path, registration, session, probe, telemetry):
+async def poll(client, path, registration, session, probe, telemetry, telemetry_name):
     command = (await post(client, path + "/poll", session))["command"]
     if command is None:
         return
@@ -69,7 +70,7 @@ async def poll(client, path, registration, session, probe, telemetry):
     if (command.device_id != registration.device_id or command.boot_id != registration.boot_id
             or command.connection_epoch != registration.connection_epoch
             or command.arguments
-            or (command.capability != CAPABILITY and (command.capability != TELEMETRY or telemetry is None))):
+            or (command.capability != CAPABILITY and (command.capability != telemetry_name or telemetry is None))):
         raise ValueError("Unexpected arm adapter command")
 
     operation = f"{path}/operations/{quote(command.operation_id, safe='')}"
@@ -80,14 +81,14 @@ async def poll(client, path, registration, session, probe, telemetry):
         failure = ("USB_INVENTORY_UNAVAILABLE", "macOS USB inventory is unavailable")
     else:
         result = await read_status(telemetry) if status == "connected" else None
-        failure = ("CAN_TELEMETRY_UNAVAILABLE", "The read-only CAN channel is unavailable")
+        failure = ("CAN_TELEMETRY_UNAVAILABLE", "The CAN telemetry channel is unavailable")
     outcome = {"result": result} if result is not None else {"error": {
         "code": failure[0], "message": failure[1], "retryable": True,
     }}
     await post(client, operation + "/result", {**session, **outcome})
 
 
-async def run(client, probe, *, device_id, simulated, telemetry=None):
+async def run(client, probe, *, device_id, simulated, telemetry=None, telemetry_name=TELEMETRY):
     if not DEVICE_ID.fullmatch(device_id):
         raise ValueError("Use a provisioned lower-case device ID")
 
@@ -103,8 +104,9 @@ async def run(client, probe, *, device_id, simulated, telemetry=None):
         "capabilities": [{**capability(None), **CAPABILITY_CONTRACT}],
     }
     if telemetry is not None:
+        schema = active_can.OUTPUT_SCHEMA if telemetry_name == active_can.CAPABILITY else TELEMETRY_OUTPUT_SCHEMA
         request["capabilities"].append({
-            **telemetry_capability(None), "input_schema": INPUT_SCHEMA, "output_schema": TELEMETRY_OUTPUT_SCHEMA,
+            **telemetry_capability(None, telemetry_name), "input_schema": INPUT_SCHEMA, "output_schema": schema,
         })
     registration = None
     while True:
@@ -122,11 +124,11 @@ async def run(client, probe, *, device_id, simulated, telemetry=None):
                 status = await read_status(probe)
                 caps = [capability(status)]
                 if telemetry is not None:
-                    caps.append(telemetry_capability(status))
+                    caps.append(telemetry_capability(status, telemetry_name))
                 await post(client, path + "/heartbeat", {**session, "capabilities": caps})
                 next_heartbeat = monotonic() + registration.heartbeat_interval_ms / 1000
             if monotonic() >= next_poll:
-                await poll(client, path, registration, session, probe, telemetry)
+                await poll(client, path, registration, session, probe, telemetry, telemetry_name)
                 next_poll = monotonic() + registration.poll_interval_ms / 1000
             await asyncio.sleep(max(0, min(next_heartbeat, next_poll) - monotonic()))
         except httpx.RequestError:
@@ -146,6 +148,7 @@ async def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--simulate", action="store_true", help="Use simulated bridge status and telemetry")
     mode.add_argument("--pcan-channel", choices=USB_CHANNELS, help="Read telemetry on a USB-CAN channel in listen-only mode")
+    mode.add_argument("--motorbridge-channel", choices=USB_CHANNELS, help="Request telemetry with MotorBridge")
     parser.add_argument("--usb-location", type=lambda value: int(value, 16), help="Select a macOS USB location in hex")
     args = parser.parse_args()
     if not args.simulate and sys.platform != "darwin":
@@ -159,8 +162,12 @@ async def main():
 
     try:
         telemetry = simulated_telemetry if args.simulate else None
+        telemetry_name = TELEMETRY
         if args.pcan_channel:
             telemetry = pcan_reader(args.pcan_channel)
+        if args.motorbridge_channel:
+            telemetry = active_can.MotorBridge(args.motorbridge_channel).read
+            telemetry_name = active_can.CAPABILITY
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
             headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},
@@ -168,7 +175,7 @@ async def main():
             timeout=3.0,
         ) as client:
             await run(client, probe, device_id=os.environ["PHYSICAL_OS_DEVICE_ID"],
-                      simulated=args.simulate, telemetry=telemetry)
+                      simulated=args.simulate, telemetry=telemetry, telemetry_name=telemetry_name)
     except KeyError as error:
         parser.exit(1, f"Missing environment variable {error}\n")
     except httpx.HTTPStatusError as error:
