@@ -241,3 +241,12 @@ def test_factory_gripper_step_holds_all_arm_axes_and_restores_watchdog(monkeypat
     assert set(motors) in energized
     assert all(not motor.enabled and motor.mode == 2 for motor in motors.values())
     assert motors[7].watchdog == 0
+
+
+@pytest.mark.parametrize("speed", [0.0, 0.3, float("nan")])
+def test_factory_motion_rejects_invalid_local_speed(monkeypatch, speed):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.seeed_arm.motion import Motion
+
+    with pytest.raises(ValueError, match="loaded-axis speed"):
+        Motion(None, 0.0, factory_loaded_speed=speed)
