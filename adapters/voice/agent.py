@@ -73,12 +73,21 @@ class ToolError(Exception):
 class PhysicalError(ToolError):
     """PhysicalOS rejected a call; another agent would hit the same refusal."""
 
+    def __init__(self, code, detail=None):
+        super().__init__(code)
+        self.code = code
+        self.detail = detail or {}
+
+
+VOICE_GOAL = "Voice turn: "
+
 
 async def call(session, name, **arguments):
     result = await session.call_tool(name, arguments)
     body = result.structured_content or {}
     if result.is_error or not body.get("ok"):
-        raise PhysicalError(body.get("error", {}).get("code", name))
+        error = body.get("error", {})
+        raise PhysicalError(error.get("code", name), error)
     return body
 
 
@@ -335,10 +344,10 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
                 "Inventory: " + json.dumps(inventory, separators=(",", ":")))
     else:
         templates = {
-            "photo": ("vision.capture.v1", {"target_view": "front"}),
-            "scene": ("vision.detect.v1", {"source": "frame"}),
-            "move left": ("arm.nudge.v1", {"direction": "left", "cm": 1}),
-            "open gripper": ("arm.gripper.v1", {"action": "open"}),
+            "take a photo (haz una foto)": ("vision.capture.v1", {"target_view": "front"}),
+            "describe the scene (qué ves, what do you see)": ("vision.detect.v1", {"source": "frame"}),
+            "move the arm (mueve el brazo a la izquierda)": ("arm.nudge.v1", {"direction": "left", "cm": 1}),
+            "open the gripper (abre la pinza)": ("arm.gripper.v1", {"action": "open"}),
         }
         options = {
             intent: [

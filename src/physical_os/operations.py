@@ -105,12 +105,14 @@ class Operations:
             validate_instance(cap["input_schema"], arguments, "arguments")
         if capability in (CAMERA, *INFERENCE) and mission["mode"] == "physical" and device["simulated"]:
             message = "A physical mission requires a physical capture" if capability == CAMERA else "Inference requires a physical camera in this mission"
-            raise Problem("NO_VALID_EVIDENCE", message)
+            raise Problem("NO_VALID_EVIDENCE", f"{message}: {device_id} is simulated and {mission['mission_id']} is physical. "
+                          "Use a physical provider, or cancel this mission and create one with mode=simulation.")
         if capability in INFERENCE and arguments["source"] == "evidence":
             self.evidence_path(mission["mission_id"], arguments["evidence_id"], mission["mode"])
         is_rebot = device["adapter_kind"] == "seeed_b601_dm"
         if is_rebot and device["simulated"] != (mission["mode"] == "simulation"):
-            raise Problem("NO_VALID_EVIDENCE", "The reBot and mission must use the same execution mode")
+            raise Problem("NO_VALID_EVIDENCE", f"The reBot and mission must use the same execution mode: {device_id} is "
+                          f"{'simulated' if device['simulated'] else 'physical'} and {mission['mission_id']} is {mission['mode']}.")
         busy = self.registry.busy(device_id, device["connection_epoch"])
         if is_rebot and capability == REBOT_STOP:
             # An interrupt may enter while the arm command owns the device.

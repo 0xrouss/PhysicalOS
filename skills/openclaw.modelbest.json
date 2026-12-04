@@ -1,0 +1,122 @@
+{
+  "agents": {
+    "defaults": {
+      "model": "modelbest/MiniCPM5-15B-A2.5B",
+      "thinkingDefault": "off",
+      "timeoutSeconds": 180,
+      "models": {
+        "modelbest/MiniCPM5-15B-A2.5B": {
+          "params": {
+            "extra_body": {
+              "chat_template_kwargs": {
+                "enable_thinking": false
+              }
+            }
+          }
+        },
+        "modelbest/MiniCPM-V-4.7-35B-A3B": {
+          "params": {
+            "extra_body": {
+              "chat_template_kwargs": {
+                "enable_thinking": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "models": {
+    "providers": {
+      "modelbest": {
+        "baseUrl": "https://api.modelbest.cn/v1",
+        "api": "openai-completions",
+        "apiKey": "${MODELBEST_API_KEY}",
+        "models": [
+          {
+            "id": "MiniCPM5-15B-A2.5B",
+            "name": "MiniCPM5 15B A2.5B",
+            "input": [
+              "text"
+            ],
+            "contextWindow": 131072,
+            "maxTokens": 2048,
+            "compat": {
+              "supportsTools": true,
+              "maxTokensField": "max_tokens",
+              "supportsUsageInStreaming": false
+            },
+            "reasoning": false
+          },
+          {
+            "id": "MiniCPM-V-4.7-35B-A3B",
+            "name": "MiniCPM-V 4.7 35B A3B",
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 131072,
+            "maxTokens": 2048,
+            "compat": {
+              "supportsTools": true,
+              "maxTokensField": "max_tokens",
+              "supportsUsageInStreaming": false
+            },
+            "reasoning": false
+          }
+        ]
+      }
+    }
+  },
+  "tools": {
+    "allow": [
+      "physical_os__*",
+      "skills_search",
+      "skills_read",
+      "read",
+      "write",
+      "edit",
+      "ls",
+      "exec",
+      "process",
+      "view_image",
+      "web_fetch"
+    ],
+    "toolSearch": false
+  },
+  "mcp": {
+    "servers": {
+      "physical_os": {
+        "url": "${PHYSICAL_OS_MCP_URL}",
+        "transport": "streamable-http",
+        "headers": {
+          "Authorization": "Bearer ${PHYSICAL_OS_MCP_TOKEN}"
+        },
+        "toolFilter": {
+          "include": [
+            "physical_list",
+            "physical_execute",
+            "physical_status"
+          ]
+        }
+      }
+    }
+  },
+  "plugins": {
+    "load": {
+      "paths": [
+        "${PHYSICAL_OS_OPENCLAW_COMPAT_PLUGIN}"
+      ]
+    },
+    "entries": {
+      "physicalos-modelbest-compat": {
+        "enabled": true,
+        "hooks": {
+          "allowModelRequest": true,
+          "allowConversationAccess": true,
+          "allowPromptModification": true
+        }
+      }
+    }
+  }
+}

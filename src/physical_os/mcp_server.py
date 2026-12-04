@@ -107,7 +107,15 @@ async def status(runtime, request: StatusInput):
     }, media
 
 
-def validation_message(error):
+def allowed_fields(action):
+    """Fields of one physical_execute action, for models that copy fields from other actions."""
+    for variant in execute_input.json_schema()["$defs"].values():
+        if variant.get("properties", {}).get("action", {}).get("const") == action:
+            return list(variant["properties"])
+    return None
+
+
+def validation_message(error, action=None):
     messages = []
     for detail in error.errors(include_url=False, include_input=False, include_context=False)[:4]:
         path = ".".join(str(part) for part in detail["loc"])
@@ -117,7 +125,11 @@ def validation_message(error):
             messages.append(f"{path} is not allowed for this action")
         else:
             messages.append(f"{path} has an invalid value. {detail['msg']}" if path else detail["msg"])
-    return ". ".join(messages)[:500]
+    text = ". ".join(messages)
+    fields = allowed_fields(action) if any(d["type"] in {"extra_forbidden", "missing"} for d in error.errors()) else None
+    if fields:
+        text = f"{action} accepts exactly these fields: {', '.join(fields)}. {text}"
+    return text[:500]
 
 
 def build_mcp(runtime):
@@ -129,7 +141,8 @@ def build_mcp(runtime):
             name="physical_execute",
             description="Use flat fields action and idempotency_key for every request. "
                         "mission.create requires template_id=document_three_views, fixture_id=three_faces_v1, goal_text and mode. "
-                        "capability.invoke requires mission_id, device_id, connection_epoch, capability and arguments. "
+                        "capability.invoke requires device_id, connection_epoch, capability and arguments; without mission_id "
+                        "it joins the open mission or opens a quick-actions mission that mission.create later replaces. "
                         "vision.capture.v1 arguments are {target_view: front, side or back}. "
                         "ui.display.v1 arguments are {text}. ui.prompt.v1 arguments are {prompt, choices: [{id, label}]}. "
                         "For other capabilities, read the selected provider's input_schema from physical_list. "
@@ -158,13 +171,18 @@ def build_mcp(runtime):
             elif params.name == "physical_execute":
                 if args.get("action") == "capability.invoke" and args.get("capability") == CLEAR:
                     raise Problem("UNSUPPORTED_CAPABILITY", "Choose an agent-invocable capability", status=422)
+                if (args.get("action") == "capability.invoke" and not args.get("mission_id")
+                        and isinstance(args.get("device_id"), str) and isinstance(args.get("idempotency_key"), str)):
+                    # Small models invoke first and open a mission later; join the open one or a quick-actions one.
+                    args = {**args, "mission_id": runtime().missions.quick_mission(args["device_id"], args["idempotency_key"])}
                 result = runtime().missions.execute(execute_input.validate_python(args))
             elif params.name == "physical_status":
                 result, media = await status(runtime(), StatusInput.model_validate(args))
             else:
                 raise Problem("INVALID_ARGUMENT", "Unknown tool", status=422)
         except ValidationError as error:
-            result = Problem("INVALID_ARGUMENT", validation_message(error), status=422).response()
+            action = args.get("action") if params.name == "physical_execute" and isinstance(args, dict) else None
+            result = Problem("INVALID_ARGUMENT", validation_message(error, action), status=422).response()
         except Problem as error:
             result = error.response()
         return CallToolResult(content=[TextContent(type="text", text=packed(result)), *media],

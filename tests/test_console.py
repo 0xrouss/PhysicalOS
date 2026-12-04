@@ -268,7 +268,7 @@ def test_agent_mission_supersedes_the_console_session(tmp_path):
         assert app.state.runtime.store.one("SELECT state FROM operations WHERE operation_id=?",
                                            (console["operation_id"],))["state"] == "cancelled"
         # A real agent mission is never superseded, and console actions now join it.
-        with pytest.raises(Exception, match="Another mission"):
+        with pytest.raises(Exception, match="is still active"):
             create("agent-2")
         joined = (await client.post("/api/operator/invoke", headers=operator, json=dict(
             device_id="arm-01", capability="arm.state.v1", arguments={}, idempotency_key="read-2"))).json()

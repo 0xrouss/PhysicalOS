@@ -20,8 +20,10 @@ Every action runs inside one mission. Every `physical_execute` call takes flat f
 
 - Choose the mode before creating: `simulation` if the providers you will use report `simulated: true`, otherwise `physical`. A physical mission rejects simulated cameras and arms with `NO_VALID_EVIDENCE`, and a simulation mission rejects a physical arm.
 - Create: `{"action": "mission.create", "idempotency_key": "...", "template_id": "document_three_views", "fixture_id": "three_faces_v1", "goal_text": "<the user's goal>", "mode": "<simulation|physical>"}`.
-- If it returns `MISSION_BUSY`, an agent mission already exists. Ask the user for its ID or read it from the console, then call `physical_status` with `{"mission_id": "..."}`. If the mission is `paused`, send `mission.resume`. If its mode does not match the providers and it has no accepted views, tell the user and, with their agreement, close it with `mission.cancel` before creating a new one.
+- `mission.create` takes only `action`, `idempotency_key`, `template_id`, `fixture_id`, `goal_text` and `mode`; never add device or capability fields to it.
+- If it returns `MISSION_BUSY`, another mission is open and the error carries its `mission_id`. Call `physical_status` with `{"mission_id": "..."}` and continue it. If the mission is `paused`, send `mission.resume`. If its mode does not match the providers and it has no accepted views, tell the user and, with their agreement, close it with `mission.cancel` before creating a new one.
 - Record any change of plan with `mission.note` (`mission_id`, `text`), one short sentence.
+- For a one-off request (a photo, a scene description, an arm movement) skip `mission.create`: send `capability.invoke` without `mission_id`. It joins the open mission or opens a quick-actions mission that any later `mission.create` replaces. Create a mission yourself for multi-step work such as the three-view documentation.
 
 ## 3. Run a capability
 

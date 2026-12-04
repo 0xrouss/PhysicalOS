@@ -10,6 +10,8 @@ from .storage import CAMERA, Problem, new_id, packed, utc_now
 TERMINAL = {"completed", "cancelled"}
 # The live console opens this mission for manual actions; an agent's mission.create supersedes it.
 CONSOLE_GOAL = "Operator console session: manual actions from the PhysicalOS screen."
+# capability.invoke without mission_id opens this mission; any later mission.create supersedes it.
+QUICK_GOAL = "Agent quick actions: capability calls without a mission."
 
 
 def fixture_for(fixture_id):
@@ -89,11 +91,14 @@ class Missions:
 
     def _create(self, request, client):
         prior = self.store.one("SELECT * FROM missions WHERE status NOT IN ('completed','cancelled')")
-        if prior and prior["goal_text"] == CONSOLE_GOAL and client != "operator":
+        if prior and (prior["goal_text"] == QUICK_GOAL or prior["goal_text"] == CONSOLE_GOAL and client != "operator"):
             self._state(prior["mission_id"], "cancelled", "superseded_by_agent")
             self.cancel_work(prior["mission_id"], "superseded_by_agent")
         elif prior:
-            raise Problem("MISSION_BUSY", "Another mission is still open")
+            goal = " ".join(prior["goal_text"].split())[:80]
+            raise Problem("MISSION_BUSY", f"Mission {prior['mission_id']} is still {prior['status']} (goal: {goal!r}). "
+                          "Read it with physical_status and continue it, or close it with mission.cancel if it is obsolete.",
+                          mission_id=prior["mission_id"])
         fixture = fixture_for(request.fixture_id)
         mission_id, now = new_id("mission"), utc_now()
         self.store.insert("missions", mission_id=mission_id, template_id=request.template_id, fixture_id=request.fixture_id,
@@ -101,6 +106,16 @@ class Missions:
                           result_revision=0, created_at=now, updated_at=now)
         self.store.event("mission.created", mission_id=mission_id, mode=request.mode)
         return {"mission_id": mission_id, "state": "active"}
+
+    def quick_mission(self, device_id, idempotency_key):
+        """The open mission, or a new quick-actions mission in the device's mode, for a call without mission_id."""
+        prior = self.store.one("SELECT mission_id FROM missions WHERE status NOT IN ('completed','cancelled')")
+        if prior:
+            return prior["mission_id"]
+        mode = "simulation" if self.registry.device(device_id)["simulated"] else "physical"
+        return self.execute(CreateMission(action="mission.create", idempotency_key=f"{idempotency_key}:quick-mission",
+                                          template_id="document_three_views", fixture_id="three_faces_v1",
+                                          goal_text=QUICK_GOAL, mode=mode))["mission_id"]
 
     def execute(self, request, client="mcp"):
         self.registry.expire()

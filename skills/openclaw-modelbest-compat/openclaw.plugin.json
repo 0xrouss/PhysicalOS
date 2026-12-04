@@ -1,0 +1,7 @@
+{
+  "id": "physicalos-modelbest-compat",
+  "name": "PhysicalOS ModelBest compatibility",
+  "description": "Removes the OpenClaw system prompt lines that ModelBest rejects as content_policy_violation.",
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false }
+}
