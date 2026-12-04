@@ -912,6 +912,10 @@ Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando
 
 Abre en OpenClaw el workspace de PhysicalOS e invoca `/learn-unknown-device discovery/.state/unknown/<informe>.json`. La skill usa el informe de discovery para identificar el dispositivo, preparar un manifiesto y probar un adaptador con el servidor. Cuando la autoprueba implique cambiar el dispositivo, solicita confirmación en una interacción de PhysicalOS. Consulta la instalación y ejecuta el ensayo sin USB con `uv run pytest -q tests/test_learn_unknown_device.py`. [Guía de la skill](skills/learn-unknown-device/README.md)
 
+### reBot Arm B601-DM
+
+Discovery reconoce y lanza los adaptadores del seguidor, del líder reBot Arm 102 y de la cámara USB de muñeca mediante manifiestos independientes. Ambos brazos declaran `arm.state.v1` para leer posiciones y la cámara publica `vision.capture.v1`. [Emparejamiento, autoprueba y llamadas MCP](adapters/seeed_arm/README.md#integración-por-discovery)
+
 ### 16.3 Configuración OpenClaw
 
 OpenClaw admite servidores en `mcp.servers`. La configuración de referencia es:

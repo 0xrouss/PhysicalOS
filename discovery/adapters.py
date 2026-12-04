@@ -146,6 +146,8 @@ class Adapters:
             return self.generic_probe(interface, matches[0])
         if manifest.get("identity") == "eth0_mac":
             return self.pinecone_probe(interface, manifest)
+        if interface.transport == "usb" or interface.name.startswith("/dev/cu.usbserial"):
+            return Probe({}, {"status": "descriptores USB; sin sondeo activo"})
         if interface.transport == "serial":
             try:
                 SERIAL_LOCK.mkdir(mode=0o700)
@@ -168,7 +170,7 @@ class Adapters:
         match = manifest["match"]
         if (manifest.get("schema_version") != 1 or not {"transport", "vid", "pid"} <= match.keys()
                 or not match.keys() <= MATCH_FIELDS or identity not in GENERIC_IDENTITIES
-                or match["transport"] not in {"serial", "network"}
+                or match["transport"] not in {"serial", "network", "usb"}
                 or any(not isinstance(value, str) or not value for value in match.values())):
             return Probe({}, {"manifest": "coincidencia o identidad genérica no admitida"})
         value = getattr(interface, GENERIC_IDENTITIES[identity])
@@ -312,7 +314,7 @@ class Adapters:
         fields = {
             "deployment": str(deployment), "python": sys.executable, "server_url": server_url,
             "server_port": str(self.port), "device_id": probe.device_id, "interface": interface.name,
-            "label": label,
+            "label": label, "connection": interface.connection,
         }
         entrypoint = manifest.get("entrypoint")
         if entrypoint is None:

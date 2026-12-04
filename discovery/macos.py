@@ -47,23 +47,29 @@ def usb_tree():
 def usb_snapshot():
     tree = usb_tree()
     found = {}
+    devices = {}
+    claimed = set()
 
     def walk(rows, usb=None):
         for row in rows:
             parent = usb
             if row.get("IOObjectClass") == "IOUSBHostDevice":
                 parent = row
+                if row.get("bDeviceClass") != 9 and isinstance(row.get("locationID"), int):
+                    devices[row.get("IORegistryEntryID")] = row
             if parent:
                 name = row.get("BSD Name") or row.get("IOBSDName") or ""
                 port = row.get("IOCalloutDevice", "")
                 if re.fullmatch(r"en\d+", name):
                     add(parent, "network", name)
-                if re.fullmatch(r"/dev/cu\.usbmodem[\w.-]+", port):
+                if re.fullmatch(r"/dev/cu\.usb(?:modem|serial)[\w.-]+", port):
                     add(parent, "serial", port)
             walk(row.get("IORegistryEntryChildren", []), parent)
 
     def add(usb, transport, name):
-        connection = f"{usb.get('IORegistryEntryID')}:{name}"
+        entry = usb.get("IORegistryEntryID")
+        claimed.add(entry)
+        connection = f"{entry}:{name}"
         vid, pid, location = usb.get("idVendor"), usb.get("idProduct"), usb.get("locationID")
         found[name] = Interface(
             connection, transport, name,
@@ -75,6 +81,9 @@ def usb_snapshot():
         )
 
     walk(tree)
+    for entry, usb in devices.items():
+        if entry not in claimed:
+            add(usb, "usb", f"usb-{usb['locationID']:08x}")
     for port in Path("/dev").glob("cu.usbmodem*"):
         if str(port) not in found:
             found[str(port)] = Interface(str(port), "serial", str(port))

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "adapter_kind": "seeed_b601_dm",
+  "hardware": "Seeed reBot Arm B601-DM",
+  "match": {
+    "transport": "usb",
+    "vid": "0c72",
+    "pid": "000c",
+    "product": "XCAN-USB"
+  },
+  "identity": "usb_location",
+  "deployment": "adapters/seeed_arm/discovered.py",
+  "entrypoint": [
+    "uv",
+    "run",
+    "--locked",
+    "--extra",
+    "seeed-arm",
+    "python",
+    "-m",
+    "adapters.seeed_arm.discovered",
+    "follower"
+  ],
+  "environment": {
+    "REBOT_USB_CONNECTION": "{connection}"
+  },
+  "capabilities": [
+    {
+      "name": "arm.state.v1",
+      "self_test": "Request documented Damiao CAN feedback and validate joint ID and finite position",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "output_schema": {
+        "type": "object",
+        "properties": {
+          "joints": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 7,
+            "items": {
+              "type": "object",
+              "properties": {
+                "joint_id": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 7
+                },
+                "position_rad": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "joint_id",
+                "position_rad"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "missing_joints": {
+            "type": "array",
+            "maxItems": 6,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            }
+          }
+        },
+        "required": [
+          "joints",
+          "missing_joints"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
