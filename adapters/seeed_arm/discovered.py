@@ -276,6 +276,7 @@ async def main():
                 temporary_gripper_watchdog=os.environ.get("REBOT_GRIPPER_WATCHDOG_APPROVED") == "1",
                 factory_base_demo=os.environ.get("REBOT_FACTORY_BASE_DEMO_APPROVED") == "1",
                 supported_home=supported_home,
+                factory_loaded_axes=os.environ.get("REBOT_FACTORY_LOADED_AXES_APPROVED") == "1",
             )
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
