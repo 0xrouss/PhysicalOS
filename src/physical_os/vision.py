@@ -107,6 +107,8 @@ def decode_jpeg(
 def marker_detector(dictionary: str) -> cv2.aruco.ArucoDetector:
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    # Include a wider threshold window for soft marker borders on displays.
+    params.adaptiveThreshWinSizeMax = 33
     return cv2.aruco.ArucoDetector(aruco_dictionary(dictionary), params)
 
 

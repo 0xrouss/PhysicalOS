@@ -1,7 +1,9 @@
+import cv2
+import numpy as np
 import pytest
 from vision_helpers import blurred, dim, jpeg, noise_jpeg, scene, tilted
 
-from physical_os.markers import render_view_image
+from physical_os.markers import marker_image, render_view_image
 from physical_os.verification import Reason, load_fixture
 from physical_os.vision import (
     MODEL_COPY_MAX_BYTES,
@@ -73,6 +75,17 @@ def test_marker_detects_in_hard_captures(make):
 
 def test_noise_has_no_markers():
     assert detect_markers(decode_jpeg(noise_jpeg(quality=60)).image) == ()
+
+
+def test_side_marker_with_soft_low_contrast_borders(fixture):
+    marker = marker_image("DICT_4X4_50", 11, 144)
+    image = np.full((480, 640), 190, np.uint8)
+    image[60:204, 280:424] = np.where(marker > 0, 190, 142)
+    image = cv2.GaussianBlur(image, (0, 0), 7)
+
+    capture = verify_capture(jpeg(image, quality=70), fixture, "side", {}, set())
+    assert capture.verdict.accepted
+    assert capture.observation.data["detected_markers"] == [11]
 
 
 # --- end to end: bytes -> verdict ---
