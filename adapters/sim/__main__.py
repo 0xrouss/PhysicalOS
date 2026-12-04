@@ -62,7 +62,7 @@ class Device:
         self.images = images
         self.view = "side" if name == "pinecone-02" else "front"
         self.boot = str(uuid4())
-        self.plugged = True
+        self.plugged = name != "pinecone-02"
         self.session = None
         self.prompt = None
         self.frame = 0

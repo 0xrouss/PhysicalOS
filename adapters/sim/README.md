@@ -3,13 +3,13 @@
 Desde la raíz del repositorio:
 
 ```sh
-uv sync --group dev
+uv sync --locked --group dev
 uv run python -m adapters.sim
 ```
 
 El comando arranca el servidor real en `http://127.0.0.1:8000/mcp`, con base de datos, archivos y credenciales temporales. Usa `--port 8001` si el puerto está ocupado. El cliente MCP usa `Authorization: Bearer …` con el token del archivo que imprime el comando. El directorio temporal se elimina al salir con `quit` o Ctrl+C.
 
-- `pinecone-01` empieza en `front` y `pinecone-02` en `side`. Ambas usan JPEG sintéticos de 640×480 generados con el fixture `three_faces_v1` y los marcadores ArUco 10, 11 y 12.
+- `pinecone-01` empieza en `front` y `pinecone-02` en `side`, inicialmente desenchufada. `plug pinecone-02` la incorpora durante la misión. Ambas usan JPEG sintéticos de 640×480 generados con el fixture `three_faces_v1` y los marcadores ArUco 10, 11 y 12.
 - `view pinecone-02 back` cambia lo que ve esa cámara. El comando de captura MCP no mueve el objeto.
 - `unplug pinecone-01` para el tráfico de esa cámara. El servidor la declara offline tras 2,5 segundos. `plug pinecone-01` simula un nuevo arranque y obtiene otra época.
 - `stick-01` imprime los mensajes y los prompts. Teclea `approve`, `reject` o `answer <choice_id>` para otros prompts. `status` muestra el estado local de los tres dispositivos.
@@ -17,14 +17,14 @@ El comando arranca el servidor real en `http://127.0.0.1:8000/mcp`, con base de 
 
 ## Recorrido MCP
 
-1. Usa `physical_list` y confirma los tres IDs con `simulated: true`.
+1. Usa `physical_list` y confirma `pinecone-01` y `stick-01` con `simulated: true`.
 2. Crea una misión con `physical_execute` y `action: mission.create`, `mode: simulation`, `template_id: document_three_views`, `fixture_id: three_faces_v1`, `goal_text` e `idempotency_key`.
 3. Pide `vision.capture.v1` mediante `capability.invoke` con `target_view: front` a `pinecone-01`. Incluye su `connection_epoch` y consulta `physical_status` hasta que el servidor acepte la vista.
-4. Desenchufa `pinecone-01` en la terminal y vuelve a consultar `physical_list`. Captura `side` con `pinecone-02`. Cambia su vista a `back` en la terminal y vuelve a capturar. Usa una clave de idempotencia distinta para cada captura.
+4. Enchufa `pinecone-02` con `plug pinecone-02` y consulta `physical_list` para obtener su época. Captura `side` con ella. Desenchufa `pinecone-01` y espera a que deje de estar disponible. Cambia su vista a `back` en la terminal y vuelve a capturar. Usa una clave de idempotencia distinta para cada captura.
 5. Pide `mission.request_approval` a `stick-01` y responde al prompt en la terminal. Consulta el estado de la misión hasta que aparezca `completed` al aprobar o `cancelled` al rechazar.
 
 El servidor provisiona las tres identidades con `simulated: true`, marca sus capturas y limita el ensayo a una misión `simulation`. Para ejecutar la misma secuencia con un cliente MCP real y verificar las tres imágenes:
 
 ```sh
-uv run pytest -q tests/test_hardware_simulator.py
+uv run pytest -q tests/test_sim_e2e.py
 ```

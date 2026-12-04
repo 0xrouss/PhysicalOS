@@ -881,14 +881,14 @@ uv run physical-os doctor
 
 ### Desarrollo sin hardware
 
-Desde la raíz, arranca el servidor real y los tres dispositivos de ensayo en loopback.
+Desde la raíz, arranca el servidor real y el simulador interactivo en loopback.
 
 ```sh
-uv sync --group dev
+uv sync --locked --group dev
 uv run python -m adapters.sim
 ```
 
-Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando. En la terminal del simulador, usa `unplug pinecone-01`, `plug pinecone-01`, `view pinecone-02 back` y `approve` o `reject` cuando aparezca la solicitud en `stick-01`. El servidor marca estas identidades y sus JPEG como simulados. Su evidencia sólo cuenta en misiones de simulación. El [README del simulador](adapters/sim/README.md) incluye el recorrido completo.
+Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando. En la terminal del simulador, tras capturar la frontal con `pinecone-01`, incorpora la segunda cámara con `plug pinecone-02` para capturar la lateral. Después usa `unplug pinecone-01` y `view pinecone-02 back` para ensayar la pérdida de la primera cámara y capturar la posterior con la segunda. Teclea `approve` o `reject` cuando aparezca la solicitud en `stick-01`. El servidor marca estas identidades y sus JPEG como simulados. Su evidencia sólo cuenta en misiones de simulación. El [README del simulador](adapters/sim/README.md) incluye el recorrido completo.
 
 ### 16.3 Configuración OpenClaw
 
