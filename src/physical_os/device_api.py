@@ -8,9 +8,12 @@ import secrets
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
+from pydantic import ValidationError
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
 import httpx
 
-from .models import Heartbeat, Register
+from .models import DeviceResult, Heartbeat, ImageMetadata, Register, Session
 from .storage import CAMERA, Problem
 
 
@@ -83,3 +86,60 @@ async def serve_simulator(app, device_id: str) -> None:
             else:
                 session = None
             await asyncio.sleep(settings.heartbeat_ms / 1000)
+
+
+@router.post("/{device_id}/poll")
+async def poll(device_id: str, body: Session, request: Request):
+    identity(request, device_id)
+    return request.app.state.runtime.operations.poll(device_id, body)
+
+
+@router.post("/{device_id}/operations/{op_id}/ack")
+async def ack(device_id: str, op_id: str, body: Session, request: Request):
+    identity(request, device_id)
+    return request.app.state.runtime.operations.ack(device_id, op_id, body)
+
+
+@router.post("/{device_id}/operations/{op_id}/result")
+async def result(device_id: str, op_id: str, body: DeviceResult, request: Request):
+    identity(request, device_id)
+    return request.app.state.runtime.operations.result(device_id, op_id, body)
+
+
+class BodyTooLarge(MultiPartException):
+    pass
+
+
+@router.post("/{device_id}/operations/{op_id}/image")
+async def image(device_id: str, op_id: str, request: Request):
+    identity(request, device_id)
+    runtime = request.app.state.runtime
+    limit = runtime.settings.max_image_bytes
+    # Bound the whole stream, including uploads without Content-Length.
+    async def bounded():
+        total = 0
+        async for chunk in request.stream():
+            total += len(chunk)
+            if total > limit + 16384:
+                raise BodyTooLarge("Image request exceeds the size limit")
+            yield chunk
+
+    parser = MultiPartParser(request.headers, bounded(), max_files=1, max_fields=1, max_part_size=8192)
+    try:
+        form = await parser.parse()
+    except BodyTooLarge as error:
+        raise Problem("PAYLOAD_TOO_LARGE", "Image request exceeds the size limit", status=413) from error
+    except (MultiPartException, ValueError) as error:
+        raise Problem("INVALID_ARGUMENT", "Invalid multipart image request", status=422) from error
+    try:
+        image = form.get("image")
+        raw = form.get("metadata")
+        if not isinstance(image, UploadFile) or image.content_type != "image/jpeg" or not isinstance(raw, str):
+            raise Problem("INVALID_ARGUMENT", "Supply JPEG image and JSON metadata parts", status=422)
+        try:
+            metadata = ImageMetadata.model_validate_json(raw)
+        except ValidationError as error:
+            raise Problem("INVALID_ARGUMENT", "Invalid image metadata", status=422) from error
+        return await runtime.operations.image(device_id, op_id, metadata, await image.read(limit + 1))
+    finally:
+        await form.close()
