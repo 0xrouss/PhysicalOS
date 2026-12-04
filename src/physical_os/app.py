@@ -1,0 +1,84 @@
+"""Single-worker ASGI composition for the agent, operator and devices."""
+
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from . import device_api
+from .mcp_server import build_mcp
+from .registry import Registry
+from .storage import Problem, Settings, Storage
+
+
+@dataclass
+class Runtime:
+    settings: Settings
+    store: Storage
+    registry: Registry
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings.load()
+    mcp = build_mcp(lambda: app.state.runtime)
+    transport = mcp.streamable_http_app(json_response=True)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        store = Storage(settings.data_dir)
+        registry = Registry(store, settings)
+        app.state.runtime = Runtime(settings, store, registry)
+        with store.transaction():
+            if store.db.execute("UPDATE devices SET status='offline' WHERE status='online'").rowcount:
+                store.bump_registry()
+        async def maintain():
+            while True:
+                registry.expire()
+                await asyncio.sleep(min(0.25, settings.offline_ms / 1000))
+        tasks = []
+        try:
+            async with mcp.session_manager.run():
+                tasks.append(asyncio.create_task(maintain()))
+                if settings.profile == "simulation":
+                    tasks.extend(asyncio.create_task(device_api.serve_simulator(app, key)) for key in device_api.SIMULATORS)
+                try:
+                    yield
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            store.db.close()
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(Problem)
+    async def domain_error(request, exc):
+        return JSONResponse(exc.response(), status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(request, exc):
+        return JSONResponse(Problem("INVALID_ARGUMENT", "Invalid request fields").response(), status_code=422)
+
+    @app.middleware("http")
+    async def access(request: Request, call_next):
+        path = request.url.path
+        if path == "/healthz" or path.startswith("/v1/devices/"):
+            return await call_next(request)
+        if not device_api.loopback(request):
+            return JSONResponse(Problem("UNAUTHORIZED", "Local connection required").response(), status_code=403)
+        token = settings.mcp_token if path.rstrip("/") == "/mcp" else settings.operator_token if path.startswith("/api/operator/") else None
+        if token and not device_api.authorized(request, token):
+            return JSONResponse(Problem("UNAUTHORIZED", "Role credential required").response(), status_code=401)
+        return await call_next(request)
+
+    @app.get("/healthz")
+    async def health():
+        return {"ok": True, "schema_version": 1}
+
+    app.include_router(device_api.router)
+    app.mount("/", transport)
+    return app

@@ -1,0 +1,121 @@
+"""Server-owned device sessions, capability health and resource availability."""
+
+from time import monotonic
+
+from .models import Heartbeat, ListInput, Register, Session
+from .storage import CAMERA, Problem, Settings, Storage, packed, utc_now
+
+
+def resource(capability: str) -> str:
+    return "camera" if capability == CAMERA else "display"
+
+
+class Registry:
+    def __init__(self, storage: Storage, settings: Settings):
+        self.store = storage
+        self.settings = settings
+        self.last_seen: dict[str, float] = {}
+
+    def device(self, device_id: str) -> dict:
+        row = self.store.one("SELECT * FROM devices WHERE device_id=?", (device_id,))
+        if row is None:
+            raise Problem("DEVICE_OFFLINE", "Device has not registered", True)
+        return row
+
+    def session(self, device_id: str, session: Session) -> dict:
+        device = self.device(device_id)
+        if (device["status"] != "online" or device["boot_id"] != session.boot_id
+                or device["connection_epoch"] != session.connection_epoch):
+            raise Problem("STALE_SESSION", "Register the current device session", True)
+        return device
+
+    def touch(self, device_id: str) -> None:
+        self.last_seen[device_id] = monotonic()
+        self.store.db.execute("UPDATE devices SET last_seen_at=? WHERE device_id=?", (utc_now(), device_id))
+
+    @staticmethod
+    def _check_capabilities(names: set, allowed) -> None:
+        if not names <= set(allowed):
+            raise Problem("UNSUPPORTED_CAPABILITY", "Capability is outside this device's registration", status=422)
+
+    def register(self, raw: Register, identity: dict) -> dict:
+        self.expire()
+        args = raw.model_dump(mode="json")
+        capabilities = args["capabilities"]
+        self._check_capabilities({c["name"] for c in capabilities}, identity["capabilities"])
+        with self.store.transaction():
+            previous = self.store.one("SELECT * FROM devices WHERE device_id=?", (raw.device_id,))
+            if previous and previous["status"] == "disabled":
+                raise Problem("DEVICE_OFFLINE", "Device is disabled")
+            if not previous and self.store.db.execute("SELECT count(*) FROM devices").fetchone()[0] >= 32:
+                raise Problem("DEVICE_BUSY", "Device inventory is full")
+            same = previous and previous["status"] == "online" and previous["boot_id"] == raw.boot_id
+            epoch = previous["connection_epoch"] if same else (previous["connection_epoch"] + 1 if previous else 1)
+            changed = not same or any(previous[k] != args[k] for k in ("capabilities", "label", "adapter_kind", "metadata"))
+            self.store.db.execute(
+                """INSERT INTO devices VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                   ON CONFLICT(device_id) DO UPDATE SET boot_id=excluded.boot_id, connection_epoch=excluded.connection_epoch,
+                   label=excluded.label, adapter_kind=excluded.adapter_kind, capabilities=excluded.capabilities,
+                   metadata=excluded.metadata, status=excluded.status, last_seen_at=excluded.last_seen_at,
+                   simulated=excluded.simulated, virtual=excluded.virtual""",
+                (raw.device_id, raw.boot_id, epoch, raw.label, raw.adapter_kind, packed(capabilities), packed(raw.metadata),
+                 "online", utc_now(), identity["simulated"], identity["virtual"]),
+            )
+            self.touch(raw.device_id)
+            if changed:
+                self.store.bump_registry()
+                self.store.event("capability.health_changed" if same else "device.joined", device_id=raw.device_id,
+                                 connection_epoch=epoch)
+        return dict(schema_version=1, device_id=raw.device_id, boot_id=raw.boot_id, connection_epoch=epoch,
+                    simulated=identity["simulated"], virtual=identity["virtual"], registry_revision=self.store.revision(),
+                    heartbeat_interval_ms=self.settings.heartbeat_ms, poll_interval_ms=self.settings.poll_ms,
+                    offline_after_ms=self.settings.offline_ms)
+
+    def heartbeat(self, device_id: str, request: Heartbeat) -> dict:
+        self.expire()
+        with self.store.transaction():
+            device = self.session(device_id, request)
+            updates = {item.name: item.model_dump(mode="json") for item in request.capabilities}
+            self._check_capabilities(set(updates), [c["name"] for c in device["capabilities"]])
+            caps = [updates.get(c["name"], c) for c in device["capabilities"]]
+            if caps != device["capabilities"]:
+                self.store.db.execute("UPDATE devices SET capabilities=? WHERE device_id=?", (packed(caps), device_id))
+                self.store.bump_registry()
+                self.store.event("capability.health_changed", device_id=device_id)
+            self.touch(device_id)
+        return {"ok": True}
+
+    def expire(self) -> None:
+        cutoff = monotonic() - self.settings.offline_ms / 1000
+        expired = [key for key, seen in self.last_seen.items() if seen <= cutoff]
+        if expired:
+            with self.store.transaction():
+                for key in expired:
+                    self.last_seen.pop(key, None)
+                    self.store.db.execute("UPDATE devices SET status='offline' WHERE device_id=?", (key,))
+                    self.store.bump_registry()
+                    self.store.event("device.offline", device_id=key)
+
+    def busy(self, device_id: str, epoch: int) -> set[str]:
+        ops = self.store.rows(
+            "SELECT capability FROM operations WHERE device_id=? AND connection_epoch=? AND state IN ('accepted','running','unknown')",
+            (device_id, epoch),
+        )
+        taken = {resource(op["capability"]) for op in ops}
+        if self.store.one("SELECT 1 FROM interactions WHERE target_device_id=? AND state='pending'", (device_id,)):
+            taken.add("display")
+        return taken
+
+    def inventory(self, request: ListInput) -> dict:
+        self.expire()
+        visible = []
+        for device in self.store.rows("SELECT * FROM devices ORDER BY device_id"):
+            if request.online_only and device["status"] != "online":
+                continue
+            caps = [c for c in device["capabilities"] if c["name"] != "ui.clear.v1"]
+            if request.capability and not any(c["name"] == request.capability for c in caps):
+                continue
+            device.update(schema_version=1, capabilities=caps,
+                          busy_resources=sorted(self.busy(device["device_id"], device["connection_epoch"])))
+            visible.append(device)
+        return {"schema_version": 1, "ok": True, "registry_revision": self.store.revision(), "devices": visible}
