@@ -234,6 +234,9 @@ class Bridge:
                         for offset in range(0, len(wav), 768):
                             await send("audio", data=base64.b64encode(wav[offset:offset + 768]).decode())
                         await send("audio_end")
+                        metrics.setdefault("first_voice_ms", round((monotonic() - started) * 1000))
+                        # The firmware finishes playing this WAV before reading the next one.
+                        await asyncio.sleep(audio.duration(wav))
                     elif reply_path:
                         saved.append(wav)
                     else:

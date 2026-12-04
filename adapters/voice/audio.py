@@ -64,6 +64,11 @@ def join_wavs(chunks):
     return output.getvalue()
 
 
+def duration(wav):
+    with wave.open(BytesIO(wav), "rb") as reader:
+        return reader.getnframes() / reader.getframerate()
+
+
 def synthesize(text, language, directory):
     voice = {"es": "Paulina", "en": "Samantha"}[language]
     aiff, wav = directory / "reply.aiff", directory / "reply.wav"
