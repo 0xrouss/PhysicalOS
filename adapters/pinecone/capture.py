@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import sys
+from time import sleep
 
 WIDTH, HEIGHT = 640, 480
 MAX_JPEG_BYTES = 2 * 1024 * 1024
@@ -23,6 +24,10 @@ def capture(output):
     # cannot be returned. The process exits after closing this one camera.
     cam = camera.Camera(WIDTH, HEIGHT)
     try:
+        sleep(1)
+        for _ in range(15):
+            if cam.read(block_ms=3000) is None:
+                raise RuntimeError("MaixPy did not return a warmup frame")
         frame = cam.read(block_ms=3000)
         if frame is None or (frame.width(), frame.height()) != (WIDTH, HEIGHT):
             raise RuntimeError("MaixPy did not return a 640x480 frame")

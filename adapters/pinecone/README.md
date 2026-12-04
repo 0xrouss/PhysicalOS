@@ -19,7 +19,7 @@ adapters/pinecone/.venv/bin/python adapters/pinecone/diagnose.py
 
 El script deduce el extremo SSH a partir de la interfaz USB como indica Sipeed. Si hay varias interfaces o la IP difiere, pasa `--host <dirección-o-nombre-de-la-cámara>` o completa `PINECONE_SSH_HOST` en `.env`. SSH usa la verificación de host y la autenticación habituales. Para credenciales o acceso específicos de la imagen OpenBMB, consulta al soporte de la unidad.
 
-El diagnóstico imprime kernel/OS/MaixPy y busca procesos con dispositivos de vídeo abiertos. Los descriptores AX son pistas y la inicialización de MaixPy comprueba el acceso real. Si hay conflicto, cierra la aplicación desde su UI o detén la ejecución desde MaixVision. El script guarda una sola imagen en `adapters/pinecone/pinecone-diagnostic.jpg` tras decodificarla con Pillow. Usa `--output <archivo-nuevo.jpg>` para repetir. [API de cámara](https://wiki.sipeed.com/maixpy/api/maix/camera.html) · [Conversión JPEG](https://wiki.sipeed.com/maixpy/doc/en/video/jpeg_streaming.html)
+El diagnóstico imprime kernel/OS/MaixPy y busca procesos con dispositivos de vídeo abiertos. Los descriptores AX son pistas y la inicialización de MaixPy comprueba el acceso real. Si hay conflicto, cierra la aplicación desde su UI o detén la ejecución desde MaixVision. La cámara espera un segundo y descarta 15 frames antes de codificar un único JPEG. El script lo decodifica con Pillow y exige una luminancia media de 32/255 antes de guardarlo en `adapters/pinecone/pinecone-diagnostic.jpg`. Usa `--replace` para actualizar la foto o `--output <archivo-nuevo.jpg>` para conservarla. [API de cámara](https://wiki.sipeed.com/maixpy/api/maix/camera.html) · [Conversión JPEG](https://wiki.sipeed.com/maixpy/doc/en/video/jpeg_streaming.html)
 
 ## M4 · Despliegue
 
@@ -37,7 +37,9 @@ El proceso corre en primer plano por SSH, con registros visibles. Pulsa Ctrl+C p
 adapters/pinecone/.venv/bin/python adapters/pinecone/dev/mock_server.py
 ```
 
-El script arranca en loopback un simulador de §10 y lanza el adaptador con `dev/fixture-simulated.jpg`, rotulada **SIMULATED**. Utiliza una identidad simulada distinta y un token efímero. Prueba registro, salud, ACK, JPEG multipart, heartbeat durante subida, pérdida de respuesta tras almacenar la imagen, reenvío idéntico, comando duplicado, error de captura y renovación de época. La prueba del Mac terminó con `PASS: 3 ACKs, 2 JPEGs, 1 identical retry, 1 capture failure, epochs 1→2`. Las dos imágenes decodificaron a 640×480 y 26 376 bytes cada una. También se ensayaron el diagnóstico y el lanzamiento por SSH mediante sustitutos locales de SSH y MaixPy. La prueba de la unidad física debe confirmar acceso, versiones, captura y despliegue.
+El script arranca en loopback un simulador de §10 y lanza el adaptador con `dev/fixture-simulated.jpg`, rotulada **SIMULATED**. Utiliza una identidad simulada distinta y un token efímero. Prueba registro, salud, ACK, JPEG multipart, heartbeat durante subida, pérdida de respuesta tras almacenar la imagen, reenvío idéntico, comando duplicado, error de captura y renovación de época. La prueba del Mac terminó con `PASS: 3 ACKs, 2 JPEGs, 1 identical retry, 1 capture failure, epochs 1→2`.
+
+La PineaCam física se probó por USB en Ubuntu 22.04 LTS aarch64, kernel 4.19.125 y MaixPy 4.12.6 (`maixcam2-2026-11-20-maixpy-v4.12.6`). El diagnóstico final guardó un JPEG de 640×480 y 20 177 bytes con luminancia media de 91/255. Tras el despliegue por SSH, un servidor de prueba en el Mac recibió el heartbeat durante la captura, un ACK y un JPEG físico de 640×480 y 54 312 bytes con `frame_seq=1`. Queda integrar con el servidor central y comprobar los marcadores de la misión.
 
 ## Detalles por acordar con el núcleo
 

@@ -3,26 +3,33 @@
 
 import argparse
 from io import BytesIO
+from os import link
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 
 from capture import WIDTH, HEIGHT, check_jpeg
 from ssh_target import HERE, add_ssh_options, ssh_command, ssh_target
+
+MIN_MEAN_LUMINANCE = 32
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_ssh_options(parser)
     parser.add_argument("--output", type=Path, default=HERE / "pinecone-diagnostic.jpg")
+    parser.add_argument("--replace", action="store_true", help="Sustituye el JPEG previo tras validar la nueva foto")
     args = parser.parse_args()
 
     try:
-        from PIL import Image
+        from PIL import Image, ImageStat
     except ImportError:
         parser.exit(1, "Instala Pillow en el Python del Mac antes de ejecutar el diagnóstico.\n")
 
     try:
+        if args.output.exists() and not args.replace:
+            raise ValueError("Ya existe el archivo de salida. Usa --replace o indica otro --output.")
         argv, python = ssh_target(args)
         remote = f"""
 set -eu
@@ -42,8 +49,21 @@ cat "$staging/frame.jpg"
             if picture.format != "JPEG" or picture.size != (WIDTH, HEIGHT):
                 raise ValueError("El JPEG recibido tiene formato o dimensiones incorrectas.")
             picture.load()
-        with args.output.open("xb") as handle:
-            handle.write(jpeg)
+            luminance = ImageStat.Stat(picture.convert("L")).mean[0]
+        print(f"Luminancia media: {luminance:.1f}/255 (mínimo {MIN_MEAN_LUMINANCE})", flush=True)
+        if luminance < MIN_MEAN_LUMINANCE:
+            raise ValueError("Foto demasiado oscura. Apunta la cámara a algo iluminado y repite.")
+        with NamedTemporaryFile(dir=args.output.parent, delete=False) as handle:
+            staging = Path(handle.name)
+            try:
+                handle.write(jpeg)
+                handle.close()
+                if args.replace:
+                    staging.replace(args.output)
+                else:
+                    link(staging, args.output)
+            finally:
+                staging.unlink(missing_ok=True)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
         # CalledProcessError includes the complete command, which is noisy.
         if isinstance(exc, subprocess.CalledProcessError):

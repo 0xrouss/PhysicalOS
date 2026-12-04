@@ -72,6 +72,8 @@ flock -n -E 73 "$base/run.lock" {python} -u adapter.py --config .env
             parser.exit(1, "PineaCam already has a running adapter. Stop that deployment and retry.\n")
         if result.returncode:
             parser.exit(result.returncode, f"Remote adapter exited with status {result.returncode}.\n")
+    except KeyboardInterrupt:
+        parser.exit(130)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         message = f"SSH upload exited with status {exc.returncode}" if isinstance(
             exc, subprocess.CalledProcessError) else str(exc)
