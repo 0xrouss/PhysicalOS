@@ -19,6 +19,7 @@ POSITION_TOLERANCE = 0.003
 FORCE_POS = 4
 MODE_REGISTER = 10
 WATCHDOG_REGISTER = 9
+WATCHDOG_100_MS = 2000
 EMPTY = {"type": "object", "additionalProperties": False}
 STEP = {"type": "object", "additionalProperties": False, "required": ["delta_rad"],
         "properties": {"delta_rad": {"type": "number", "minimum": -MAX_STEP, "maximum": MAX_STEP}}}
@@ -31,12 +32,15 @@ CONTRACTS = {MOVE: STEP, HOME: EMPTY, GRIPPER: STEP}
 
 
 class Motion:
-    def __init__(self, open_joints, base_reference, gripper_reference=None):
+    def __init__(self, open_joints, base_reference, gripper_reference=None, *, temporary_gripper_watchdog=False):
         self.open_joints = open_joints
-        self.reference = {BASE_JOINT: base_reference}
+        self.temporary_gripper_watchdog = temporary_gripper_watchdog
+        self.reference = {}
+        if base_reference is not None:
+            self.reference[BASE_JOINT] = base_reference
         if gripper_reference is not None:
             self.reference[GRIPPER_JOINT] = gripper_reference
-        if not all(map(isfinite, self.reference.values())):
+        if not self.reference or not all(map(isfinite, self.reference.values())):
             raise ValueError("Configure finite local reference positions for movement")
 
     def available(self):
@@ -63,10 +67,19 @@ class Motion:
             raise OSError("Motor must be stationary, disabled and free of faults")
         if abs(state.pos - self.reference[joint]) > ENVELOPE:
             raise OSError("Motor position is outside the supervised demo envelope")
-        # Damiao TIMEOUT uses 50 microsecond units. Require an existing firmware
-        # watchdog, since software cannot send disable after the CAN link disappears.
-        if not 1000 <= motor.damiao_get_param_u32(WATCHDOG_REGISTER, 60) <= 2000:
+        # Damiao TIMEOUT uses 50 microsecond units. Software cannot send a disable
+        # after the link disappears, so require a verified firmware watchdog before enable.
+        watchdog = motor.damiao_get_param_u32(WATCHDOG_REGISTER, 60)
+        if not (1000 <= watchdog <= WATCHDOG_100_MS or
+                (joint == GRIPPER_JOINT and watchdog == 0 and self.temporary_gripper_watchdog)):
             raise OSError("A 50–100 ms firmware CAN watchdog is required")
+        return watchdog
+
+    @staticmethod
+    def set_volatile_register(motor, register, value):
+        motor.damiao_write_param_u32(register, value)
+        if motor.damiao_get_param_u32(register, 60) != value:
+            raise OSError(f"Could not verify Damiao register {register} value {value}")
 
     def run(self, capability, arguments):
         if capability not in CONTRACTS:
@@ -78,7 +91,7 @@ class Motion:
             motor = motors[joint]
             selected = {joint: motor}
             state = read_feedback(selected, timeout=0.045).get(joint)
-            self.check_stationary(joint, motor, state)
+            original_watchdog = self.check_stationary(joint, motor, state)
             target = self.reference[joint] if capability == HOME else state.pos + arguments["delta_rad"]
             if (not isfinite(target) or abs(target - state.pos) > MAX_STEP + 1e-9
                     or abs(target - self.reference[joint]) > ENVELOPE):
@@ -90,13 +103,14 @@ class Motion:
                 raise OSError("Unexpected motor mode for a reBot B601-DM demo")
 
             switched = original_mode != FORCE_POS
+            watchdog_changed = original_watchdog == 0
             try:
+                if watchdog_changed:
+                    self.set_volatile_register(motor, WATCHDOG_REGISTER, WATCHDOG_100_MS)
                 if switched:
                     # Volatile mode change only. Keep the motor disabled through
                     # the write and verify it before issuing any enable command.
-                    motor.damiao_write_param_u32(MODE_REGISTER, FORCE_POS)
-                    if motor.damiao_get_param_u32(MODE_REGISTER, 60) != FORCE_POS:
-                        raise OSError("Force-position mode did not take effect")
+                    self.set_volatile_register(motor, MODE_REGISTER, FORCE_POS)
                 motor.send_force_pos(state.pos, SPEED, CURRENT_RATIO)
                 motor.enable()
                 deadline = monotonic() + 0.55
@@ -117,9 +131,9 @@ class Motion:
                 if stopped is None or stopped.status_code != 0:
                     raise OSError("Could not confirm motor disable; firmware watchdog is required")
                 if switched:
-                    motor.damiao_write_param_u32(MODE_REGISTER, original_mode)
-                    if motor.damiao_get_param_u32(MODE_REGISTER, 60) != original_mode:
-                        raise OSError("Could not confirm restoration of the motor operating mode")
+                    self.set_volatile_register(motor, MODE_REGISTER, original_mode)
+                if watchdog_changed:
+                    self.set_volatile_register(motor, WATCHDOG_REGISTER, original_watchdog)
             if abs(stopped.pos - target) > POSITION_TOLERANCE:
                 raise OSError("Motor did not remain at the target after disable")
         return {"joint_id": joint, "position_rad": stopped.pos, "target_rad": target}
