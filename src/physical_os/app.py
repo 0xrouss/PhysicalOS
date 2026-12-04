@@ -2,13 +2,14 @@
 
 import asyncio
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import device_api, operator_api, voice_api
+from . import console, device_api, operator_api, voice_api
+from .console import ConsoleState
 from .mcp_server import build_mcp
 from .missions import Missions
 from .operations import Operations
@@ -23,6 +24,7 @@ class Runtime:
     registry: Registry
     operations: Operations
     missions: Missions
+    console: ConsoleState = field(default_factory=ConsoleState)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -86,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "schema_version": 1}
 
     app.include_router(device_api.router)
+    app.include_router(console.router)
     app.include_router(operator_api.router)
     app.include_router(voice_api.router)
     app.mount("/", transport)

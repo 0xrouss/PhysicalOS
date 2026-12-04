@@ -1,4 +1,4 @@
-"""Serve the loopback operator display using the existing device protocol."""
+"""Serve the loopback operator console. Data comes later through authorized fetches."""
 
 from pathlib import Path
 
@@ -10,10 +10,12 @@ router = APIRouter()
 ASSETS = Path(__file__).with_name("operator_assets")
 HEADERS = {
     "Cache-Control": "no-store",
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
-                               "connect-src 'self'; frame-ancestors 'none'; form-action 'none'",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                               "img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
 }
+FILES = {"operator.js": "text/javascript", "console.js": "text/javascript", "arm.js": "text/javascript",
+         "console.css": "text/css"}
 
 
 @router.get("/")
@@ -21,6 +23,11 @@ async def display():
     return FileResponse(ASSETS / "index.html", media_type="text/html", headers=HEADERS)
 
 
-@router.get("/operator.js")
-async def script():
-    return FileResponse(ASSETS / "operator.js", media_type="text/javascript", headers=HEADERS)
+def _asset(name: str):
+    async def serve():
+        return FileResponse(ASSETS / name, media_type=FILES[name], headers=HEADERS)
+    return serve
+
+
+for _name in FILES:
+    router.add_api_route(f"/{_name}", _asset(_name), methods=["GET"])

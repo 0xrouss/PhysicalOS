@@ -43,6 +43,10 @@ El comando anterior instala `mpremote==1.27.0` y su dependencia `pyserial` en el
 
 Configura la red Wi-Fi de 2,4 GHz y la IPv4 LAN del **Mac** en esa red. El USB serie del StickS3 sirve para copiar y ejecutar el adaptador con `firmware/m5_stick_s3/dev/deploy.sh`. El registro HTTP viaja por Wi-Fi. El despliegue copia los archivos propios de PhysicalOS y ejecuta el adaptador en la sesión USB, conservando el firmware y el lanzador de UIFlow2. El registro confirma que el adaptador inicializó la pantalla y llegó al servidor. La prueba de botones del PR #2 comprueba la interacción física por separado.
 
+### Etapas en la consola
+
+Cada etapa del log (`connected`, `identified`, `deploying`, `deployed`, `registered`, `capabilities`, `unknown`, `error`, `disconnected`) también se envía a `POST /api/discovery/report` del servidor local, en segundo plano y sin bloquear el bucle. La consola la muestra como la banda de plug and play y recuerda el transporte de cada ID. Si el servidor no responde, discovery sigue igual.
+
 ## Manifiestos e informes
 
 Cada JSON de `manifests/` declara `schema_version`, el `adapter_kind` del §10, la coincidencia USB (`match`), el campo usado para resolver la identidad, la ruta del despliegue y las capacidades de la familia. Documenta cada capacidad con su nombre versionado y `self_test`. Para una capacidad nueva puedes guardar `input_schema` y `output_schema` junto a la autoprueba, como en el [manifiesto del sensor de ejemplo](../skills/learn-unknown-device/examples/manifest.json). El adaptador envía estos esquemas en su registro HTTP autenticado y el servidor publica la capacidad por MCP tras validar su lista de permisos y sus esquemas.

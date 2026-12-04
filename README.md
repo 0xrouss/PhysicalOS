@@ -773,15 +773,19 @@ La etiqueta `SIMULATED` permanece visible en toda misión de simulación y en lo
 
 La vista técnica secundaria puede enseñar `device_id`, época, operación, latencia, errores y detalles de validación. Los datos técnicos no deben ocupar el recorrido principal del jurado.
 
-### API de interfaz a implementar
+### API de interfaz
 
 | Ruta | Uso |
 | --- | --- |
 | `GET /healthz` | Salud del proceso y versión de esquema, sin secretos ni inventario privado. |
-| `GET /api/operator/state` | Snapshot de misión, dispositivos, interacciones y eventos; admite cursor. |
+| `GET /api/operator/state` | Snapshot de dispositivos (con esquemas, transporte y recursos ocupados), estado articular de cada brazo, última misión, últimas 80 operaciones con quién las pidió, eventos (`after_event_id`), voz y etapas de discovery. |
+| `GET /api/operator/stream` | SSE: un mensaje `change` por cada lote de eventos del journal y keepalive cada 10 s. Admite `after_event_id`. |
 | `GET /api/operator/evidence/{evidence_id}` | Bytes de una imagen con autorización de operador. |
-| `GET /api/operator/missions/{mission_id}/report` | Ficha HTML local de las vistas y su estado de revisión. |
-| `POST /api/operator/control` | `pause`, `resume` o `cancel` con misión y clave idempotente. |
+| `POST /api/operator/control` | `create`, `pause`, `resume`, `cancel`, `request_approval` (con `device_id`) o `note`, con clave idempotente. |
+| `POST /api/operator/invoke` | Ejecuta a mano una capacidad (`device_id`, `capability`, `arguments`, `idempotency_key`). Abre una misión de consola si no hay ninguna abierta. |
+| `POST /api/discovery/report` | Etapa de discovery solo para mostrar: `connected`, `identified`, `deploying`, `deployed`, `registered`, `capabilities`, `unknown`, `error` o `disconnected`. Solo loopback. |
+
+Las rutas `/api/operator/*` exigen el token de operador desde loopback. Las acciones manuales pasan por `Missions.execute` con el cliente `operator`, con las mismas validaciones, idempotencia y reservas que MCP. La consola etiqueta cada operación como `agent` (MCP), `voice` (clave MCP con prefijo `voice:`), `operator` o `system`. Los eventos `discovery.*` y `voice.*` se guardan en el journal y no aparecen en `physical_status` de una misión. El [README de la consola](src/physical_os/operator_assets/README.md) describe la pantalla.
 
 Las respuestas humanas usan el endpoint de interacción de la sección 10, también para `operator-ui`. No crear una segunda lógica de aprobación dentro del frontend. La web sólo presenta lo que devuelve el backend.
 
@@ -876,6 +880,8 @@ uv run physical-os fixtures generate
 uv run physical-os serve --profile simulation
 ```
 
+`uv run physical-os` sin subcomando equivale a `serve` con el perfil configurado e indica la URL de la consola (`http://127.0.0.1:8000/`). `uv run physical-os token` imprime el token de operador para iniciar sesión en ella.
+
 El modo de simulación inicia dos proveedores configurables de imágenes de fixture. Permite controlar su aparición y desaparición desde una sección de desarrollo identificada como simulación. No debe fingir por su cuenta una secuencia de decisiones del agente.
 
 Arranque físico:
@@ -906,7 +912,11 @@ uv sync --locked --group dev
 uv run python -m adapters.sim
 ```
 
-Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando. En la terminal del simulador, tras capturar la frontal con `pinecone-01`, incorpora la segunda cámara con `plug pinecone-02` para capturar la lateral. Después usa `unplug pinecone-01` y `view pinecone-02 back` para ensayar la pérdida de la primera cámara y capturar la posterior con la segunda. Teclea `approve` o `reject` cuando aparezca la solicitud en `stick-01`. El servidor marca estas identidades y sus JPEG como simulados. Su evidencia sólo cuenta en misiones de simulación. El [README del simulador](adapters/sim/README.md) incluye el recorrido completo.
+Conecta el cliente MCP a la URL y usa el archivo de token que anuncia el comando. La consola se abre en la misma URL, `/`, con el token del archivo `operator-token` que también anuncia. En la terminal del simulador, tras capturar la frontal con `pinecone-01`, incorpora la segunda cámara con `plug pinecone-02` para capturar la lateral. Después usa `unplug pinecone-01` y `view pinecone-02 back` para ensayar la pérdida de la primera cámara y capturar la posterior con la segunda. Teclea `approve` o `reject` cuando aparezca la solicitud en `stick-01`. El servidor marca estas identidades y sus JPEG como simulados. Su evidencia sólo cuenta en misiones de simulación. El [README del simulador](adapters/sim/README.md) incluye el recorrido completo.
+
+### Consola en vivo para la demo
+
+`uv run physical-os` sirve MCP, la API de dispositivos y la consola en `http://127.0.0.1:8000/`. Pega el token de `uv run physical-os token`. La pantalla muestra cada dispositivo con estado, época, transporte, datos y todas sus capacidades, el registro de acciones con resultados (fotos, cajas de detección, texto OCR, articulaciones), el brazo reBot sobre el URDF oficial, la transcripción de voz y la aprobación humana. Cada capacidad tiene un botón para lanzarla a mano. Sin hardware, `uv run python -m adapters.sim` arranca la misma consola con dispositivos simulados. [Guía de la consola](src/physical_os/operator_assets/README.md)
 
 ### Aprender un dispositivo USB desconocido
 

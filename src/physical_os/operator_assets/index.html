@@ -1,29 +1,103 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PhysicalOS · Operador</title>
-<style>
-    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
-    body { max-width: 40rem; margin: 4rem auto; padding: 0 1.5rem; }
-    form, #choices { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
-    form[hidden] { display: none; }
-    label { display: grid; gap: .375rem; flex: 1 1 16rem; }
-    input, button { font: inherit; padding: .65rem .8rem; }
-    #message { white-space: pre-wrap; overflow-wrap: anywhere; }
-    #status { min-height: 1.5em; }
-</style>
-<main>
-    <h1>Operador de PhysicalOS</h1>
-    <form id="login" autocomplete="off">
-        <label>Token de operador <input id="token" type="password" required></label>
-        <button>Conectar</button>
-    </form>
-    <p id="status" role="status" aria-live="polite">Sin conectar</p>
-    <section aria-label="Solicitud del agente">
-        <p id="message" aria-live="polite"></p>
-        <div id="choices"></div>
+<meta name="color-scheme" content="dark">
+<title>PhysicalOS Console</title>
+<link rel="stylesheet" href="/console.css">
+<body>
+<header class="top">
+    <div class="brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="2"/><rect x="18" y="3" width="11" height="11" rx="5.5"/><rect x="3" y="18" width="11" height="11" rx="5.5"/><rect x="18" y="18" width="11" height="11" rx="2"/></svg>
+        <span>Physical<b>OS</b></span>
+    </div>
+    <div id="profile" class="profile" hidden></div>
+    <div id="mission-bar" class="mission-bar"></div>
+    <div class="top-right">
+        <span id="agent-activity" class="muted"></span>
+        <span id="link" class="link" data-state="off">offline</span>
+        <time id="clock"></time>
+    </div>
+</header>
+
+<section id="plug" class="plug" aria-live="polite"></section>
+
+<main id="app" class="grid">
+    <section class="col body-col" aria-labelledby="body-title">
+        <h2 id="body-title" class="section-title">Body <span id="body-count" class="count"></span></h2>
+        <div id="devices" class="devices"></div>
+        <details class="transports">
+            <summary>How devices connect</summary>
+            <p><b>USB</b> is the default path. PineaCam exposes a USB network link, the reBot arm and wrist camera are USB peripherals on this Mac, and StickS3 is deployed over USB serial.</p>
+            <p><b>Wi-Fi</b> needs a network where clients can reach each other. The venue network MUSZ_Guest isolates clients, so devices on it cannot reach this Mac. Use a phone hotspot or a travel router for StickS3 and Wi-Fi PineaCams.</p>
+            <p><b>Local</b> adapters run on this Mac. <b>Browser</b> is this screen acting as the operator device.</p>
+        </details>
+    </section>
+
+    <section class="col stage-col" aria-labelledby="stage-title">
+        <div id="views" class="views"></div>
+        <div class="stage-head">
+            <h2 id="stage-title" class="section-title">Spotlight</h2>
+            <div id="stage-tabs" class="tabs" role="tablist"></div>
+        </div>
+        <div id="spotlight" class="spotlight"></div>
+    </section>
+
+    <section class="col feed-col">
+        <div class="voice-wrap">
+            <h2 class="section-title">Voice <span class="hint">StickS3 → OpenClaw</span></h2>
+            <div id="voice" class="voice"></div>
+        </div>
+        <div class="log-wrap">
+            <h2 class="section-title">Actions <span id="log-count" class="count"></span></h2>
+            <ol id="log" class="log"></ol>
+        </div>
     </section>
 </main>
-<script src="/operator.js" defer></script>
+
+<div id="prompt" class="prompt" hidden role="dialog" aria-modal="false" aria-labelledby="prompt-text">
+    <div class="prompt-card">
+        <div class="prompt-kind" id="prompt-kind">Operator screen</div>
+        <p id="prompt-text"></p>
+        <div id="prompt-choices" class="prompt-choices"></div>
+    </div>
+</div>
+
+<dialog id="action" class="action">
+    <form id="action-form" method="dialog">
+        <header>
+            <div>
+                <div id="action-device" class="eyebrow"></div>
+                <h3 id="action-title"></h3>
+                <code id="action-name"></code>
+            </div>
+            <button type="button" class="ghost" data-close aria-label="Close">✕</button>
+        </header>
+        <div id="action-fields" class="fields"></div>
+        <p id="action-error" class="error" role="alert"></p>
+        <footer>
+            <button type="button" class="ghost" data-close>Cancel</button>
+            <button id="action-run" class="primary" value="run">Run</button>
+        </footer>
+    </form>
+</dialog>
+
+<div id="login" class="login">
+    <form id="login-form" autocomplete="off">
+        <div class="brand big">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="3" width="11" height="11" rx="2"/><rect x="18" y="3" width="11" height="11" rx="5.5"/><rect x="3" y="18" width="11" height="11" rx="5.5"/><rect x="18" y="18" width="11" height="11" rx="2"/></svg>
+            <span>Physical<b>OS</b></span>
+        </div>
+        <p class="muted">A modular body for OpenClaw. Paste the operator token to open the live console.</p>
+        <label>Operator token <input id="token" type="password" required autofocus></label>
+        <button class="primary">Open console</button>
+        <p class="muted small">Print it with <code>uv run physical-os token</code>. It stays in this tab's memory only.</p>
+        <p id="login-error" class="error" role="alert"></p>
+    </form>
+</div>
+
+<script src="/operator.js"></script>
+<script src="/arm.js"></script>
+<script src="/console.js"></script>
+</body>
 </html>
