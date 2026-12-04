@@ -275,6 +275,9 @@
     function tick() {
         $('#clock').textContent = time(new Date().toISOString());
         if (S) $('#agent-activity').textContent = S.last_agent_activity_at ? `OpenClaw ${ago(S.last_agent_activity_at)}` : 'OpenClaw idle';
+        for (const timer of document.querySelectorAll('[data-since]')) {
+            timer.textContent = `${Math.max(0, (Date.now() - Number(timer.dataset.since)) / 1000).toFixed(0)} s`;
+        }
     }
 
     // ---------- plug & play ----------
@@ -286,7 +289,7 @@
             if (item.stage === 'capabilities') {
                 // A device already attached when discovery started reports every stage at once: no ceremony.
                 const took = (new Date(item.updated_at) - new Date(item.first_seen_at)) / 1000;
-                return took > 1.5 && age < 20;
+                return took > 1.5 && age < (learnedLive(item) ? 120 : 20);
             }
             return age < 180;
         }).slice(-3);
@@ -301,13 +304,15 @@
             if (card.dataset.sig === sig) return card;
             card.dataset.sig = sig;
             const failed = item.stage === 'error';
-            card.className = `attach ${item.stage === 'unknown' ? 'unknown' : ''} ${item.stage === 'disconnected' ? 'disconnected' : ''} ${item.stage === 'capabilities' ? 'done' : ''} ${failed ? 'failed' : ''}`;
+            const learned = learnedLive(item);
+            card.className = `attach ${item.stage === 'unknown' ? 'unknown' : ''} ${item.stage === 'learning' ? 'learning' : ''} ${item.stage === 'disconnected' ? 'disconnected' : ''} ${item.stage === 'capabilities' ? 'done' : ''} ${failed ? 'failed' : ''}`;
             card.replaceChildren();
             const name = item.hardware ? item.hardware.replace(/^SIMULATED\s+/, '') : (item.product || 'USB device');
             const via = TRANSPORTS[item.transport];
             const sub = item.stage === 'disconnected' ? 'Unplugged'
                 : item.stage === 'unknown' ? 'New hardware, not recognised yet'
-                : item.stage === 'capabilities' ? `Ready${via ? ` · over ${via}` : ''}`
+                : item.stage === 'learning' ? 'Unknown hardware · OpenClaw is learning it'
+                : item.stage === 'capabilities' ? `Ready${via ? ` · over ${via}` : ''}${learned ? ` · learned live in ${learned}` : ''}`
                 : `Plugged in${via ? ` over ${via}` : ''}`;
             card.append(el('div', { class: 'ident' },
                 el('span', { class: 'device-icon', html: `<svg viewBox="0 0 24 24">${ICONS[item.capabilities?.length ? kindOf(item.capabilities) : guessKind(`${name} ${item.device_id || ''}`)] || ICONS.sensor}</svg>` }),
@@ -316,6 +321,8 @@
                 tech([item.device_id, item.vid && `${item.vid}:${item.pid}`, item.hardware?.startsWith('SIMULATED') ? 'simulated' : ''].filter(Boolean).join(' · '))));
             if (item.stage === 'unknown') {
                 card.append(el('div', { class: 'note' }, 'OpenClaw can learn this device with the learn-unknown-device skill.'));
+            } else if (item.stage === 'learning') {
+                card.append(learnSteps(item));
             } else if (item.stage === 'disconnected') {
                 card.append(el('div', { class: 'note' }, 'Its actions are withdrawn. The body keeps working without it.'));
             } else {
@@ -334,6 +341,26 @@
             }
             return card;
         }));
+    }
+
+    // Hardware PhysicalOS had no code for: discovery reported it unknown, then OpenClaw learned it.
+    function learnedLive(item) {
+        const history = item.history || [];
+        const unknown = history.find(h => h.stage === 'unknown');
+        const learning = history.filter(h => h.stage === 'learning');
+        if (!unknown || !learning.length) return '';
+        const done = history.find(h => h.stage === 'capabilities' && h.at >= learning[0].at);
+        const end = done ? new Date(done.at) : new Date(learning[learning.length - 1].at);
+        return `${Math.max(0, (end - new Date(unknown.at)) / 1000).toFixed(0)}\u00a0s`;
+    }
+    function learnSteps(item) {
+        const steps = (item.history || []).filter(h => h.stage === 'learning');
+        const started = steps.length ? new Date(steps[0].at) : new Date();
+        return el('div', { class: 'learn' },
+            el('div', { class: 'learn-head' }, el('span', { class: 'spinner' }), 'Learning with the learn-unknown-device skill',
+                el('span', { class: 'elapsed', 'data-since': String(started.getTime()) }, `${Math.max(0, (Date.now() - started) / 1000).toFixed(0)} s`)),
+            el('ol', {}, steps.slice(-4).map((h, i, list) => el('li', { class: i === list.length - 1 ? 'now' : '' },
+                el('time', { class: 'tech' }, time(h.at)), el('span', {}, h.detail)))));
     }
 
     // ---------- devices ----------

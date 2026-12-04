@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import sys
 import tempfile
 from time import monotonic
@@ -296,18 +297,30 @@ class ArmDevice(Device):
 
 
 HELP = "plug/unplug <device> | view <camera> <front|side|back> | approve | reject | answer <choice> | detect/ocr <camera> | status | quit"
+UNKNOWN_HELP = "plug/unplug an2 | learn yes|no|retry | forget | say <phrase>"
 
 
-async def console(devices):
+async def console(devices, unknown=None):
     reader = asyncio.StreamReader()
     loop = asyncio.get_running_loop()
     transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-    print(HELP, flush=True)
+    print(HELP + (f" | {UNKNOWN_HELP}" if unknown else ""), flush=True)
     try:
         while line := await reader.readline():
             match line.decode(errors="replace").split():
                 case ["quit"]:
                     return
+                case ["plug" | "unplug" as action, "an2"] if unknown:
+                    unknown.plug() if action == "plug" else unknown.unplug()
+                case ["learn", "yes" | "no" as choice] if unknown:
+                    unknown.answer(choice == "yes")
+                case ["learn", "retry"] if unknown:
+                    unknown.retry()
+                case ["forget"] if unknown:
+                    unknown.unplug()
+                    unknown.forget()
+                case ["say", *words] if unknown and words:
+                    asyncio.create_task(unknown.say(" ".join(words)))
                 case [action, name] if action in {"plug", "unplug"} and name in devices:
                     devices[name].hotplug(action == "plug")
                 case ["view", name, view] if name.startswith("pinecone-") and name in devices and view in devices[name].images:
@@ -334,7 +347,7 @@ async def console(devices):
         transport.close()
 
 
-async def run(settings, actuator=None, open_console=False):
+async def run(settings, actuator=None, open_console=False, unknown_options=None):
     images = fixture_images()
     app = create_app(settings)
     server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port,
@@ -366,7 +379,12 @@ async def run(settings, actuator=None, open_console=False):
             if not webbrowser.open(url):
                 print(f"Open {url} within two minutes to sign in", flush=True)
         workers = [asyncio.create_task(device.run()) for device in devices.values()]
-        terminal = asyncio.create_task(console(devices))
+        unknown = None
+        if unknown_options is not None:
+            from .unknown_device import UnknownDeviceDemo
+            unknown = UnknownDeviceDemo(settings, app.state.runtime, **unknown_options)
+            workers.append(asyncio.create_task(unknown.run()))
+        terminal = asyncio.create_task(console(devices, unknown))
         workers.append(terminal)
         done, _ = await asyncio.wait([serving, *workers], return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -386,12 +404,28 @@ def add_arm(settings, actuator):
                                 "capabilities": [STATE, *actuator.contract()]}
 
 
+def stop_on_sigterm(*_):
+    # Run the same cleanup as Ctrl+C so child processes (discovery, adapters) stop too.
+    raise KeyboardInterrupt
+
+
 def main(argv=None):
+    signal.signal(signal.SIGTERM, stop_on_sigterm)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--open", action="store_true", help="Open the live console, already signed in")
     parser.add_argument("--meshcat", action="store_true", help="Also show the simulated arm in MeshCat")
     parser.add_argument("--no-arm", action="store_true", help="Skip the Seeed DM arm simulator")
+    parser.add_argument("--unknown-device", action="store_true",
+                        help="Run discovery and let OpenClaw learn hardware PhysicalOS has no code for")
+    parser.add_argument("--real-usb", action="store_true",
+                        help="With --unknown-device, also learn real USB serial devices (asks before probing)")
+    parser.add_argument("--datasheet", type=Path, help="Manufacturer protocol document for a real device")
+    parser.add_argument("--plug-after", type=float, help="Plug the SIMULATED AN-2 automatically after N seconds")
+    parser.add_argument("--learn-backend", choices=("openclaw", "modelbest"), default="openclaw",
+                        help="openclaw (default) or the direct ModelBest fallback")
+    parser.add_argument("--rehearse", type=int, default=0, metavar="N",
+                        help="With --unknown-device, run N timed plug-learn-voice passes and print a summary")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -410,7 +444,11 @@ def main(argv=None):
         if actuator is not None:
             add_arm(settings, actuator)
         try:
-            asyncio.run(run(settings, actuator, args.open))
+            unknown = None
+            if args.unknown_device:
+                unknown = {"real_usb": args.real_usb, "datasheet": args.datasheet, "backend": args.learn_backend,
+                           "plug_after": args.plug_after, "rehearse": args.rehearse}
+            asyncio.run(run(settings, actuator, args.open, unknown))
         except KeyboardInterrupt:
             pass
 

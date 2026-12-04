@@ -1,0 +1,7 @@
+{
+  "id": "physicalos-learn-prompt",
+  "name": "PhysicalOS Learn Prompt",
+  "description": "Dedicated instructions for the learn-unknown-device skill.",
+  "activation": { "onStartup": true },
+  "configSchema": { "type": "object", "additionalProperties": false }
+}

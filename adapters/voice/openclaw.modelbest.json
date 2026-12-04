@@ -23,8 +23,10 @@
             "compat": {
               "supportsTools": true,
               "maxTokensField": "max_tokens",
-              "supportsUsageInStreaming": false
-            }
+              "supportsUsageInStreaming": false,
+              "thinkingFormat": "qwen-chat-template"
+            },
+            "reasoning": true
           }
         ]
       }

@@ -129,6 +129,54 @@ Una persona habla y otra opera. Usad frases cortas en un solo idioma. El guion e
 
 La voz entiende inventario, foto («haz una foto»), escena («¿qué ves?»), desplazamientos del brazo en seis direcciones y abrir la pinza. Las poses con nombre («saluda», «señala»), el cierre de pinza y el agarre se lanzan con los botones del panel del brazo. Si queréis un gesto, el operador pulsa *Named pose* mientras quien habla lo anuncia.
 
+## Momento estrella: hardware desconocido
+
+Se enchufa un dispositivo para el que PhysicalOS no tiene ni una línea de código y el agente aprende a usarlo en directo. Es el Tindra Labs AN-2 `SIMULATED`, un nodo ambiental ficticio con temperatura, luz y un anillo RGB. Va por puerto serie (USB `1209:0010`). Su [datasheet](fixtures/tindra-an2/DATASHEET.md) tiene diez líneas, como el de un fabricante. El emulador publica el puerto en el bus virtual de discovery. No hay manifiesto, adaptador ni identidad para él: el comando borra `discovery/.state/learned/` al arrancar.
+
+**Comando** (sustituye a `physical-os demo` en el ensayo de este momento; requiere `openclaw` 2026.12.2 y `MODELBEST_API_KEY` en `.env`):
+
+```sh
+uv run --env-file .env physical-os demo --unknown-device
+```
+
+En la terminal de la demo, `plug an2` enchufa el AN-2. `say <frase>` envía una orden de texto por OpenClaw, como haría el puente de voz. Después vienen `unplug an2` y `forget`, que olvida lo aprendido para repetir. `--plug-after 5` lo enchufa solo y `--rehearse 3` hace tres pasadas cronometradas y escribe el resumen en `discovery/.state/unknown-device-rehearsal.json`.
+
+**Qué pasa y qué se ve** (ensayo con `--rehearse 3` en el Mac, desde el enchufe; registro a los 19,2 / 12,8 / 12,5 s y las dos órdenes de voz hechas a los 45,6 / 36,5 / 34,4 s):
+
+| t | Qué ocurre | Consola |
+| --- | --- | --- |
+| 0 s | `plug an2` | Tarjeta *AN-2 Ambient Node · Plugged in over USB serial* |
+| ~1 s | Discovery no lo reconoce y guarda el informe en `discovery/.state/unknown/` | Tarjeta amarilla *New hardware, not recognised yet* |
+| ~1 s | OpenClaw (MiniCPM5) ejecuta la skill `learn-unknown-device` con el informe y el datasheet | Tarjeta azul *Unknown hardware · OpenClaw is learning it* con los pasos y el cronómetro |
+| ~10 s | El borrador pasa la validación automática y la autoprueba de sólo lectura (`?ID`, `?T`, `?L`) contra el puerto | *Self-test passed: …* |
+| ~10 s | Se generan el manifiesto y el adaptador y se provisiona su identidad | — |
+| 12–20 s | Discovery recarga sin reiniciar, lo identifica y el lanzador genérico arranca el adaptador, que se registra | *Connected → … → Capabilities live · learned live in N s*, y el dispositivo en *Body* con un formulario por capacidad |
+| ~25 s | `say ¿Qué temperatura hace?` → «Simulación: 23,7 °C» (11–15 s por orden) | *Voice* y *Actions* |
+| ~35 s | `say Enciende la luz en rojo` → el anillo se pinta rojo en la terminal | *Actions*: la capacidad de color con `r=255` |
+
+Los nombres de las capacidades los elige el modelo en cada pasada (`env.temperature.v1`, `light.color.v1`…). Las órdenes de voz se resuelven con la descripción y el esquema que declaró el dispositivo. Los botones de *Body* sirven igual.
+
+**Frase:** «Este aparato no existía para PhysicalOS hace treinta segundos. El agente ha leído su hoja de datos, ha escrito su adaptador, lo ha probado sin tocar nada y ya lo usa por voz.»
+
+**Seguridad que se puede contar:** el informe y el datasheet son datos no fiables. El borrador del modelo sólo pasa si cumple el formato, los esquemas y las expresiones. La autoprueba envía únicamente los comandos de lectura documentados; los de escritura sólo se renderizan. Con hardware real, la demo espera a que el operador escriba `learn yes` antes de enviar el primer byte.
+
+**Con un dispositivo real del venue** (USB serie genérico con protocolo de texto por líneas y su documentación):
+
+```sh
+uv run --env-file .env physical-os demo --unknown-device --real-usb --datasheet ruta/al/protocolo.md
+```
+
+Discovery vigila también el USB real. El dispositivo aparece como desconocido y la terminal pide permiso para la autoprueba de sólo lectura (`learn yes` / `learn no`). El dispositivo no se marca `SIMULATED`; `say` lo usa en una misión física. Si el protocolo es binario o no tiene un comando de lectura seguro, quedaos con el AN-2.
+
+**Plan B de este momento:**
+
+| Falla | Qué hacer |
+| --- | --- |
+| Un borrador falla la validación | No hace falta nada: el error vuelve al modelo y lo corrige (como mucho tres borradores, unos 10 s cada uno). Contadlo como parte de la demo. |
+| OpenClaw no arranca o tarda | `learn retry`. Si persiste, relanzad con `--learn-backend modelbest`, que envía el mismo brief directamente a MiniCPM5 sin OpenClaw, y decidlo en voz alta. |
+| ModelBest no responde | Enseñad el vídeo del ensayo y, en directo, el resto de la demo. |
+| La voz no ejecuta la orden | `say` ya repite la frase una vez si el agente no ejecutó nada (se ve en la terminal). Si vuelve a fallar, usad el formulario de la capacidad en *Body*: el contrato es el que el dispositivo declaró. |
+
 ## Plan B
 
 Decidlo en voz alta y sin dramatismo: «esto es el modo simulado».

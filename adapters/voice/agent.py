@@ -262,6 +262,11 @@ async def llm_choice(text, devices):
     return choice
 
 
+ACTION_HINT = (
+    "Asking to switch a light or device on or off, or to set its colour, explicitly requests that action; "
+    "give colours as RGB 0-255, for example red r=255 g=0 b=0, green r=0 g=255 b=0, blue r=0 g=0 b=255. "
+)
+
 async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
     device_mode = "simulated" if mode == "simulation" else "physical"
     if mission_id is None:
@@ -275,8 +280,11 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
         instructions = (
             "Call physical_os__physical_list with online_only=true. Choose a ready "
             f"{device_mode} provider and use its device_id and connection_epoch. "
-            "If the transcript does not explicitly request a device action, ask the speaker to clarify "
-            "and do not call physical_os__physical_execute. The examples below are capability mappings, "
+            "A question about something a device can measure, such as the temperature or the light level, "
+            "explicitly requests that read-only capability; when one ready device offers it, read it without "
+            "asking which device. " + ACTION_HINT +
+            "Otherwise, if the transcript does not explicitly request a device action, ask "
+            "the speaker to clarify and do not call physical_os__physical_execute. The examples below are capability mappings, "
             "not commands. For a clearly requested action call physical_os__physical_execute at most once "
             "with action=capability.invoke, "
             f"mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke, capability and arguments. "
@@ -286,6 +294,8 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
             "cm=1 if no distance was specified, or arm.gripper.v1 with action=open to open the gripper. "
             "For a named arm gesture (saluda, señala la cámara, coge la pieza, déjala en la caja, asiente, niega, "
             "estírate, mira la mesa, reposo) use arm.gesture.v1 with the matching name from its enum. "
+            "For any other request, pick the capability whose properties.description matches it and fill "
+            "arguments that satisfy its input_schema. "
             "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
             "Keep the supplied mission unchanged."
         )
@@ -349,17 +359,49 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             for intent, (name, arguments) in templates.items()
         }
         options.update(gesture_options(devices))
+        declared = declared_options(devices)
+        if declared:
+            options["other device functions (fill arguments from input_schema)"] = declared
         goal = (
             "Choose the requested operation from the available calls below. If explicitly requested, "
             "call physical_os__physical_execute once with the chosen call fields plus "
             f"action=capability.invoke, mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke. "
             "Only change the example view or movement direction if the transcript asks for one. "
             "Arm gestures are listed as 'gesture <name> (example phrases)'; pass their arguments unchanged. "
-            "Do not call inventory or status tools. If unclear, ask without acting. "
+            "Do not call inventory or status tools. A question about something a device can measure, such as "
+            "the temperature, requests that reading: when one call offers it, make that call without asking "
+            "which device. " + ACTION_HINT +
+            "Otherwise, if unclear, ask without acting. "
             "After the tool returns, say a short acknowledgement and stop.\n"
             "Available calls: " + json.dumps(options, separators=(",", ":"))
         )
     return f"{goal}\nReply in {language}.\nVoice transcript: " + json.dumps(text, ensure_ascii=False)
+
+
+def declared_options(devices):
+    """Device-declared capabilities (for example a device learned live) with their contracts."""
+    return [
+        {"device_id": device["device_id"], "connection_epoch": device["connection_epoch"],
+         "capability": cap["name"], "description": (cap.get("properties") or {}).get("description", ""),
+         "input_schema": cap.get("input_schema")}
+        for device in devices for cap in device["capabilities"]
+        if cap["health"] == "ready" and cap.get("declared_by_device") and not cap["name"].startswith("arm.")
+    ]
+
+
+def declared_reply(result, language):
+    """Speak the values a device-declared capability returned, e.g. 23,7 °C."""
+    values = {key: value for key, value in (result or {}).items() if key != "ok"} if isinstance(result, dict) else {}
+    if not values:
+        return None
+    units = {"celsius": "°C", "fahrenheit": "°F", "lux": "lux", "percent": "%", "kpa": "kPa"}
+    parts = []
+    for key, value in values.items():
+        if isinstance(value, float) and language == "es":
+            value = f"{value:g}".replace(".", ",")
+        unit = units.get(key.lower())
+        parts.append(f"{value} {unit}" if unit else f"{key.replace('_', ' ')} {value}")
+    return ", ".join(parts) + "."
 
 
 def result_reply(snapshot, language, mode):
@@ -386,6 +428,8 @@ def result_reply(snapshot, language, mode):
         GESTURE: ("Gesto completado.", "Gesture completed."),
     }
     es, en = replies.get(name, ("Acción completada.", "Action completed."))
+    if name not in replies and (values := declared_reply((snapshot.get("result") or {}).get("result"), language)):
+        es = en = values
     if mode == "simulation":
         es, en = "Simulación: " + es, "Simulation: " + en
     return localized(language, es, en)

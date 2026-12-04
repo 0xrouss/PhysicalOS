@@ -69,6 +69,12 @@ La configuración persistente vive en `discovery/.env`, ignorado por Git. Los pe
 
 Para ensayar el cambio de dispositivo sin USB, usa [Desarrollo sin hardware](../README.md#desarrollo-sin-hardware).
 
+### Dispositivos aprendidos y bus virtual
+
+Además de `manifests/`, discovery carga lo que deja la skill `learn-unknown-device` en `.state/learned/`: un directorio por dispositivo con `manifest.json`, `adapter.py` y `protocol.json`, y `pairings.env` (0600) con el emparejamiento y el token. Cuando cambia alguno de esos archivos, recarga sin reiniciar y vuelve a identificar los dispositivos que seguían desconocidos. Los IDs aprendidos se suman a `DISCOVERY_DEVICE_IDS`.
+
+Los dispositivos simulados se enchufan en `.state/virtual/`: cada JSON describe los descriptores USB y el pseudoterminal que hace de puerto serie. Discovery los trata como cualquier adjunto serie y marca sus informes con `simulated: true`. `--virtual-only` ignora el árbol USB real y `--env` usa otro archivo de identidades. Así lo arranca `physical-os demo --unknown-device` ([guion](../DEMO.md#momento-estrella-hardware-desconocido)).
+
 ## Prueba física
 
 Provisiona una cámara y arranca el servidor y el demonio. Conecta la PineaCam con un cable de datos. Espera las líneas `identificado como PineaCam`, `adaptador desplegado y en ejecución`, `registrado` y `autoprueba JPEG superada`. Comprueba en el servidor que el heartbeat de la cámara publique `vision.capture.v1` con estado `ready`. Retira el cable y verifica el evento `desconectado` en el log y, tras el timeout de heartbeat, el estado offline en el servidor. Vuelve a enchufar el cable y verifica que el mismo ID abra una época de registro nueva.

@@ -109,6 +109,17 @@ body:not(.detail) .tech { display: none !important; }
 .attach.disconnected { border-color: var(--offline); }
 .attach.failed { border-color: var(--offline); }
 .attach.done { border-color: var(--line); }
+.attach.learning { border-color: var(--agent); }
+.attach.learning .ident .sub { color: var(--agent); }
+.learn { display: grid; gap: .5rem; min-width: 0; }
+.learn-head { display: flex; align-items: center; gap: .6rem; font-size: 1.1rem; font-weight: 650; color: var(--agent); }
+.learn-head .elapsed { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-2); font-weight: 500; }
+.learn ol { list-style: none; margin: 0; padding: 0; display: grid; gap: .25rem; }
+.learn li { display: flex; gap: .7rem; color: var(--text-2); font-size: 1rem; min-width: 0; animation: rise .35s ease-out backwards; }
+.learn li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.learn li.now { color: var(--text); }
+.spinner { flex: none; width: 1rem; height: 1rem; border-radius: 50%; border: 2px solid var(--ink-3); border-top-color: var(--agent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .attach .ident { display: grid; grid-template-columns: auto 1fr; gap: .1rem 1rem; align-items: center; }
 .attach .ident .device-icon { grid-row: span 3; width: 3.4rem; height: 3.4rem; border-radius: 12px; }
 .attach .ident .device-icon svg { width: 2rem; height: 2rem; stroke-width: 1.6; }
