@@ -92,6 +92,8 @@ class Attachment:
                 log(name, f"{device_id} → autoprueba JPEG superada")
             if "already has a running adapter" in line:
                 log(name, f"{device_id} → sesión de despliegue previa activa")
+            if line.startswith("self-test unavailable: "):
+                log(name, f"{device_id} → {line}")
             if "device request failed" in line or line.startswith("Device API "):
                 status = re.search(r"\b[45]\d\d\b", line)
                 log(name, f"{device_id} → error del servidor" + (f" HTTP {status[0]}" if status else ""))
@@ -194,7 +196,7 @@ def advance(attachment, adapters, executor, state, active, observe):
         attachment.retry_later()
         return
     try:
-        if interface.transport == "serial":
+        if interface.transport == "serial" and not interface.name.startswith("/dev/cu.usbserial"):
             try:
                 SERIAL_LOCK.mkdir(mode=0o700)
             except FileExistsError:

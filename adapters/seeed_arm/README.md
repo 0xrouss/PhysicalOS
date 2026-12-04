@@ -1,6 +1,29 @@
 # Seeed Studio reBot B601-DM
 
-El adaptador publica la presencia del puente USB‑CAN `XCAN-USB` (`0c72:000c`) en macOS y ofrece telemetría Damiao por MCP.
+## Integración por discovery
+
+El montaje aparece como tres adjuntos USB independientes. Cada uno tiene su propio ID de dispositivo, token y época de registro.
+
+| Adjunto observado | Manifiesto | Capacidad MCP |
+| --- | --- | --- |
+| XCAN-USB `0c72:000c` | `rebot-follower.json` | `arm.state.v1` |
+| Puerto serie `USB Serial` `1a86:7523` del reBot Arm 102 | `rebot-leader.json` | `arm.state.v1` |
+| `USB HD Camera` UVC `1e45:8022` | `rebot-wrist.json` | `vision.capture.v1` |
+
+Discovery puede generar los informes de los tres adjuntos en `discovery/.state/unknown/` a partir de sus descriptores USB. Esos informes son la entrada de [learn-unknown-device](../../skills/learn-unknown-device/README.md). Los manifiestos del reBot están en `discovery/manifests/` y lanzan el adaptador con el mecanismo genérico. El puente serie usa un chip presente en muchos productos. Confirma físicamente cada cable y empareja la ubicación USB del informe antes de desplegar.
+
+1. Provisiona tres identidades físicas distintas en el archivo de credenciales del servidor. Autoriza `arm.state.v1` en las del seguidor y del líder, y `vision.capture.v1` en la de la cámara. Añade los tres IDs a `DISCOVERY_DEVICE_IDS`. Para cada ID configura `DISCOVERY_DEVICE_<ID>_USB_LOCATION` con los ocho dígitos hexadecimales del informe y `DISCOVERY_DEVICE_<ID>_TOKEN` con su credencial privada. Cambiar de puerto u orden en un hub puede requerir actualizar la ubicación.
+2. En macOS Apple Silicon instala el controlador de usuario [PCBUSB](https://mac-can.github.io/drivers/libPCBUSB.html) y haz que su `libPCBUSB.dylib` esté disponible en la ruta de búsqueda del proceso. El manifiesto usa `PCAN_USBBUS1` para un solo puente XCAN-USB y el adaptador rechaza una selección ambigua. La cámara requiere Swift y acceso a Cámara para la aplicación anfitriona de macOS. Se selecciona por la identidad AVFoundation derivada de ubicación, VID y PID.
+3. Obtén la aprobación del operador siguiendo la autoprueba de la skill antes de abrir los buses de los motores. Después arranca discovery con `REBOT_READ_APPROVED=1` en su entorno. El seguidor pide feedback Damiao por CAN a 1 Mbit/s. El líder consulta `0x0a` en UART a 1 Mbaud. La cámara puede funcionar sin la aprobación de los buses. Cada capacidad pasa a `ready` al obtener una lectura válida. [Seeed y LeRobot](https://wiki.seeedstudio.com/rebot_arm_b601_dm_lerobot/) · [Manual Damiao](https://files.seeedstudio.com/products/Damiao/DM-J4310-en.pdf) · [Protocolo Fashion Star](https://fashionstar.com.hk/wiki/protocols/servo/uart-rs485/)
+4. En OpenClaw, usa `physical_list` para identificar cada proveedor y su época. Llama a `physical_execute` con `action: "capability.invoke"`, una misión activa, el ID, la época y una clave de idempotencia nueva. Para `arm.state.v1` usa `arguments: {}`. Para la cámara usa `arguments: {"target_view": "front"}` o la vista solicitada por la misión. La posición de la cámara depende del montaje. `physical_status` devuelve las posiciones en radianes, los IDs que faltan o el JPEG nuevo con `include_images: true`. El líder usa IDs 0–6 y el seguidor usa 1–7. El último motor es la pinza en ambos.
+
+El adaptador ofrece lectura y captura. Las posiciones son las devueltas por cada bus y pueden tener referencias angulares distintas entre brazos. El adaptador carece de comandos de movimiento, homing, calibración o teleoperación.
+
+Ejecuta `uv run --locked pytest -q tests/test_seeed_rebot.py tests/test_discovery_macos.py` para ensayar el recorrido discovery → registro → lectura MCP con un brazo simulado y el decodificador UART sin hardware.
+
+## Monitor de puente XCAN-USB
+
+El monitor independiente publica la presencia del puente USB‑CAN `XCAN-USB` (`0c72:000c`) en macOS y ofrece telemetría Damiao por MCP.
 
 ```sh
 uv run --locked python -m adapters.seeed_arm --probe

@@ -20,7 +20,7 @@ dependencies = [
 physical-os = "physical_os.cli:main"
 
 [project.optional-dependencies]
-seeed-arm = ["motorbridge==0.6.1; sys_platform == 'darwin' and platform_machine == 'arm64'"]
+seeed-arm = ["motorbridge==0.6.1; sys_platform == 'darwin' and platform_machine == 'arm64'", "pyserial==3.5"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10"]
