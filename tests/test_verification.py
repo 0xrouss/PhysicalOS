@@ -18,7 +18,7 @@ def fixture():
 
 
 def obs(*ids):
-    return Observation(detected_markers=tuple(ids), marker_dictionary=D)
+    return Observation("aruco_marker", {"detected_markers": list(ids), "dictionary": D})
 
 
 def test_fixture_maps_views_to_markers(fixture):
@@ -49,7 +49,7 @@ def test_same_evidence_cannot_fill_two_views(fixture):
 def test_other_markers_do_not_complete_other_views(fixture):
     v = evaluate_view(fixture, "side", obs(10, 11), "h3", {}, set())
     assert v.accepted
-    assert v.detected_markers == (10, 11)
+    assert v.to_validation()["detected_markers"] == [10, 11]
     accepted, missing = progress(fixture, {"side": "ev3"})
     assert accepted == ["side"] and missing == ["front", "back"]
 
@@ -75,7 +75,7 @@ def test_unknown_view_is_rejected(fixture):
 
 
 def test_marker_from_other_dictionary_is_rejected(fixture):
-    o = Observation(detected_markers=(10,), marker_dictionary="DICT_6X6_250")
+    o = Observation("aruco_marker", {"detected_markers": [10], "dictionary": "DICT_6X6_250"})
     assert evaluate_view(fixture, "front", o, "h7", {}, set()).reason is Reason.UNSUPPORTED_CONDITION
 
 
@@ -114,3 +114,23 @@ def test_aruco_view_without_marker_id_fails():
     views = {"front": {"type": "aruco_marker", "dictionary": D}}
     with pytest.raises(ValueError, match="marker_id"):
         parse_fixture({"fixture_id": "x", "object_id": "o", "views": views})
+
+
+def test_observation_from_other_condition_type_is_rejected(fixture):
+    o = Observation("qr_code", {"qr_text": "front"})
+    assert evaluate_view(fixture, "front", o, "h8", {}, set()).reason is Reason.UNSUPPORTED_CONDITION
+
+
+def test_new_check_type_plugs_in_without_touching_rules(monkeypatch):
+    """A second condition type only needs a verifier registered under its name."""
+    from physical_os import verification
+
+    class QrVerifier:
+        def verify(self, observation, condition):
+            ok = observation.data.get("qr_text") == condition["text"]
+            return verification.Verdict(ok, Reason.ACCEPTED if ok else Reason.WRONG_MARKER, dict(observation.data))
+
+    monkeypatch.setitem(verification.VERIFIERS, "qr_code", QrVerifier())
+    f = parse_fixture({"fixture_id": "x", "object_id": "o", "views": {"lid": {"type": "qr_code", "text": "LID-7"}}})
+    assert evaluate_view(f, "lid", Observation("qr_code", {"qr_text": "LID-7"}), "h", {}, set()).accepted
+    assert not evaluate_view(f, "lid", Observation("qr_code", {"qr_text": "BOX"}), "h", {}, set()).accepted
