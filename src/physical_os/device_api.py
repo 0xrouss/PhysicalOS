@@ -4,7 +4,9 @@ import asyncio
 from ipaddress import ip_address
 import json
 from pathlib import Path
+import logging
 import secrets
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import APIRouter, Request
@@ -61,31 +63,87 @@ def simulation_state(directory: Path, device_id: str) -> dict:
     return {"online": True, "view": SIMULATORS[device_id]}
 
 
+def _fixture_jpeg(directory: Path, view: str) -> bytes:
+    from .markers import render_view_image
+    from .missions import fixture_for
+
+    generated = directory / "fixtures" / f"{view}.jpg"
+    if generated.is_file():
+        return generated.read_bytes()
+    return render_view_image(fixture_for("three_faces_v1"), view)
+
+
+async def _simulate_operation(client, device, session, command, directory, view, frame_seq):
+    endpoint = f"{device}/operations/{command['operation_id']}"
+    ack = await client.post(endpoint + "/ack", json=session)
+    if not ack.is_success:
+        return
+    if command["capability"] != CAMERA:
+        displayed = {"displayed": True}
+        if command["capability"] == "ui.prompt.v1":
+            displayed["interaction_id"] = command["interaction"]["interaction_id"]
+        elif command["capability"] == "ui.clear.v1":
+            displayed["interaction_id"] = command["arguments"]["interaction_id"]
+        await client.post(endpoint + "/result", json=dict(session, result=displayed))
+        return
+    try:
+        jpeg = await asyncio.to_thread(_fixture_jpeg, directory, view)
+    except (OSError, Problem, ModuleNotFoundError) as error:
+        logging.getLogger(__name__).warning("Cannot load simulated fixtures: %s", error)
+        await client.post(endpoint + "/result", json=dict(session, error={
+            "code": "NO_VALID_EVIDENCE", "message": "Simulated fixture could not be loaded", "retryable": True,
+        }))
+        return
+    metadata = dict(session, schema_version=1, frame_seq=frame_seq, captured_at_device=None,
+                    width=640, height=480, mime_type="image/jpeg")
+    await client.post(endpoint + "/image", files={
+        "metadata": (None, json.dumps(metadata), "application/json"),
+        "image": ("simulated.jpg", jpeg, "image/jpeg"),
+    })
+
+
 async def serve_simulator(app, device_id: str) -> None:
     settings = app.state.runtime.settings
     provider = settings.identity(device_id)
     if not provider.get("simulated"):
-        raise ValueError(f"Configure a simulated identity for {device_id}")
+        logging.getLogger(__name__).warning("Configure a simulated identity for %s", device_id)
+        return
     boot_id, session = str(uuid4()), None
+    frame_seq, next_heartbeat = 0, 0.0
+    device = f"/v1/devices/{device_id}"
     capabilities = [{"name": name, "health": "ready", "properties": {}} for name in provider["capabilities"]]
     registration = dict(schema_version=1, device_id=device_id, boot_id=boot_id, label=f"SIMULATED {device_id}",
                         adapter_kind="fixture", capabilities=capabilities)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1",
                                  headers={"Authorization": f"Bearer {provider['token']}"}) as client:
         while True:
-            if simulation_state(settings.data_dir, device_id)["online"]:
-                if session is None:
-                    response = await client.post("/v1/devices/register", json=registration)
-                    response.raise_for_status()
-                    session = {"boot_id": boot_id, "connection_epoch": response.json()["connection_epoch"]}
-                heartbeat = await client.post(f"/v1/devices/{device_id}/heartbeat", json={**session, "capabilities": capabilities})
+            state = simulation_state(settings.data_dir, device_id)
+            if not state["online"]:
+                session = None
+                await asyncio.sleep(settings.poll_ms / 1000)
+                continue
+            if session is None:
+                response = await client.post("/v1/devices/register", json=registration)
+                response.raise_for_status()
+                session = {"boot_id": boot_id, "connection_epoch": response.json()["connection_epoch"]}
+                next_heartbeat = 0
+            if monotonic() >= next_heartbeat:
+                heartbeat = await client.post(device + "/heartbeat", json={**session, "capabilities": capabilities})
+                next_heartbeat = monotonic() + settings.heartbeat_ms / 1000
                 if heartbeat.json().get("error", {}).get("code") == "STALE_SESSION":
                     session = None
-                else:
-                    heartbeat.raise_for_status()
-            else:
+                    continue
+                heartbeat.raise_for_status()
+            reply = await client.post(device + "/poll", json=session)
+            if reply.json().get("error", {}).get("code") == "STALE_SESSION":
                 session = None
-            await asyncio.sleep(settings.heartbeat_ms / 1000)
+                continue
+            reply.raise_for_status()
+            command = reply.json()["command"]
+            if command:
+                frame_seq += command["capability"] == CAMERA
+                await _simulate_operation(client, device, session, command, settings.data_dir, state["view"], frame_seq)
+            await asyncio.sleep(settings.poll_ms / 1000)
 
 
 @router.post("/{device_id}/poll")
