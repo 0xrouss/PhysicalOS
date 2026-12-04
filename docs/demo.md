@@ -33,6 +33,10 @@ Pide documentar el objeto sin fijar de antemano qué cámara verá cada cara. Re
 
 Para recuperar la misma misión después de reiniciar PhysicalOS, usa `physical_status` con su `mission_id`. Si está en `paused`, llama a `physical_execute` con `action: "mission.resume"`, el ID y una clave idempotente nueva. Comprueba las vistas guardadas y vuelve a pedir solo las pendientes con las épocas actuales. Una operación `unknown` sigue en el historial y el servidor conserva su incertidumbre.
 
+## Voz por USB
+
+La [guía de voz](../adapters/voice/README.md) incluye el ensayo en el Mac, los comandos para cargar el script del StickS3 y el feed de transcripción, decisión, acción y respuesta que consume la UI.
+
 ## Datos para la entrega
 
 Conserva el commit del núcleo, el de los componentes integrados y las versiones del día de la demo. Anota el ID de la misión física, los dispositivos que aportaron las tres vistas, el resultado del reinicio y la ficha en la interfaz de operador. Graba el vídeo de respaldo tras repetir el recorrido completo. Identifica cualquier grabación de fixtures como `SIMULATED`.
