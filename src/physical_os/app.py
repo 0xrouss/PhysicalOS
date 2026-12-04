@@ -3,13 +3,12 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from importlib.util import find_spec
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import device_api
+from . import device_api, operator_api
 from .mcp_server import build_mcp
 from .missions import Missions
 from .operations import Operations
@@ -87,8 +86,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "schema_version": 1}
 
     app.include_router(device_api.router)
-    if find_spec(".operator_api", __package__) is not None:
-        from .operator_api import router as operator_router
-        app.include_router(operator_router)
+    app.include_router(operator_api.router)
     app.mount("/", transport)
     return app

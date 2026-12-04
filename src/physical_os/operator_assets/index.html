@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhysicalOS · Operador</title>
+<style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+    body { max-width: 40rem; margin: 4rem auto; padding: 0 1.5rem; }
+    form, #choices { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
+    form[hidden] { display: none; }
+    label { display: grid; gap: .375rem; flex: 1 1 16rem; }
+    input, button { font: inherit; padding: .65rem .8rem; }
+    #message { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #status { min-height: 1.5em; }
+</style>
+<main>
+    <h1>Operador de PhysicalOS</h1>
+    <form id="login" autocomplete="off">
+        <label>Token de operador <input id="token" type="password" required></label>
+        <button>Conectar</button>
+    </form>
+    <p id="status" role="status" aria-live="polite">Sin conectar</p>
+    <section aria-label="Solicitud del agente">
+        <p id="message" aria-live="polite"></p>
+        <div id="choices"></div>
+    </section>
+</main>
+<script src="/operator.js" defer></script>
+</html>
