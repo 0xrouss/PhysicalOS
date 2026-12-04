@@ -1,9 +1,21 @@
+import asyncio
+from contextlib import suppress
+import socket
 from types import SimpleNamespace
 
+import httpx
+import httpx2
 import numpy as np
 import pytest
+import uvicorn
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 
-from adapters.seeed_arm import sdk_worker as worker
+from physical_os.app import create_app
+from physical_os.storage import Settings, init_config
+
+from adapters.seeed_arm import discovered, sdk_worker as worker
+from adapters.seeed_arm.sdk_motion import CONTRACTS, PICK, SDKMotion
 
 
 @pytest.mark.parametrize("failure", [None, "lost_feedback", "empty_gripper"])
@@ -74,3 +86,87 @@ def test_one_sdk_session_holds_all_axes_and_restores_the_gripper(monkeypatch, fa
     assert [joint for event, joint in events if event == "enable"] == list(range(1, 8))
     assert events[-7:] == [("disable", joint) for joint in range(1, 8)]
     assert motors[7].registers == {9: 0, 10: 2}
+
+
+def test_registered_sdk_pick_runs_as_one_mcp_operation(tmp_path, monkeypatch):
+    class SimulatedSDK(SDKMotion):
+        def __init__(self):
+            self.calls = []
+
+        def contract(self):
+            return {PICK: CONTRACTS[PICK]}
+
+        def available(self):
+            return {PICK}
+
+        def run(self, capability, values, budget_s):
+            self.calls.append((capability, values, budget_s))
+            return {"joints_rad": [0] * 6, "gripper_rad": 0, "stages": ["approach", "close", "lift", "open", "home"]}
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PHYSICAL_OS_POLL_MS", "30")
+    monkeypatch.setenv("PHYSICAL_OS_HEARTBEAT_MS", "50")
+    init_config()
+    settings = Settings.load("simulation")
+    device_id, token = "sim-rebot-sdk", "sim-rebot-sdk-token"
+    settings.devices[device_id] = {"token": token, "simulated": True, "virtual": False,
+                                   "capabilities": [discovered.STATE, PICK]}
+    sdk = SimulatedSDK()
+    arguments = {"target_id": "test-part", "position_m": [0.2, 0.0, 0.02]}
+
+    async def exercise(listener):
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(create_app(settings), log_level="warning", proxy_headers=False))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(8):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+                async with (
+                    httpx.AsyncClient(base_url=url, headers={"Authorization": f"Bearer {token}"}, trust_env=False) as device,
+                    httpx2.AsyncClient(headers={"Authorization": f"Bearer {settings.mcp_token}"}, trust_env=False) as mcp_client,
+                    streamable_http_client(url + "/mcp", http_client=mcp_client) as streams,
+                    ClientSession(*streams) as session,
+                ):
+                    await session.initialize()
+                    await session.list_tools()
+                    adapter = asyncio.create_task(discovered.run(device, lambda view: {}, "follower", device_id,
+                                                                 "Simulated reBot", simulated=True, actuator=sdk))
+                    try:
+                        async def call(tool, values):
+                            result = await session.call_tool(tool, values)
+                            assert not result.is_error, result.structured_content
+                            return result.structured_content
+
+                        while True:
+                            providers = (await call("physical_list", {"capability": PICK}))["devices"]
+                            if providers and any(c["name"] == PICK and c["health"] == "ready"
+                                                 for c in providers[0]["capabilities"]):
+                                break
+                            await asyncio.sleep(0.02)
+                        mission = await call("physical_execute", {"action": "mission.create", "idempotency_key": "mission",
+                            "mode": "simulation", "template_id": "document_three_views", "fixture_id": "three_faces_v1",
+                            "goal_text": "Test an atomic reBot pick"})
+                        operation = await call("physical_execute", {"action": "capability.invoke", "idempotency_key": "pick",
+                            "mission_id": mission["mission_id"], "device_id": device_id,
+                            "connection_epoch": providers[0]["connection_epoch"], "capability": PICK, "arguments": arguments})
+                        while True:
+                            status = (await call("physical_status", {"operation_id": operation["operation_id"],
+                                                                      "wait_ms": 100}))["snapshot"]
+                            if status["state"] not in {"accepted", "running"}:
+                                break
+                        assert status["state"] == "succeeded", status
+                        assert status["result"]["simulated"]
+                        assert status["result"]["result"]["stages"][-1] == "home"
+                        assert len(sdk.calls) == 1
+                        assert sdk.calls[0][:2] == (PICK, arguments)
+                    finally:
+                        adapter.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await adapter
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 5)
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        asyncio.run(exercise(listener))
