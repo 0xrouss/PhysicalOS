@@ -168,3 +168,34 @@ def test_spoken_inventory_skips_technical_capability_names(monkeypatch):
         {"name": "arm.gripper.v1", "health": "ready"}, {"name": "arm.pick.v1", "health": "ready"},
     ]}]
     assert agent.inventory_reply(devices, "es") == "reBot Arm puede accionar la pinza."
+
+
+def test_voice_closes_only_its_own_unfinished_mission(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    calls = []
+    open_goal = [agent.VOICE_GOAL + "Haz una foto"]
+
+    async def call(name, **arguments):
+        calls.append((name, arguments.get("action")))
+        if name == "physical_status":
+            return {"snapshot": {"goal_text": open_goal[0]}}
+        if arguments.get("action") == "mission.create" and open_goal[0]:
+            raise agent.PhysicalError("MISSION_BUSY", {"mission_id": "mission_old"})
+        if arguments.get("action") == "mission.cancel":
+            open_goal[0] = None
+        return {"mission_id": "mission_new", "next_event_id": 0}
+
+    bridge = Bridge(SimpleNamespace(profile="simulation", agent="offline"), None, None)
+    monkeypatch.setattr(bridge, "call", call)
+    assert asyncio.run(bridge.open_mission("voice:t", "simulation", "Abre la pinza"))["mission_id"] == "mission_new"
+    assert calls == [("physical_execute", "mission.create"), ("physical_status", None),
+                     ("physical_execute", "mission.cancel"), ("physical_execute", "mission.create")]
+
+    calls.clear()
+    open_goal[0] = "Document the object"
+    with pytest.raises(agent.PhysicalError):
+        asyncio.run(bridge.open_mission("voice:u", "simulation", "Abre la pinza"))
+    assert ("physical_execute", "mission.cancel") not in calls

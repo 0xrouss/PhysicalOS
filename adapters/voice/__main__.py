@@ -189,9 +189,7 @@ class Bridge:
                 raise agent.ToolError("Selected provider is unavailable")
             await publish("decision", name, backend=backend, device_id=device["device_id"], arguments=arguments)
 
-        mission = await self.call("physical_execute", action="mission.create", idempotency_key=f"{key}:mission",
-                                  template_id="document_three_views", fixture_id="three_faces_v1",
-                                  mode=profile, goal_text=text)
+        mission = await self.open_mission(key, profile, text)
         mission_id = mission["mission_id"]
         try:
             if backend == "openclaw":
@@ -200,6 +198,24 @@ class Bridge:
         finally:
             await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
                             mission_id=mission_id, reason="Voice turn ended")
+
+    async def open_mission(self, key, profile, text):
+        create = dict(action="mission.create", idempotency_key=f"{key}:mission", template_id="document_three_views",
+                      fixture_id="three_faces_v1", mode=profile, goal_text=agent.VOICE_GOAL + text)
+        try:
+            return await self.call("physical_execute", **create)
+        except agent.PhysicalError as error:
+            stale = error.detail.get("mission_id")
+            if error.code != "MISSION_BUSY" or not stale:
+                raise
+            # A bridge stopped mid-turn leaves its mission open; close only another voice turn's mission.
+            mission = (await self.call("physical_status", mission_id=stale))["snapshot"]
+            if not mission["goal_text"].startswith(agent.VOICE_GOAL):
+                raise
+            print(f"Closing the unfinished voice mission {stale}", file=sys.stderr, flush=True)
+            await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:stale",
+                            mission_id=stale, reason="Unfinished voice turn")
+            return await self.call("physical_execute", **create)
 
     def openclaw_timeout(self):
         return getattr(self.args, "openclaw_timeout", None) or (15 if self.warm else 35)
@@ -344,7 +360,11 @@ class Bridge:
                     subprocess.SubprocessError, httpx.HTTPError) as error:
                 print(f"{type(error).__name__}: {error}" if isinstance(error, agent.ToolError)
                       else type(error).__name__, file=sys.stderr)
-                reply = agent.localized(language, "No pude completar la solicitud.", "I could not complete the request.")
+                if isinstance(error, agent.PhysicalError) and error.code == "MISSION_BUSY":
+                    reply = agent.localized(language, "Hay otra misión abierta. Ciérrala en la consola.",
+                                            "Another mission is open. Close it in the console.")
+                else:
+                    reply = agent.localized(language, "No pude completar la solicitud.", "I could not complete the request.")
                 metrics["error"] = True
 
             try:

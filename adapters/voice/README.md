@@ -39,6 +39,8 @@ uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --opencla
 
 El perfil aísla el estado de la demo y carga un prompt dedicado al equipo. OpenClaw consulta el inventario real y decide e invoca la capacidad MCP. El puente comprueba el estado devuelto por PhysicalOS antes de anunciar el resultado. `--reply-wav` guarda la voz sintetizada en silencio. Omítelo para reproducirla en el Mac.
 
+El perfil sube `maxTokens` a 2048: con 1024, MiniCPM5 a veces gastaba la salida en razonamiento y el turno terminaba sin respuesta. Apagar el razonamiento empeora la voz: el modelo dejó de llamar a la herramienta en inventario, foto y «¿qué ves?». Las intenciones del prompt caliente llevan frases de ejemplo; sin ellas «¿qué ves?» hacía una foto en lugar de `vision.detect.v1`. Ensayo de la madrugada del 5 de diciembre, dos rondas de las cinco órdenes del guion con el Gateway caliente: 10 de 10 acciones correctas, acuse a los 0,65–0,69 s y respuesta útil a los 5,5–11,8 s. ModelBest respondió más lento que en la primera medición.
+
 ### Plan B sin modelo
 
 Con `--agent openclaw`, el puente cambia solo a un agente local cuando OpenClaw no puede responder. Antes de cada turno comprueba por TCP el `baseUrl` del proveedor del perfil de OpenClaw (1,5 s). Si no responde, si el Gateway no arranca o no tiene `MODELBEST_API_KEY`, o si no hay una acción en 15 s con `--openclaw-warm` (35 s por turno local), cancela la misión del turno y repite la orden con el plan B. Después de un fallo, omite OpenClaw durante 30 s.

@@ -79,6 +79,34 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                     assert jpeg.startswith(b"\xff\xd8") and len(jpeg) <= 512 * 1024
                     invalid = await session.call_tool("physical_status", {"mission_id": mission, "include_images": True})
                     assert invalid.is_error and invalid.structured_content["error"]["code"] == "INVALID_ARGUMENT"
+                    # Small models copy fields from other actions; the error lists the accepted ones.
+                    mixed = await session.call_tool("physical_execute", {
+                        "action": "mission.create", "idempotency_key": "mixed", "template_id": "document_three_views",
+                        "fixture_id": "three_faces_v1", "goal_text": "Again", "mode": "simulation",
+                        "device_id": "sim-camera-01", "capability": "vision.capture.v1"})
+                    message = mixed.structured_content["error"]["message"]
+                    assert message.startswith("mission.create accepts exactly these fields: idempotency_key, action, ")
+                    assert "device_id is not allowed" in message
+                    busy = (await session.call_tool("physical_execute", {
+                        "action": "mission.create", "idempotency_key": "busy", "template_id": "document_three_views",
+                        "fixture_id": "three_faces_v1", "goal_text": "Again", "mode": "simulation"})).structured_content
+                    assert busy["error"]["code"] == "MISSION_BUSY" and busy["error"]["mission_id"] == mission
+                    assert mission in busy["error"]["message"]
+                    # Without mission_id, an invocation joins the open mission.
+                    quick = dict(action, idempotency_key="quick-1")
+                    quick.pop("mission_id")
+                    joined = (await session.call_tool("physical_execute", quick)).structured_content
+                    assert joined["ok"] and joined["mission_id"] == mission
+                    await session.call_tool("physical_execute", {"action": "mission.cancel", "idempotency_key": "close",
+                                                                 "mission_id": mission, "reason": "done"})
+                    # With none open, it opens a quick-actions mission in the provider's mode ...
+                    opened = (await session.call_tool("physical_execute", dict(quick, idempotency_key="quick-2"))).structured_content
+                    assert opened["ok"] and opened["mission_id"] != mission
+                    snapshot = (await session.call_tool("physical_status", {"mission_id": opened["mission_id"]})).structured_content
+                    assert snapshot["snapshot"]["mode"] == "simulation"
+                    # ... that a real mission.create replaces instead of answering MISSION_BUSY.
+                    replaced = (await session.call_tool("physical_execute", dict(create, idempotency_key="after-quick"))).structured_content
+                    assert replaced["ok"] and replaced["mission_id"] != opened["mission_id"]
         finally:
             server.should_exit = True
             await asyncio.wait_for(running, 8)

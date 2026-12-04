@@ -19,7 +19,7 @@
               "text"
             ],
             "contextWindow": 32768,
-            "maxTokens": 1024,
+            "maxTokens": 2048,
             "compat": {
               "supportsTools": true,
               "maxTokensField": "max_tokens",

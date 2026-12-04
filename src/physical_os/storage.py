@@ -33,9 +33,9 @@ def packed(value: object) -> str:
 
 
 class Problem(Exception):
-    def __init__(self, code: str, message: str, retryable: bool = False, status: int = 409):
+    def __init__(self, code: str, message: str, retryable: bool = False, status: int = 409, **context):
         super().__init__(message)
-        self.detail = {"code": code, "message": message, "retryable": retryable}
+        self.detail = {"code": code, "message": message, "retryable": retryable, **context}
         self.status = status
 
     def response(self) -> dict:
