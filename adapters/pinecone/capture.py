@@ -41,9 +41,11 @@ def diagnose():
     from importlib.metadata import PackageNotFoundError, version
 
     print("Kernel:", " ".join(os.uname()), flush=True)
-    for line in Path("/etc/os-release").read_text().splitlines():
-        if line.startswith("PRETTY_NAME="):
-            print(line, flush=True)
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        for line in os_release.read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                print(line, flush=True)
     try:
         print("MaixPy package:", version("MaixPy"), flush=True)
     except PackageNotFoundError:
@@ -51,8 +53,10 @@ def diagnose():
 
     from maix import sys as maix_sys
 
-    print(f"Maix OS: {maix_sys.os_version() or 'unknown'}", flush=True)
-    print(f"MaixPy: {maix_sys.maixpy_version() or 'unknown'}", flush=True)
+    for label, name in (("Maix OS", "os_version"), ("MaixPy", "maixpy_version")):
+        version_api = getattr(maix_sys, name, None)
+        value = version_api() if version_api else None
+        print(f"{label}: {value or 'unknown'}", flush=True)
     video = re.compile(r"/dev/(?:video|v4l-subdev|media)[0-9]+")
     # AX device handles are diagnostic hints: audio and display also use them.
     ax = re.compile(r"/dev/ax[^/]*")
@@ -60,6 +64,9 @@ def diagnose():
     hints = set()
     restricted = False
     for fd_dir in glob.glob("/proc/[0-9]*/fd"):
+        pid = fd_dir.split("/")[2]
+        if int(pid) == os.getpid():
+            continue
         try:
             entries = os.listdir(fd_dir)
         except PermissionError:
@@ -76,7 +83,6 @@ def diagnose():
             except FileNotFoundError:
                 continue
             if video.fullmatch(target) or ax.fullmatch(target):
-                pid = fd_dir.split("/")[2]
                 try:
                     name = (Path("/proc") / pid / "comm").read_text().strip()
                 except OSError:
