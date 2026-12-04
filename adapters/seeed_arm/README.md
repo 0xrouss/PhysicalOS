@@ -112,6 +112,7 @@ El seguidor anuncia sus capacidades por dispositivo en `physical_list`. Consulta
 | «Lleva los ejes a estos ángulos absolutos» | `arm.move_joints.v1` | `joints_rad` en orden del eje 1 al 6. |
 | «Lleva la pinza a este punto con esta orientación» | `arm.move_pose.v1` | `position_m` y `rpy_rad`, cada uno con tres componentes. |
 | «Recoge y devuelve la pieza de la prueba» | `arm.pick.v1` | `target_id` y `position_m` publicados en `properties.target`. Eleva la pieza 5 cm, vuelve al objetivo y la suelta. |
+| «Saluda», «señala la cámara», «coge la pieza», «déjala en la caja» | `arm.gesture.v1` | `{"name":"wave"}`, `{"name":"point_camera"}`, `{"name":"pick_front"}` o `{"name":"place_box"}`. Ver [gestos con nombre](#gestos-con-nombre). |
 | «Detén el brazo» | `arm.stop.v1` | `{}`. Cancela una entrega pendiente o solicita interrumpir la activa aunque el brazo figure ocupado. `interrupt_requested` indica que se solicitó la interrupción activa. Comprueba también el estado terminal de esa operación. En hardware este paro inhibe los movimientos hasta reiniciar el adaptador. |
 
 ### Simulación
@@ -133,7 +134,7 @@ export REBOT_SDK_PYTHON=/ruta/local/rebot-sdk-venv/bin/python
 uv pip install --python "$REBOT_SDK_PYTHON" 'pin==4.1.0' 'motorbridge==0.6.1' 'meshcat==0.3.2' PyYAML
 ```
 
-Para dejar el brazo disponible a OpenClaw o a la UI, ejecuta `uv run --locked physical-os init`, añade al archivo de credenciales una identidad `sim-rebot` con token propio, `simulated: true`, `virtual: false` y las 13 capacidades de la tabla. Desde la raíz del repo, con las mismas rutas del SDK exportadas, inicia el servidor y el adaptador en procesos separados.
+Para dejar el brazo disponible a OpenClaw o a la UI, ejecuta `uv run --locked physical-os init`, añade al archivo de credenciales una identidad `sim-rebot` con token propio, `simulated: true`, `virtual: false` y las 17 capacidades de la tabla y de la sección de gestos. Desde la raíz del repo, con las mismas rutas del SDK exportadas, inicia el servidor y el adaptador en procesos separados.
 
 ```sh
 uv run --locked physical-os serve --profile simulation
@@ -148,7 +149,7 @@ PHYSICAL_OS_DEVICE_ID=sim-rebot PHYSICAL_OS_DEVICE_LABEL="reBot simulado" \
 
 Configura OpenClaw con `http://127.0.0.1:8000/mcp` y el token MCP, distinto del token del seguidor. El simulador usa Pinocchio, el URDF DM y las mallas oficiales para calcular las poses y comprobar el plano. Reproduce el agarre como secuencia cinemática sin un modelo de contacto. Los resultados llevan `simulated: true` y la misión debe usar el modo del brazo registrado. [Configuración MCP de OpenClaw](../../README.md#163-configuración-openclaw) · [Investigación y límites](RESEARCH.md)
 
-Para la consola en vivo no hace falta configurar la identidad a mano: `uv run python -m adapters.seeed_arm.sdk_setup` instala el SDK fijado en `~/.cache/physical-os` y `uv run physical-os demo` lanza este mismo seguidor como `rebot-arm-01` junto al resto del simulador. Con un actuador cinemático, el heartbeat incluye `properties.joints` en `arm.state.v1` (siete `{joint_id, position_rad}`, con la pinza como eje 7) y se envía cada 0,2 s mientras se mueve.
+Para la consola en vivo no hace falta configurar la identidad a mano: `uv run python -m adapters.seeed_arm.sdk_setup` instala el SDK fijado en `~/.cache/physical-os` y `uv run physical-os demo` lanza este mismo seguidor como `rebot-arm-01` junto al resto del simulador. Con un actuador cinemático, el heartbeat incluye `properties.joints` en `arm.state.v1` (siete `{joint_id, position_rad}`, con la pinza como eje 7) y se envía cada 0,1 s mientras se mueve.
 
 Añade `--meshcat` al adaptador `--simulate-dm` y abre la URL local que imprime. La vista 3D sigue las seis articulaciones y las dos mordazas mientras llegan órdenes por MCP.
 
@@ -163,6 +164,85 @@ uv run --locked python -m adapters.seeed_arm.rehearsal --physical rebot-follower
 ```
 
 El ensayo automatizado con el URDF se activa con `REBOT_SDK_ROOT` y `REBOT_SDK_PYTHON` al ejecutar `uv run --locked pytest -q tests/test_rebot_sdk_motion.py`.
+
+## Gestos con nombre
+
+La biblioteca de [`gestures/`](gestures/) guarda cada gesto en un JSON declarativo: descripción para el LLM, frases de voz y keyframes articulares con tiempo. Todos empiezan y terminan en el reposo plegado y apoyado (`home`), así el brazo queda aparcado cuando los ejes se deshabilitan al final de la operación. `library.json` fija el reposo medido en el montaje, la postura de trabajo, el plano de la mesa y la dirección por defecto de la PineaCam. `targets.json` guarda los objetivos de la pieza, la caja y la vista de la mesa.
+
+La reproducción interpola cada eje con segmentos quínticos por los keyframes, con velocidad y aceleración continuas. Un tramo de entrada lleva el brazo desde la postura medida hasta el primer keyframe. Si algún eje supera la referencia de fábrica de unos 150°/s (2,6 rad/s) por `speed_scale`, solo se alarga ese tramo. En el brazo real, los seis ejes quedan habilitados en POS_VEL durante todo el gesto. Cada tick de 20 ms envía la consigna de los seis, con un `vlim` por eje derivado de la velocidad planificada, y comprueba seguimiento, velocidad y par. La pinza entra en FORCE_POS al 10 % solo en los gestos que la usan y solo si el perfil SDK tiene `gripper`. Sin ese bloque, el gesto se ejecuta sin pinza y el resultado devuelve `gripper_used: false`.
+
+| Gesto | Qué hace | Frases | Duración a 1.0 en simulación |
+| --- | --- | --- | ---: |
+| `home` | Vuelve al reposo plegado | «reposo», «vuelve a casa» | 0,3 s + entrada |
+| `wave` | Levanta la pinza y saluda dos veces | «saluda», «di hola» | 4,1 s |
+| `nod` | Mira al frente y asiente dos veces | «asiente», «di que sí» | 3,5 s |
+| `shake` | Mira al frente y niega | «niega», «di que no» | 4,0 s |
+| `point_camera` | Gira la base hacia la PineaCam y la señala; `azimuth_deg` opcional, + izquierda | «señala la cámara» | 3,6 s |
+| `look_down` | Inclina la cámara de muñeca 60° hacia la mesa; `hold_s` alarga la pausa para la foto | «mira la mesa» | 3,6 s |
+| `stretch` | Se estira hacia arriba y gira la muñeca | «estírate» | 4,9 s |
+| `pick_front` | Abre, aproxima 6 cm por encima, baja, cierra, sube y aparca con la pieza | «coge la pieza» | 4,2 s |
+| `place_box` | Lleva la pieza sobre la caja, baja, suelta y aparca | «déjala en la caja» | 4,3 s |
+| `pick_and_place` | Las dos anteriores en un solo movimiento | «coge la pieza y déjala en la caja» | 6,9 s |
+
+`pick_front`, `place_box`, `pick_and_place` y `look_down` se generan con la IK del SDK sobre el URDF DM oficial. El resto son keyframes escritos a mano. `python -m adapters.seeed_arm.gesture_model check` muestrea cada gesto a 20 ms y comprueba el rango articular común de Seeed y del URDF, la autocolisión con las mallas de colisión del URDF y la distancia mínima de 10 mm entre la geometría y la mesa (`z=0` de la base). Ignora solo los pares de eslabones que se tocan en la postura cero. `point_camera` se comprueba además en −120°, −45°, 0°, 45° y 120°. El informe de cada gesto queda en su campo `check`. La mesa es el único obstáculo modelado; la caja, los cables y la PineaCam no lo están.
+
+```sh
+cd "$REBOT_SDK_ROOT" && PYTHONPATH=/ruta/PhysicalOS "$REBOT_SDK_PYTHON" -m adapters.seeed_arm.gesture_model check
+uv run python -m adapters.seeed_arm.gestures            # duración y velocidad pico de cada gesto
+```
+
+| Capacidad | Argumentos |
+| --- | --- |
+| `arm.gesture.v1` | `name` del enum de la biblioteca; `speed_scale` 0,1–1,0 (1,0 por defecto); `azimuth_deg` solo para `point_camera`; `hold_s` para `point_camera` y `look_down` |
+| `arm.record.v1` | `name`, `duration_s` 1–15 y `description` opcional. Con los motores deshabilitados, lee los encoders a 50 Hz mientras se guía el brazo a mano y guarda `gestures/recorded/<name>.json` |
+| `arm.replay.v1` | `name` de un gesto grabado y `speed_scale` |
+| `arm.gesture_calibrate.v1` | `target` `pick`, `box` o `camera`. `mode: "here"` guarda la postura actual; `mode: "offset"` desplaza el objetivo con `dx_cm`, `dy_cm` y `dz_cm`; `mode: "reset"` vuelve a la posición XYZ guardada. Para `camera` se pasa `azimuth_deg` |
+
+El enum de `arm.gesture.v1` y la descripción de cada gesto salen de la biblioteca, así que aparecen solos en `physical_list`, en la consola y en las opciones de voz. `properties.gestures` publica título, descripción, frases y duración. `properties.recorded` lista las grabaciones. La consola muestra un botón por gesto con su título y, en *Teach*, la grabación, la reproducción de lo grabado y la calibración. Una grabación se valida al reproducirla desde el reposo y se descarta si sale del rango o baja de la mesa. La grabación lee el brazo sin par; hay que sostenerlo durante toda la ventana.
+
+Mediciones en simulación por MCP real (`rehearsal --simulate --gestures`, servidor en loopback, sondeo de 100 ms):
+
+| Gesto | Orden MCP → primer movimiento visto en telemetría | Inicio en el adaptador | Duración |
+| --- | ---: | ---: | ---: |
+| wave | 432 ms | 199 ms | 4,12 s |
+| nod | 399 ms | 187 ms | 3,52 s |
+| shake | 416 ms | 198 ms | 4,04 s |
+| point_camera | 440 ms | 201 ms | 3,60 s |
+| look_down | 422 ms | 187 ms | 3,60 s |
+| stretch | 403 ms | 195 ms | 4,86 s |
+| pick_front | 444 ms | 209 ms | 4,24 s |
+| place_box | 410 ms | 190 ms | 4,34 s |
+| pick_and_place | 445 ms | 226 ms | 6,92 s |
+
+El inicio en el adaptador incluye lanzar el worker del SDK, cargar el URDF, planificar y comprobar el gesto. En el brazo real se añaden la conexión CAN y la lectura de registros. Con voz, OpenClaw y MiniCPM5 de ModelBest eligieron el gesto correcto para «Saluda», «Señala la cámara», «Coge la pieza» y «Déjala en la caja». El modelo tardó 3,4–7,2 s hasta la llamada a la herramienta y la primera voz («Vale, un momento») sonó a los 0,65–0,94 s.
+
+### Calibración en el venue
+
+`pick_front` y `place_box` dependen de dónde estén la marca y la caja. Hay tres formas de ajustarlos; cada una regenera los cuatro gestos dependientes con IK y la comprobación del URDF en 1–2 s:
+
+1. **Llevar la pinza a mano.** Con el brazo en reposo y los motores deshabilitados, lleva las mordazas abiertas alrededor de la marca, a la altura de agarre, y sostenlo. Pulsa «Pick mark = here» en la consola o invoca `arm.gesture_calibrate.v1` con `{"target":"pick","mode":"here"}`. Esa postura exacta pasa a ser el agarre. La aproximación queda 6 cm por encima con la misma orientación. Repite sobre la caja con «Box = here» o `{"target":"box","mode":"here"}`, a la altura de soltar.
+2. **Ajustar en centímetros.** `{"target":"pick","mode":"offset","dx_cm":1.5,"dy_cm":-1,"dz_cm":0}` en el marco de la base: +X hacia delante, +Y a la izquierda, +Z arriba. La consola lo ofrece en «Adjust target…».
+3. **Editar `targets.json`** y regenerar: `cd "$REBOT_SDK_ROOT" && PYTHONPATH=/ruta/PhysicalOS "$REBOT_SDK_PYTHON" -m adapters.seeed_arm.gesture_model generate`.
+
+La dirección de la PineaCam se fija con `{"target":"camera","azimuth_deg":40}`: grados desde el frente del brazo, positivos a la izquierda. Los valores por defecto son la pieza en `[0.30, 0, 0.02]` m, la caja en `[0.12, 0.28, 0.10]` m (izquierda, punto de suelta) y la cámara a 45°. `REBOT_GESTURES_DIR` permite usar otra copia de la biblioteca.
+
+### Checklist física de gestos (10 minutos)
+
+Requisitos: el perfil SDK con `control` (envolvente, mesa y poses), el home emparejado, el apoyo pasivo y la credencial del seguidor con `arm.gesture.v1`, `arm.replay.v1`, `arm.record.v1` y `arm.gesture_calibrate.v1` además de las capacidades del perfil. El perfil admite `"gestures": {"max_speed_rad_s": 2.6}` para bajar el techo de velocidad. Para gestos rápidos, `arm_effort_nm` debe tener margen sobre el par real; el valor por defecto de Seeed es 27/27/27/7/7/7 N·m.
+
+1. (1 min) Zona despejada, corte de 24 V al alcance, brazo en el reposo plegado y apoyado. Arranca servidor y discovery con el perfil continuo. En la consola, «Read joints» y «Where is the tool?» deben coincidir con la postura real.
+2. (2 min) Calibra la pieza y la caja con «Pick mark = here» y «Box = here», o ajusta en cm. Si la PineaCam no está a 45° a la izquierda, fija `camera`.
+3. (4 min) Ejecuta cada gesto a 0,3× y confirma uno a uno. Empieza por `home`, `nod`, `shake`, `wave`, `point_camera`, `look_down` y `stretch`, y deja para el final `pick_front` con la pieza, `place_box` y `pick_and_place`:
+
+   ```sh
+   uv run --locked python -m adapters.seeed_arm.rehearsal --physical rebot-follower --gestures --speed-scale 0.3
+   ```
+
+   El script pide `ejecutar` antes de cada gesto e imprime inicio y duración. Detén con STOP o el corte si un eslabón se acerca a un cable, a la caja o a la cámara.
+4. (2 min) Repite a 1.0. Con `--only wave point_camera pick_front place_box` se ejecutan solo los gestos de la demo.
+5. (1 min) Prueba por voz «saluda», «señala la cámara», «coge la pieza» y «déjala en la caja».
+
+Si la pinza sigue desalineada, quita `gripper` del perfil. Los gestos de agarre harán el recorrido sin accionar las mordazas. Si la pieza cae al aparcar tras `pick_front`, usa `pick_and_place`, que no aparca entre coger y soltar. Si un gesto se detiene por seguimiento o par, el adaptador deshabilita todos los ejes; el brazo cae sobre el apoyo pasivo. Revisa la postura y vuelve a 0,3× antes de reintentar.
 
 ## Monitor de puente XCAN-USB
 

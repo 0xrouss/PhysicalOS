@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "nod",
+  "title": "Asentir (sí)",
+  "description": "Look forward and nod the wrist up and down twice: yes.",
+  "phrases": {"es": ["asiente", "di que sí", "asiente con la cabeza"], "en": ["nod", "say yes"]},
+  "check": {"duration_s": 3.5, "motion_s": 3.5, "peak_speed_rad_s": 2.59, "min_table_clearance_mm": 111.7, "samples": 176},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.15, "label": "ready", "joints_rad": [0.0, -1.0, -1.6, 0.6, 0.0, 0.0]},
+    {"t": 1.45, "label": "down", "joints_rad": [0.0, -1.0, -1.6, 0.95, 0.0, 0.0]},
+    {"t": 1.75, "label": "up", "joints_rad": [0.0, -1.0, -1.6, 0.5, 0.0, 0.0]},
+    {"t": 2.05, "label": "down", "joints_rad": [0.0, -1.0, -1.6, 0.95, 0.0, 0.0]},
+    {"t": 2.3, "label": "ready", "joints_rad": [0.0, -1.0, -1.6, 0.6, 0.0, 0.0]},
+    {"t": 3.45, "label": "rest", "pose": "home"}
+  ]
+}

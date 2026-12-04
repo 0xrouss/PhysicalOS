@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "shake",
+  "title": "Negar (no)",
+  "description": "Look forward and shake the wrist left and right: no.",
+  "phrases": {"es": ["niega", "di que no", "niega con la cabeza"], "en": ["shake your head", "say no"]},
+  "check": {"duration_s": 4.04, "motion_s": 4.04, "peak_speed_rad_s": 2.59, "min_table_clearance_mm": 111.7, "samples": 202},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.15, "label": "ready", "joints_rad": [0.0, -1.0, -1.6, 0.6, 0.0, 0.0]},
+    {"t": 1.45, "label": "left", "joints_rad": [0.08, -1.0, -1.6, 0.6, 0.4, 0.0]},
+    {"t": 1.85, "label": "right", "joints_rad": [-0.08, -1.0, -1.6, 0.6, -0.4, 0.0]},
+    {"t": 2.25, "label": "left", "joints_rad": [0.08, -1.0, -1.6, 0.6, 0.4, 0.0]},
+    {"t": 2.5, "label": "ready", "joints_rad": [0.0, -1.0, -1.6, 0.6, 0.0, 0.0]},
+    {"t": 3.65, "label": "rest", "pose": "home"}
+  ]
+}

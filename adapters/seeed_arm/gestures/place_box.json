@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "place_box",
+  "title": "Dejar en la caja",
+  "description": "Carry the held object to the calibrated box beside the arm, release it and park.",
+  "phrases": {"es": ["déjala en la caja", "suéltala en la caja", "guarda la pieza"], "en": ["put it in the box", "drop it in the box"]},
+  "check": {"duration_s": 4.33, "motion_s": 4.33, "peak_speed_rad_s": 2.59, "min_table_clearance_mm": 100.0, "samples": 217},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.0, "label": "over_box", "joints_rad": [1.1656, -1.7205, -1.5837, 1.434, -0.0, 1.1658], "gripper_percent": 0},
+    {"t": 1.1, "label": "above", "joints_rad": [1.1656, -1.7205, -1.5837, 1.434, -0.0, 1.1658], "gripper_percent": 0},
+    {"t": 1.6, "label": "lower", "joints_rad": [1.1656, -1.7289, -1.3516, 1.1934, -0.0, 1.1657], "gripper_percent": 0},
+    {"t": 2.1, "label": "release", "joints_rad": [1.1656, -1.7289, -1.3516, 1.1934, -0.0, 1.1657], "gripper_percent": 100},
+    {"t": 2.6, "label": "retract", "joints_rad": [1.1656, -1.7205, -1.5837, 1.434, -0.0, 1.1658], "gripper_percent": 100},
+    {"t": 3.6, "label": "rest", "pose": "home", "gripper_percent": 0}
+  ]
+}

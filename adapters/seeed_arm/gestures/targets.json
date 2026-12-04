@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "frame": "DM base_link, metres; end_link sits at the jaw tips",
+  "approach_height_m": 0.06,
+  "pick": {"position_m": [0.3, 0.0, 0.02], "roll_rad": 0.0, "joints_rad": null},
+  "box": {"position_m": [0.12, 0.28, 0.1], "roll_rad": 0.0, "joints_rad": null},
+  "look": {"position_m": [0.32, 0.0, 0.25], "tilt_deg": 60}
+}

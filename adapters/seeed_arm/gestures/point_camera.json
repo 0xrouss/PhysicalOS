@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "name": "point_camera",
+  "title": "Señalar la cámara",
+  "description": "Turn the base towards the PineaCam (azimuth_deg, + left / − right; default is the calibrated camera direction) and point the gripper at it.",
+  "phrases": {"es": ["señala la cámara", "apunta a la cámara", "señala"], "en": ["point at the camera", "point"]},
+  "parameters": {"azimuth_deg": {"minimum": -120, "maximum": 120, "default_setting": "camera_azimuth_deg", "default": 45, "check": [-120, -45, 0, 45, 120]}},
+  "check": {"duration_s": 3.6, "motion_s": 3.6, "peak_speed_rad_s": 2.36, "min_table_clearance_mm": 111.7, "samples": 180},
+  "keyframes": [
+    {"t": 0.0, "label": "rest", "pose": "home"},
+    {"t": 1.2, "label": "point", "joints_rad": [0.0, -1.55, -1.5, 0.05, 0.0, 0.0], "aim": true, "hold": true},
+    {"t": 1.9, "label": "hold", "joints_rad": [0.0, -1.55, -1.5, 0.05, 0.0, 0.0], "aim": true},
+    {"t": 2.1, "label": "emphasis", "joints_rad": [0.0, -1.55, -1.5, 0.2, 0.0, 0.0], "aim": true},
+    {"t": 2.35, "label": "point", "joints_rad": [0.0, -1.55, -1.5, 0.05, 0.0, 0.0], "aim": true},
+    {"t": 3.6, "label": "rest", "pose": "home"}
+  ]
+}

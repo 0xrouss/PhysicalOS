@@ -73,7 +73,8 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=operator, trust_env=False) as console:
                         if "rebot-arm-01" in devices:
                             arm = {cap["name"]: cap for cap in devices["rebot-arm-01"]["capabilities"]}
-                            assert len(arm) == 13 and all(cap["declared_by_device"] for cap in arm.values())
+                            assert len(arm) == 17 and all(cap["declared_by_device"] for cap in arm.values())
+                            assert "wave" in arm["arm.gesture.v1"]["input_schema"]["properties"]["name"]["enum"]
                             assert arm["arm.nudge.v1"]["input_schema"]["properties"]["direction"]["enum"]
                             manual = (await console.post("/api/operator/invoke", json=dict(
                                 device_id="rebot-arm-01", capability="arm.nudge.v1", arguments={"direction": "up", "cm": 1},

@@ -10,10 +10,10 @@ from time import monotonic, sleep
 
 import numpy as np
 
-from . import geometry, motion
+from . import geometry, gestures, motion
 from .active_can import read_feedback
-from .sdk_motion import (CONTRACTS, CONTROL_CAPABILITIES, DIRECTIONS, MOVE_JOINT, MOVE_POSE, MOVE_TO, NAMED_POSE,
-                         NUDGE, PICK, POSE_NAMES, STOP, TOOL_STATE, WRIST)
+from .sdk_motion import (CALIBRATE, CONTRACTS, CONTROL_CAPABILITIES, DIRECTIONS, GESTURE, MOVE_JOINT, MOVE_POSE,
+                         MOVE_TO, NAMED_POSE, NUDGE, PICK, POSE_NAMES, RECORD, REPLAY, STOP, TOOL_STATE, WRIST)
 
 
 ARM = tuple(motion.AXIS_LIMITS)
@@ -21,6 +21,12 @@ FINGERS = motion.GRIPPER_JOINT
 TICK = 0.02
 GRIP_SPEED = 0.25
 GRIP_SETTLE_S = 2.0
+RECORD_HZ = 50
+# Gesture playback streams setpoints faster than the 0.22 rad/s step profile; tracking bounds widen with speed.
+GESTURE_TRACKING_RAD = 0.06
+GESTURE_TRACKING_PER_RAD_S = 0.10
+GESTURE_VELOCITY_MARGIN = 0.6
+GESTURE_VLIM_CAP = 5.0
 
 
 class Planner:
@@ -166,6 +172,26 @@ class Planner:
                 current = target
         return stages
 
+    def gesture(self, command, args, current, home, profile, library, grip=None):
+        """Sample a library or recorded gesture from the measured posture and check every tick."""
+        gesture = library.find(args["name"], recorded=command == REPLAY)
+        settings = profile.get("gestures", {})
+        max_speed = min(float(settings.get("max_speed_rad_s", gestures.MAX_SPEED_RAD_S)), gestures.MAX_SPEED_RAD_S)
+        opening = None
+        if grip is not None and profile.get("gripper"):
+            endpoints = gripper_endpoints(profile)
+            opening = float(np.clip((grip - endpoints["close"]) / (endpoints["open"] - endpoints["close"]), 0, 1))
+        path = gestures.trajectory(
+            gesture, current, home, speed_scale=float(args.get("speed_scale", 1.0)),
+            azimuth_deg=args.get("azimuth_deg"), hold_s=float(args.get("hold_s", 0.0)),
+            settings=library.settings, max_speed=max_speed, opening_start=opening)
+        control = profile.get("control")
+        floor = float(control["table_z_m"]) + 0.010 if control is not None else None
+        for q in (current, *path.joints):
+            self.joints(q)
+            self.check_sample(np.asarray(q), control, floor)
+        return path
+
     def check_sample(self, q, control, floor):
         if control is not None:
             limits = np.asarray(control["joint_limits_rad"], dtype=float)
@@ -225,24 +251,9 @@ def run(plan, arm, motors, initial, profile, budget_s, *, require_object=False):
     speed = profile["speed_rad_s"]
     q = np.array([initial[joint].pos for joint in ARM])
     grip = initial[FINGERS].pos
-    original_mode = watchdog = None
     stages = []
     grasp_confirmed = not require_object
-
-    for joint, motor in controlled.items():
-        if initial[joint].status_code != 0 or abs(initial[joint].vel) > 0.025:
-            raise OSError("Every controlled drive must start disabled and stationary")
-        timeout = motor.damiao_get_param_u32(motion.WATCHDOG_REGISTER, 60)
-        mode = motor.damiao_get_param_u32(motion.MODE_REGISTER, 60)
-        if joint == FINGERS:
-            watchdog, original_mode = timeout, mode
-            if mode not in {2, motion.FORCE_POS} or timeout != 0 and not 1000 <= timeout <= motion.WATCHDOG_100_MS:
-                raise OSError("Unexpected gripper mode or watchdog")
-            if not min(endpoints.values()) - 0.03 <= grip <= max(endpoints.values()) + 0.03:
-                raise OSError("Gripper is outside its commissioned range")
-        elif (not 1000 <= timeout <= motion.WATCHDOG_100_MS or mode != 2
-              or not 0 < motor.damiao_get_param_f32(3, 60) <= 0.81):
-            raise OSError("Arm axes need the factory POS_VEL protection and a 50–100 ms watchdog")
+    watchdog, original_mode = preflight(controlled, initial, endpoints)
 
     required_s = 0.25
     predicted_grip = grip
@@ -324,24 +335,149 @@ def run(plan, arm, motors, initial, profile, budget_s, *, require_object=False):
         if not grasp_confirmed:
             raise OSError("Returned after the gripper reached its closed endpoint without confirming a grasp")
     finally:
-        # A fault or lost bus does not leave a verified path home. Stop refreshing
-        # setpoints and disable every drive; the firmware watchdog backs up a lost link.
-        for motor in controlled.values():
-            try:
-                motor.disable()
-            except Exception:
-                continue
-        final = read_feedback(controlled, timeout=0.07)
-        disabled_confirmed = len(final) == len(controlled) and all(state.status_code == 0 for state in final.values())
-        if disabled_confirmed and gripper_used:
-            if original_mode != motion.FORCE_POS:
-                motion.Motion.set_volatile_register(motors[FINGERS], motion.MODE_REGISTER, original_mode)
-            if watchdog == 0:
-                motion.Motion.set_volatile_register(motors[FINGERS], motion.WATCHDOG_REGISTER, watchdog)
-        if not disabled_confirmed:
-            raise OSError("Disable not confirmed; firmware watchdog is required")
+        final = shutdown(controlled, motors, gripper_used, watchdog, original_mode)
     return {"joints_rad": [final[joint].pos for joint in ARM],
             "gripper_rad": (final[FINGERS] if gripper_used else initial[FINGERS]).pos, "stages": stages}
+
+
+def preflight(controlled, initial, endpoints):
+    """Verify every drive is disabled, stationary and protected before enabling it."""
+    watchdog = original_mode = None
+    for joint, motor in controlled.items():
+        if initial[joint].status_code != 0 or abs(initial[joint].vel) > 0.025:
+            raise OSError("Every controlled drive must start disabled and stationary")
+        timeout = motor.damiao_get_param_u32(motion.WATCHDOG_REGISTER, 60)
+        mode = motor.damiao_get_param_u32(motion.MODE_REGISTER, 60)
+        if joint == FINGERS:
+            watchdog, original_mode = timeout, mode
+            if mode not in {2, motion.FORCE_POS} or timeout != 0 and not 1000 <= timeout <= motion.WATCHDOG_100_MS:
+                raise OSError("Unexpected gripper mode or watchdog")
+            if not min(endpoints.values()) - 0.03 <= initial[joint].pos <= max(endpoints.values()) + 0.03:
+                raise OSError("Gripper is outside its commissioned range")
+        elif (not 1000 <= timeout <= motion.WATCHDOG_100_MS or mode != 2
+              or not 0 < motor.damiao_get_param_f32(3, 60) <= 0.81):
+            raise OSError("Arm axes need the factory POS_VEL protection and a 50–100 ms watchdog")
+    return watchdog, original_mode
+
+
+def shutdown(controlled, motors, gripper_used, watchdog, original_mode):
+    # A fault or lost bus does not leave a verified path home. Stop refreshing
+    # setpoints and disable every drive; the firmware watchdog backs up a lost link.
+    for motor in controlled.values():
+        try:
+            motor.disable()
+        except Exception:
+            continue
+    final = read_feedback(controlled, timeout=0.07)
+    disabled_confirmed = len(final) == len(controlled) and all(state.status_code == 0 for state in final.values())
+    if disabled_confirmed and gripper_used:
+        if original_mode != motion.FORCE_POS:
+            motion.Motion.set_volatile_register(motors[FINGERS], motion.MODE_REGISTER, original_mode)
+        if watchdog == 0:
+            motion.Motion.set_volatile_register(motors[FINGERS], motion.WATCHDOG_REGISTER, watchdog)
+    if not disabled_confirmed:
+        raise OSError("Disable not confirmed; firmware watchdog is required")
+    return final
+
+
+def run_gesture(path, arm, motors, initial, profile, budget_s, *, started):
+    """Stream a sampled gesture: all six arm drives stay enabled and commanded from start to finish."""
+    deadline = monotonic() + budget_s
+    arm_group = arm.groups["arm"]
+    gripper_used = path.gripper and bool(profile.get("gripper"))
+    endpoints = gripper_endpoints(profile) if gripper_used else {}
+    controlled = {**{joint: motors[joint] for joint in ARM}, **({FINGERS: motors[FINGERS]} if gripper_used else {})}
+    if path.duration + 1.5 > budget_s - 0.5:
+        raise ValueError("Gesture exceeds the PhysicalOS command time budget")
+    watchdog, original_mode = preflight(controlled, initial, endpoints)
+    jaw = initial[FINGERS].pos
+    jaws = (endpoints["close"] + (endpoints["open"] - endpoints["close"]) * path.opening) if gripper_used else None
+    jaw_speed = (np.abs(np.gradient(jaws, TICK)) if gripper_used and len(jaws) > 1 else None)
+    efforts = profile["arm_effort_nm"]
+    hold = np.array([initial[joint].pos for joint in ARM])
+    latency_ms = None
+
+    def send(target, vlim, jaw_target, jaw_vlim):
+        arm_group.send_pos_vel(target, vlim=vlim)
+        if gripper_used:
+            motors[FINGERS].send_force_pos(jaw_target, jaw_vlim, motion.SUPPORTED_CURRENT_RATIO)
+
+    def check(states, target, vlim):
+        if len(states) != len(controlled) or any(state.status_code != 1 for state in states.values()):
+            raise OSError("Drive fault or stale feedback during the gesture")
+        for joint, goal, limit in zip(ARM, target, vlim):
+            state = states[joint]
+            if (abs(state.pos - goal) > GESTURE_TRACKING_RAD + GESTURE_TRACKING_PER_RAD_S * limit
+                    or abs(state.vel) > limit + GESTURE_VELOCITY_MARGIN or abs(state.torq) > efforts[joint - 1]):
+                raise OSError(f"Joint {joint} left its tracking, speed or effort bound during the gesture")
+
+    try:
+        if gripper_used:
+            if watchdog == 0:
+                motion.Motion.set_volatile_register(motors[FINGERS], motion.WATCHDOG_REGISTER, motion.WATCHDOG_100_MS)
+            if original_mode != motion.FORCE_POS:
+                motion.Motion.set_volatile_register(motors[FINGERS], motion.MODE_REGISTER, motion.FORCE_POS)
+        resting = np.full(6, 0.3)
+        send(hold, resting, jaw, GRIP_SPEED)
+        for motor in controlled.values():
+            motor.enable()
+            send(hold, resting, jaw, GRIP_SPEED)
+        check(read_feedback(controlled, timeout=0.030), hold, resting)
+        start = monotonic()
+        latency_ms = round((start - started) * 1000)
+        index = 0
+        while index < len(path.joints):
+            now = monotonic()
+            if now >= deadline:
+                raise OSError("Gesture exceeded its command deadline")
+            # Follow wall-clock time: a late tick skips ahead instead of slowing the motion down.
+            index = max(index, min(len(path.joints) - 1, int((now - start) / TICK)))
+            target = path.joints[index]
+            vlim = np.minimum(GESTURE_VLIM_CAP, np.abs(path.velocities[index]) * 1.3 + 0.3)
+            if gripper_used:
+                jaw = float(jaws[index])
+                jaw_vlim = float(min(GESTURE_VLIM_CAP, max(GRIP_SPEED, jaw_speed[index] * 1.5 + 0.2)))
+            else:
+                jaw_vlim = GRIP_SPEED
+            send(target, vlim, jaw, jaw_vlim)
+            check(read_feedback(controlled, timeout=0.030), target, vlim)
+            index += 1
+            sleep(max(0, start + index * TICK - monotonic()))
+        final_target = path.joints[-1]
+        for _ in range(25):
+            send(final_target, resting, jaw, GRIP_SPEED)
+            states = read_feedback(controlled, timeout=0.030)
+            check(states, final_target, resting)
+            if max(abs(states[joint].pos - goal) for joint, goal in zip(ARM, final_target)) <= 0.03:
+                break
+            sleep(TICK)
+        else:
+            raise OSError("Gesture did not settle at its final posture")
+    finally:
+        final = shutdown(controlled, motors, gripper_used, watchdog, original_mode)
+    return {"joints_rad": [final[joint].pos for joint in ARM],
+            "gripper_rad": (final[FINGERS] if gripper_used else initial[FINGERS]).pos,
+            "stages": [name for name, _ in path.stages], "duration_s": round(path.duration, 2),
+            "peak_speed_rad_s": round(path.peak_speed, 2), "start_latency_ms": latency_ms,
+            "gripper_used": gripper_used}
+
+
+def record(motors, duration_s, budget_s):
+    """Sample the encoders of the unpowered arm while the operator guides it by hand."""
+    if not 1 <= duration_s <= 15 or duration_s + 1 > budget_s:
+        raise ValueError("Recording lasts 1–15 s within the command time budget")
+    arm_motors = {joint: motors[joint] for joint in ARM}
+    samples = []
+    start = monotonic()
+    for index in range(int(duration_s * RECORD_HZ)):
+        states = read_feedback(arm_motors, timeout=0.015)
+        if len(states) != len(arm_motors):
+            raise OSError("Encoder feedback was lost while recording")
+        if any(state.status_code != 0 for state in states.values()):
+            raise OSError("Recording requires every arm drive to stay disabled")
+        samples.append([states[joint].pos for joint in ARM])
+        sleep(max(0, start + (index + 1) / RECORD_HZ - monotonic()))
+    return {"joints_rad": samples, "rate_hz": RECORD_HZ}
 
 
 def main(job):
@@ -369,6 +505,10 @@ def main(job):
             for name in control.get("poses_rad", {}):
                 planner.plan(NAMED_POSE, {"name": name}, home, home, profile)
             ready.extend(sorted(CONTROL_CAPABILITIES))
+            library = gestures.load_library(job.get("gestures_dir"))
+            for name in library:
+                planner.gesture(GESTURE, {"name": name}, home, home, profile, library)
+            ready.extend([GESTURE, REPLAY, RECORD, CALIBRATE])
         if profile.get("gripper"):
             gripper_endpoints(profile)
             ready.append(motion.GRIPPER)
@@ -378,12 +518,26 @@ def main(job):
                 ready.append(PICK)
         return {"capabilities": ready}
     capability = job["capability"]
-    if capability not in CONTRACTS or capability == STOP:
+    if capability not in {*CONTRACTS, GESTURE, REPLAY, RECORD} or capability == STOP:
         raise ValueError("Unknown Seeed SDK operation")
+    moving_gesture = capability in {GESTURE, REPLAY}
+    if moving_gesture and not control:
+        raise ValueError("Gestures need the commissioned joint envelope and table in the SDK profile")
+    library = gestures.load_library(job.get("gestures_dir")) if moving_gesture else None
     if job["mode"] in {"plan", "simulate"}:
         start = planner.joints(job["joints_rad"])
         if capability == TOOL_STATE and job["mode"] == "simulate":
             return planner.state(start, job["gripper_rad"], profile)
+        if moving_gesture:
+            path = planner.gesture(capability, job["arguments"], start, home, profile, library,
+                                   grip=job.get("gripper_rad"))
+            result = {"stages": [name for name, _ in path.stages], "motion_s": round(path.duration, 3),
+                      "duration_s": round(path.duration, 3), "peak_speed_rad_s": round(path.peak_speed, 3)}
+            if job["mode"] == "simulate":
+                result["gesture"] = {"joints_rad": path.joints.round(5).tolist(),
+                                     "opening": None if not path.gripper else path.opening.round(4).tolist(),
+                                     "stage_times_s": [round(t, 3) for _, t in path.stages]}
+            return result
         plan = planner.plan(capability, job["arguments"], start, home, profile)
         if job["mode"] == "simulate":
             endpoints = gripper_endpoints(profile)
@@ -395,7 +549,10 @@ def main(job):
                 "motion_s": sum(len(path) * TICK for name, path in plan if not is_gripper(name)),
                 "tool_position_m": planner.fk(start).translation.tolist()}
 
-    if job["mode"] != "execute":
+    if job["mode"] == "record":
+        if capability != RECORD:
+            raise ValueError("Recording mode only records")
+    elif job["mode"] != "execute" or capability == RECORD:
         raise ValueError("Unknown Seeed SDK worker mode")
     import yaml
     from reBotArm_control_py.actuator.rebotarm import RebotArm
@@ -414,7 +571,17 @@ def main(job):
             initial = read_feedback(motors)
             if set(initial) != set(range(1, 8)):
                 raise OSError("The SDK could not read all seven motors")
+            if capability == RECORD:
+                return record(motors, float(job["arguments"].get("duration_s", 5)),
+                              job["budget_s"] - (monotonic() - started))
             start = planner.joints([initial[joint].pos for joint in ARM])
+            if moving_gesture:
+                path = planner.gesture(capability, job["arguments"], start, home, profile, library,
+                                       grip=initial[FINGERS].pos)
+                result = run_gesture(path, arm, motors, initial, profile, job["budget_s"] - (monotonic() - started),
+                                     started=started)
+                return {**result, "gesture": job["arguments"]["name"],
+                        "speed_scale": float(job["arguments"].get("speed_scale", 1.0))}
             if capability == TOOL_STATE:
                 return planner.state(start, initial[FINGERS].pos, profile)
             plan = planner.plan(capability, job["arguments"], start, home, profile)

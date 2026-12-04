@@ -180,3 +180,7 @@ Con Qwen local por `--agent llm`, la misma captura de audio completó `op_b3cf18
 Con el [simulador cinemático del reBot](../seeed_arm/README.md#simulación), el LLM eligió `arm.nudge.v1` con `{"direction":"left","cm":1}` en español y `arm.gripper.v1` con `{"action":"open"}` en inglés. MCP confirmó ambas operaciones.
 
 VoxCPM2 entregó el audio de «Simulación: foto capturada» en 863 ms, incluidos los fragmentos SSE. La voz del Mac tardó 666 ms para la misma frase. Whisper reconoció las dos muestras. La demo usa la voz local para evitar la latencia de red en la síntesis.
+
+## Gestos del brazo
+
+El modo sin conexión y las opciones del Gateway caliente incluyen los gestos que el brazo publica en `arm.gesture.v1`, con las frases de su catálogo. «Saluda», «señala la cámara», «coge la pieza» y «déjala en la caja» eligen `wave`, `point_camera`, `pick_front` y `place_box`. Con OpenClaw y MiniCPM5 en el simulador, el modelo tardó 3,4–7,2 s hasta la llamada y el gesto empezó unos 0,4 s después de la orden MCP. [Biblioteca y calibración](../seeed_arm/README.md#gestos-con-nombre)
