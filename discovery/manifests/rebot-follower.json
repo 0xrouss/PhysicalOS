@@ -88,8 +88,8 @@
         "properties": {
           "delta_rad": {
             "type": "number",
-            "minimum": -0.02,
-            "maximum": 0.02
+            "minimum": -0.5253441048502933,
+            "maximum": 0.5253441048502933
           }
         }
       },
@@ -112,6 +112,12 @@
             "type": "number"
           },
           "target_rad": {
+            "type": "number"
+          },
+          "output_encoder_before_rad": {
+            "type": "number"
+          },
+          "output_encoder_after_rad": {
             "type": "number"
           }
         }
@@ -143,6 +149,12 @@
             "type": "number"
           },
           "target_rad": {
+            "type": "number"
+          },
+          "output_encoder_before_rad": {
+            "type": "number"
+          },
+          "output_encoder_after_rad": {
             "type": "number"
           }
         }
@@ -184,6 +196,12 @@
             "type": "number"
           },
           "target_rad": {
+            "type": "number"
+          },
+          "output_encoder_before_rad": {
+            "type": "number"
+          },
+          "output_encoder_after_rad": {
             "type": "number"
           }
         }

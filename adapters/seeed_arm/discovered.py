@@ -126,7 +126,7 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
     last_error = None
     probe = None
     motion_health = set()
-    motion_contracts = dict(motion.CONTRACTS) if actuator else {}
+    motion_contracts = actuator.contract() if actuator else {}
     motion_inhibited = False
 
     def capability():
@@ -265,6 +265,7 @@ async def main():
                 open_paired_joints, float(base_reference) if base_reference else None,
                 float(grip_reference) if grip_reference else None,
                 temporary_gripper_watchdog=os.environ.get("REBOT_GRIPPER_WATCHDOG_APPROVED") == "1",
+                factory_base_demo=os.environ.get("REBOT_FACTORY_BASE_DEMO_APPROVED") == "1",
             )
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
