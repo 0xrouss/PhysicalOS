@@ -42,6 +42,18 @@ Para el perfil coordinado, añade `REBOT_FACTORY_LOADED_AXES_APPROVED=1` junto c
 
 La prueba coordinada de pinza registró 2,58925 → 2,63801 rad en el encoder directo con los seis ejes del brazo sostenidos. El ensayo anterior de levantamiento en POS_VEL, con sostén en hombro y flexión de muñeca, registró en el codo −0,01841 → −0,29128 rad. El regreso se detuvo cerca de −0,11560 rad al cambiar la flexión de muñeca. La última imagen de la pinza mostró un cable en el recorrido y ya no mostró el objeto. Falta verificar la colocación y escala del objeto, la trayectoria y la apertura/cierre antes de publicar una secuencia de agarre.
 
+### Altura nominal sobre la mesa
+
+`geometry` combina una captura local de los encoders con el URDF y las mallas de colisión originales del B601-DM. Usa el plano `z=0` de la base como mesa. Calcula la altura de `end_link` y los puntos más bajos de las dos mordazas a lo largo de todo su recorrido nominal. Ejecuta el diagnóstico con la configuración del montaje que quieras comprobar. [URDF y mallas de Seeed](https://github.com/Seeed-Projects/reBot-DevArm/tree/b62b027d649823bf9b1d5f137455d530d9ba8508/Rebot_Arm_description/DM)
+
+```sh
+uv run --locked python -m adapters.seeed_arm.geometry \
+  --urdf /ruta/reBot-DevArm/Rebot_Arm_description/DM/urdf/ReBot_Arm_DM.urdf \
+  --pose discovery/.state/rebot-follower-pick-geometry.json
+```
+
+En la pose de prueba, el modelo estimó `end_link` a 92–95 mm y la mordaza más baja a 62–65 mm de la mesa, según el encoder elegido, con las mordazas en su apertura nominal máxima. En el mismo extremo de apertura, ambas mordazas diferían más de 50 mm en altura. Con `--roll-offset-deg 30` se puede diagnosticar una orientación hipotética sin mover el robot. Con el encoder del motor, ese giro redujo el componente vertical del eje de cierre de −0,534 a −0,121 y elevó la altura mínima nominal a 86 mm. El cálculo supone que los radianes de cada encoder corresponden directamente al eje del URDF. La comprobación de un descenso requiere verificar esa correspondencia y medir la transformación de la cámara respecto a la pinza. La referencia aparente en píxeles no basta para fijar un punto de contacto ni un recorrido sin colisión.
+
 En el montaje de la demo, el eje de la pinza registró 2,532 rad en el motor y 2,566 rad en su encoder de salida. La diferencia entre ambas lecturas es de unos 2° y ambas son positivas. La conversión a grados no explica el signo opuesto al rango de Seeed. La configuración de LeRobot multiplica la consigna de apertura por −6 y presupone el cero del motor en su propia referencia de cierre. Estas lecturas no bastan para identificar los extremos mecánicos ni para confirmar un desfase de calibración. Verifica a la vista el sentido y las posiciones reales antes de configurar apertura y cierre. [Configuración y comprobación del cero de Seeed](https://github.com/Seeed-Projects/lerobot-robot-seeed-b601/blob/main/lerobot_robot_seeed_b601/seeed_b601_follower.py)
 
 El perfil de demostración puede mover la base alrededor de una referencia local verificada. `arm.move_joints.v1` aplica un desplazamiento de hasta 0,02 rad a la base con `{"delta_rad": 0.017}`. `arm.home.v1` con `{}` vuelve a esa misma referencia si queda a un paso. `arm.gripper.v1` admite el mismo desplazamiento en el motor de la pinza si tiene una referencia propia y un watchdog verificado. El homing de este perfil mueve sólo la base y usa la referencia existente del motor.
