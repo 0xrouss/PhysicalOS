@@ -30,24 +30,65 @@ def update():
         raise Canceled()
 
 
-def screen(title, text=""):
-    Lcd.fillScreen(0x112023)
-    Lcd.setTextColor(0xEAF4F2, 0x112023)
-    Lcd.setFont(Lcd.FONTS.DejaVu12)
-    Lcd.drawString(title, 7, 5)
+BG = 0x07090B
+INK = 0xEDF2F4
+# One colour per turn state, matching the console: the room reads the state from across the table.
+TONES = {
+    "Listening": 0xFF6F61, "Sending": 0xFFC24A, "Transcribing": 0xFFC24A, "Thinking": 0x5AD8FF,
+    "PhysicalOS": 0x6CF0A8, "Canceled": 0x75858D, "Error": 0xFF6F61, "Audio unavailable": 0xFFC24A,
+}
+
+
+def wrap(text, width):
+    lines = []
     line = ""
-    y = 28
     for word in text.split():
         candidate = (line + " " + word).strip()
-        if line and Lcd.textWidth(candidate) > Lcd.width() - 14:
-            Lcd.drawString(line, 7, y)
+        if line and Lcd.textWidth(candidate) > width:
+            lines.append(line)
             line = word
-            y += 16
-            if y > Lcd.height() - 15:
-                return
         else:
             line = candidate
-    Lcd.drawString(line, 7, y)
+    if line:
+        lines.append(line)
+    return lines
+
+
+def screen(title, text="", hint=""):
+    width = Lcd.width()
+    height = Lcd.height()
+    tone = TONES.get(title, 0x6CF0A8)
+    Lcd.fillScreen(BG)
+    Lcd.fillRect(0, 0, width, 4, tone)
+    Lcd.fillCircle(13, 22, 5, tone)
+    Lcd.setFont(Lcd.FONTS.DejaVu18)
+    Lcd.setTextColor(tone, BG)
+    Lcd.drawString(title, 26, 12)
+    bottom = height
+    if hint:
+        Lcd.setFont(Lcd.FONTS.DejaVu12)
+        Lcd.setTextColor(0x75858D, BG)
+        Lcd.drawString(hint, 8, height - 17)
+        bottom = height - 20
+    if not text:
+        return
+    # Large type when the reply fits, smaller type rather than a cut-off sentence when it does not.
+    for font, step in ((Lcd.FONTS.DejaVu18, 21), (Lcd.FONTS.DejaVu12, 15)):
+        Lcd.setFont(font)
+        lines = wrap(text, width - 16)
+        if 40 + len(lines) * step <= bottom:
+            break
+    Lcd.setTextColor(INK, BG)
+    y = 40
+    for index, line in enumerate(lines):
+        if y + step > bottom:
+            break
+        if y + 2 * step > bottom and index + 1 < len(lines):
+            while line and Lcd.textWidth(line + "...") > width - 16:
+                line = line[:-1]
+            line += "..."
+        Lcd.drawString(line, 8, y)
+        y += step
 
 
 def record():
@@ -168,21 +209,21 @@ def main():
     poll.register(sys.stdin, select.POLLIN)
     turn = 0
     print("VREADY")
-    screen("PhysicalOS", "Hold A to speak. B cancels.")
+    screen("PhysicalOS", "Hold A and speak to OpenClaw.")
     while True:
         M5.update()
         if not A.value() and B.value():
             turn += 1
             try:
-                screen("Listening")
+                screen("Listening", "", "Release A to send / B cancels")
                 send(turn)
                 gc.collect()
                 receive(turn, poll)
             except Canceled:
                 print("VCANCEL", turn)
-                screen("Canceled")
+                screen("Canceled", "", "Hold A to try again")
             except (ValueError, OSError, MemoryError) as error:
-                screen("Error", str(error))
+                screen("Error", str(error), "Hold A to try again")
             while not A.value() or not B.value():
                 M5.update()
                 sleep_ms(20)
