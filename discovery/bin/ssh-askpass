@@ -1,0 +1,5 @@
+#!/bin/sh
+case "${1:-}" in
+    *"'s password:"*) printf '%s\n' "$DISCOVERY_SSH_PASSWORD" ;;
+    *) exit 1 ;;
+esac

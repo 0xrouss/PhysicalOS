@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "adapter_kind": "m5_stick_s3",
+  "hardware": "StickS3",
+  "match": {"transport": "serial", "vid": "303a", "pid": "832b", "product": "StickS3_UiFlow2_"},
+  "identity": "usb_serial",
+  "deployment": "firmware/m5_stick_s3/dev/deploy.sh",
+  "capabilities": [
+    {"name": "ui.display.v1", "self_test": "display_initialization"},
+    {"name": "ui.prompt.v1", "self_test": "display_initialization"},
+    {"name": "ui.clear.v1", "self_test": "display_initialization"}
+  ]
+}

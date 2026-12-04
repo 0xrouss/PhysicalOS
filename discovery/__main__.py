@@ -1,0 +1,242 @@
+"""Run the PhysicalOS USB discovery daemon on macOS."""
+
+import argparse
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import re
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from time import monotonic
+
+from .adapters import Adapters, HERE, Probe, read_env
+from .macos import Interface, usb_snapshot
+
+
+STATE = HERE / ".state"
+RETRY_SECONDS = 10
+
+
+def log(interface, message):
+    stamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    print(f"{stamp} {interface}: {message}", flush=True)
+
+
+def report(state, interface, evidence):
+    directory = state / "unknown"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S-%f")
+    file = directory / f"{stamp}-{Path(interface.name).name}.json"
+    temporary = file.with_suffix(".tmp")
+    temporary.touch(mode=0o600)
+    temporary.write_text(json.dumps({**interface.report(), "status": "desconocido",
+                                     "probe": evidence}, ensure_ascii=False, indent=2) + "\n")
+    temporary.replace(file)
+    log(interface.name, f"desconocido → {file}")
+
+
+def collect(process, lines):
+    with process.stdout:
+        for line in process.stdout:
+            lines.put(line.rstrip()[:500])
+
+
+@dataclass
+class Attachment:
+    interface: Interface
+    future: Future = None
+    retry_at: float = 0
+    probe: Probe = None
+    last_evidence: dict = field(default_factory=dict)
+    process: subprocess.Popen = None
+    stage: TemporaryDirectory = None
+    lines: SimpleQueue = None
+    deployed: bool = False
+
+    def drain(self, adapters):
+        if self.lines is None:
+            return
+        name = self.interface.name
+        device_id = self.probe.device_id
+        while True:
+            try:
+                line = self.lines.get_nowait()
+            except Empty:
+                return
+            camera_registration = re.search(
+                rf"\bregistered device={re.escape(device_id)} epoch=(\d+) mode=PHYSICAL\b", line
+            )
+            stick_registration = re.fullmatch(rf"Registered {re.escape(device_id)} epoch (\d+)", line)
+            registration = camera_registration or stick_registration
+            camera_test = re.search(r"\bcamera probe passed \(\d+x\d+ [\w/]+\)", line)
+            if not self.deployed and (registration or camera_test or line == "Wi-Fi connected"):
+                self.stage.cleanup()
+                self.stage = None
+                self.deployed = True
+                log(name, f"{device_id} → adaptador desplegado y en ejecución")
+            if registration:
+                log(name, f"{device_id} → registrado (§10, época {registration[1]})")
+                capabilities = ", ".join(adapters.capabilities(self.probe.manifest))
+                log(name, f"{device_id} → capacidades declaradas: {capabilities}")
+            if camera_test:
+                log(name, f"{device_id} → autoprueba JPEG superada → vision.capture.v1 ready")
+            if test := re.search(r"\bself-test (vision\.(?:detect|ocr)\.v1) passed\b", line):
+                log(name, f"{device_id} → autoprueba superada → {test[1]} ready")
+            if "already has a running adapter" in line:
+                log(name, f"{device_id} → sesión de despliegue previa activa")
+            if "device request failed" in line or line.startswith("Device API "):
+                status = re.search(r"\b[45]\d\d\b", line)
+                log(name, f"{device_id} → error del servidor" + (f" HTTP {status[0]}" if status else ""))
+            marker = next((marker for marker in ("Permission denied", "Host key verification failed",
+                                                 "PineaCam inesperada", "camera probe failed")
+                           if marker in line), None)
+            if marker:
+                log(name, f"{device_id} → {marker}")
+
+    def stop(self):
+        if self.future is not None:
+            self.future.cancel()
+        if self.process and self.process.poll() is None:
+            try:
+                os.killpg(self.process.pid, signal.SIGTERM)
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(self.process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                self.process.wait()
+            except ProcessLookupError:
+                pass
+        if self.stage:
+            self.stage.cleanup()
+        self.process = self.stage = self.lines = None
+        self.deployed = False
+
+
+def advance(attachment, adapters, executor, state, active, observe):
+    interface = attachment.interface
+    if attachment.process:
+        attachment.drain(adapters)
+        if (status := attachment.process.poll()) is None:
+            return
+        log(interface.name, f"{attachment.probe.device_id} → adaptador detenido ({status}); reintento programado")
+        attachment.stop()
+        attachment.retry_at = monotonic() + RETRY_SECONDS
+    if monotonic() < attachment.retry_at:
+        return
+    if attachment.probe is None:
+        if attachment.future is None:
+            attachment.future = executor.submit(adapters.identify, interface)
+        if not attachment.future.done():
+            return
+        try:
+            probe = attachment.future.result()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            probe = None
+            evidence = {"error": type(error).__name__}
+            if evidence != attachment.last_evidence:
+                report(state, interface, evidence)
+                attachment.last_evidence = evidence
+        attachment.future = None
+        if probe is None or probe.retry:
+            if probe and probe.evidence != attachment.last_evidence:
+                report(state, interface, probe.evidence)
+                attachment.last_evidence = probe.evidence
+            attachment.retry_at = monotonic() + RETRY_SECONDS
+            return
+        attachment.probe = probe
+        if not probe.device_id:
+            report(state, interface, probe.evidence)
+            return
+        log(interface.name, f"identificado como {probe.manifest['hardware']} ({probe.device_id})")
+
+    probe = attachment.probe
+    if observe or not probe.device_id:
+        return
+    if any(other is not attachment and other.process and other.probe.device_id == probe.device_id
+           for other in active.values()):
+        log(interface.name, f"{probe.device_id} → identidad activa en otra interfaz")
+        attachment.retry_at = monotonic() + RETRY_SECONDS
+        return
+    attachment.stage = TemporaryDirectory(prefix="deploy-", dir=state)
+    try:
+        argv, env = adapters.launch(interface, probe, Path(attachment.stage.name))
+        attachment.process = subprocess.Popen(
+            argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            start_new_session=True, text=True, errors="replace",
+        )
+    except (OSError, ValueError) as error:
+        log(interface.name, f"{probe.device_id} → error al preparar el despliegue ({error})")
+        attachment.stop()
+        attachment.retry_at = monotonic() + RETRY_SECONDS
+        return
+    log(interface.name, f"{probe.device_id} → desplegando adaptador")
+    attachment.lines = SimpleQueue()
+    Thread(target=collect, args=(attachment.process, attachment.lines), daemon=True).start()
+
+
+def run(adapters, state, observe):
+    stop = Event()
+    for command in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(command, lambda *_: stop.set())
+    active = {}
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        scan_failed = False
+        try:
+            while not stop.is_set():
+                try:
+                    snapshot = usb_snapshot()
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    if not scan_failed:
+                        log("USB", f"inventario temporalmente no disponible ({type(error).__name__})")
+                    scan_failed = True
+                    stop.wait(1)
+                    continue
+                scan_failed = False
+                for connection in active.keys() - snapshot.keys():
+                    attachment = active.pop(connection)
+                    device_id = attachment.probe.device_id if attachment.probe else ""
+                    log(attachment.interface.name, f"desconectado {device_id}".rstrip())
+                    attachment.stop()
+                for connection, interface in snapshot.items():
+                    if connection not in active:
+                        active[connection] = Attachment(interface)
+                        log(interface.name, f"conectado {interface.product or interface.transport} "
+                                            f"({interface.vid or '?'}:{interface.pid or '?'})")
+                    advance(active[connection], adapters, executor, state, active, observe)
+                stop.wait(1)
+        finally:
+            for attachment in active.values():
+                attachment.stop()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--observe", action="store_true", help="Identifica y registra eventos USB sin desplegar.")
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        parser.error("El inventario USB requiere macOS.")
+    try:
+        adapters = Adapters(read_env(HERE / ".env"))
+        STATE.mkdir(mode=0o700, exist_ok=True)
+        with (STATE / "daemon.lock").open("w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.exit(1, "Ya hay un demonio de descubrimiento activo en este checkout.\n")
+            run(adapters, STATE, args.observe)
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"Discovery: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

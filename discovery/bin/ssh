@@ -1,0 +1,13 @@
+#!/bin/sh
+# The adapter invokes ssh through PATH. Keep authentication non-interactive and pinned.
+set -eu
+if [ -n "${DISCOVERY_SSH_PASSWORD:-}" ]; then
+    SSH_ASKPASS="$(dirname "$0")/ssh-askpass"
+    SSH_ASKPASS_REQUIRE=force
+    export SSH_ASKPASS SSH_ASKPASS_REQUIRE
+    set -- -o PreferredAuthentications=publickey,password -o NumberOfPasswordPrompts=1 "$@"
+else
+    set -- -o BatchMode=yes "$@"
+fi
+exec /usr/bin/ssh -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes \
+    -o ForwardAgent=no -o ForwardX11=no "$@"
