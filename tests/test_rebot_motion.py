@@ -21,6 +21,9 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
         def damiao_get_param_u32(self, register, timeout):
             return self.mode if register == motion.MODE_REGISTER else self.watchdog
 
+        def damiao_get_param_f32(self, register, timeout):
+            return self.position if register == 81 else 0.8
+
         def damiao_write_param_u32(self, register, value):
             assert not self.enabled
             if register == motion.MODE_REGISTER:
@@ -34,6 +37,11 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
             assert self.mode == motion.FORCE_POS and speed <= 0.10 and current <= 0.03
             self.target = target
             self.trace.append(("target", target))
+
+        def send_pos_vel(self, target, speed):
+            assert self.mode == 2 and speed <= 0.22
+            self.target = target
+            self.trace.append(("pos_vel", target))
 
         def enable(self):
             self.enabled = True
@@ -92,3 +100,15 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
     with pytest.raises(OSError, match="Could not confirm motor disable"):
         gripper.run(motion.GRIPPER, {"delta_rad": -0.008})
     assert motor.watchdog == 2000
+
+    motor.mode = 2
+    motor.position = 0.17
+    motor.trace.clear()
+    monkeypatch.setattr(motion, "read_feedback", feedback)
+    base_demo = motion.Motion(open_joints, 0.17, factory_base_demo=True)
+    assert base_demo.available() == {motion.MOVE, motion.HOME}
+    assert base_demo.run(motion.MOVE, {"delta_rad": 0.5236})["output_encoder_after_rad"] == pytest.approx(0.6936)
+    assert base_demo.run(motion.HOME, {})["output_encoder_after_rad"] == pytest.approx(0.17)
+    assert not any(isinstance(entry, tuple) and entry[0] == "mode" for entry in motor.trace)
+    with pytest.raises(OSError, match="travel limit"):
+        base_demo.run(motion.MOVE, {"delta_rad": 0.55})
