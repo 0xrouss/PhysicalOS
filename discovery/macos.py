@@ -37,9 +37,11 @@ def output(argv, timeout=5):
 
 
 def usb_tree():
-    return plistlib.loads(output(
+    data = output(
         ["/usr/sbin/ioreg", "-a", "-l", "-w", "0", "-r", "-c", "IOUSBHostDevice", "-d", "12"]
-    ))
+    )
+    # With no matching USB devices, ioreg succeeds without emitting a plist.
+    return plistlib.loads(data) if data else []
 
 
 def usb_snapshot():

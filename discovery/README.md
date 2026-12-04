@@ -69,6 +69,8 @@ Para ensayar el cambio de dispositivo sin USB, usa [Desarrollo sin hardware](../
 
 Provisiona una cámara y arranca el servidor y el demonio. Conecta la PineaCam con un cable de datos. Espera las líneas `identificado como PineaCam`, `adaptador desplegado y en ejecución`, `registrado` y `autoprueba JPEG superada`. Comprueba en el servidor que el heartbeat de la cámara publique `vision.capture.v1` con estado `ready`. Retira el cable y verifica el evento `desconectado` en el log y, tras el timeout de heartbeat, el estado offline en el servidor. Vuelve a enchufar el cable y verifica que el mismo ID abra una época de registro nueva.
 
+Si retiras el último dispositivo USB, macOS puede devolver un inventario vacío. Discovery lo interpreta como una desconexión y sigue buscando nuevas conexiones.
+
 Para Wi-Fi, arranca discovery con el perfil configurado y enciende la PineaCam con alimentación independiente. Comprueba en `physical_list` que el mismo ID publica `vision.capture.v1` con estado `ready`. Apágala, espera el timeout de heartbeat y comprueba que al volver a encenderla obtiene una época nueva.
 
 Para el StickS3, con la red y la identidad ya configuradas, conecta su cable USB, espera `registrado` y verifica las capacidades de pantalla en el servidor. Envía una instrucción seguida de una decisión simple y comprueba que el servidor reciba la respuesta del botón. Retira el cable para comprobar la detección de baja USB. Si otra persona está usando el puerto serie, espera a que libere el bloqueo.
