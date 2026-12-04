@@ -1,0 +1,74 @@
+"""Local installation, service and simulator controls."""
+
+import argparse
+import json
+from importlib.metadata import version
+from ipaddress import ip_address
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+
+import uvicorn
+
+from .app import create_app
+from .device_api import SIMULATORS, simulation_state
+from .storage import Settings, init_config
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="physical-os")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init")
+    commands.add_parser("doctor")
+    serve = commands.add_parser("serve")
+    serve.add_argument("--profile", choices=["physical", "simulation"])
+    serve.add_argument("--host")
+    serve.add_argument("--port", type=int)
+    sim = commands.add_parser("sim")
+    sim.add_argument("device", choices=list(SIMULATORS))
+    availability = sim.add_mutually_exclusive_group()
+    availability.add_argument("--online", action="store_true")
+    availability.add_argument("--offline", action="store_true")
+    sim.add_argument("--view", choices=["front", "side", "back"])
+    args = parser.parse_args()
+    try:
+        if args.command == "init":
+            init_config()
+            Settings.load()
+            print("Local credentials are ready in .env and the configured device credentials file.")
+            return
+        if args.command == "serve":
+            settings = Settings.load(args.profile, args.host, args.port)
+            if settings.profile == "simulation" and not ip_address(settings.host).is_loopback:
+                parser.error("Use a loopback address for simulation")
+            uvicorn.run(create_app(settings), host=settings.host, port=settings.port, workers=1, proxy_headers=False)
+            return
+        settings = Settings.load()
+        if args.command == "sim":
+            state = simulation_state(settings.data_dir, args.device)
+            if args.online or args.offline:
+                state["online"] = args.online
+            if args.view:
+                state["view"] = args.view
+            with tempfile.NamedTemporaryFile(mode="w", dir=settings.data_dir, delete=False) as stream:
+                json.dump(state, stream)
+            Path(stream.name).replace(settings.data_dir / f"{args.device}.json")
+            print(json.dumps(state))
+            return
+        db_path = settings.data_dir / "physical-os.sqlite3"
+        report = dict(python=sys.version.split()[0], mcp=version("mcp"), profile=settings.profile,
+                      data_dir=str(settings.data_dir), configured_devices=list(settings.devices))
+        if db_path.is_file():
+            with sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True) as db:
+                report["database"] = db.execute("PRAGMA quick_check").fetchone()[0]
+                report["devices"] = db.execute("SELECT device_id,status FROM devices ORDER BY device_id").fetchall()
+        else:
+            report["database"] = "awaiting first serve"
+        print(json.dumps(report, indent=2))
+    except (ValueError, OSError, sqlite3.Error) as error:
+        parser.exit(1, f"physical-os: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
