@@ -1,0 +1,102 @@
+"""One fresh JPEG from MaixPy, isolated from the adapter's network loop."""
+
+import glob
+import os
+from pathlib import Path
+import re
+import sys
+
+WIDTH, HEIGHT = 640, 480
+MAX_JPEG_BYTES = 2 * 1024 * 1024
+
+
+def check_jpeg(jpeg):
+    if not (4 < len(jpeg) <= MAX_JPEG_BYTES
+            and jpeg.startswith(b"\xff\xd8") and jpeg.endswith(b"\xff\xd9")):
+        raise ValueError("Missing, malformed or oversized JPEG")
+
+
+def capture(output):
+    from maix import camera, image
+
+    # Open only after the command so a buffered frame from an earlier command
+    # cannot be returned. The process exits after closing this one camera.
+    cam = camera.Camera(WIDTH, HEIGHT)
+    try:
+        frame = cam.read(block_ms=3000)
+        if frame is None or (frame.width(), frame.height()) != (WIDTH, HEIGHT):
+            raise RuntimeError("MaixPy did not return a 640x480 frame")
+        jpeg = bytes(frame.to_jpeg(90).to_bytes())
+    finally:
+        cam.close()
+
+    check_jpeg(jpeg)
+    output.write_bytes(jpeg)
+    decoded = image.load(str(output))
+    if decoded is None or (decoded.width(), decoded.height()) != (WIDTH, HEIGHT):
+        raise RuntimeError("MaixPy could not decode the generated 640x480 JPEG")
+
+
+def diagnose():
+    from importlib.metadata import PackageNotFoundError, version
+
+    print("Kernel:", " ".join(os.uname()), flush=True)
+    for line in Path("/etc/os-release").read_text().splitlines():
+        if line.startswith("PRETTY_NAME="):
+            print(line, flush=True)
+    try:
+        print("MaixPy package:", version("MaixPy"), flush=True)
+    except PackageNotFoundError:
+        pass
+
+    from maix import sys as maix_sys
+
+    print(f"Maix OS: {maix_sys.os_version() or 'unknown'}", flush=True)
+    print(f"MaixPy: {maix_sys.maixpy_version() or 'unknown'}", flush=True)
+    video = re.compile(r"/dev/(?:video|v4l-subdev|media)[0-9]+")
+    # AX device handles are diagnostic hints: audio and display also use them.
+    ax = re.compile(r"/dev/ax[^/]*")
+    owners = set()
+    hints = set()
+    restricted = False
+    for fd_dir in glob.glob("/proc/[0-9]*/fd"):
+        try:
+            entries = os.listdir(fd_dir)
+        except PermissionError:
+            restricted = True
+            continue
+        except FileNotFoundError:
+            continue
+        for fd in entries:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except PermissionError:
+                restricted = True
+                continue
+            except FileNotFoundError:
+                continue
+            if video.fullmatch(target) or ax.fullmatch(target):
+                pid = fd_dir.split("/")[2]
+                try:
+                    name = (Path("/proc") / pid / "comm").read_text().strip()
+                except OSError:
+                    name = "?"
+                entry = (pid, name, target)
+                (owners if video.fullmatch(target) else hints).add(entry)
+    for pid, name, target in sorted(owners | hints):
+        kind = "Video handle" if (pid, name, target) in owners else "AX handle"
+        print(f"{kind}: PID {pid} ({name}) -> {target}", flush=True)
+    if restricted:
+        print("Some process handles were inaccessible.", flush=True)
+    if owners:
+        raise RuntimeError("Video device in use. Close the owning camera app normally and retry.")
+    print("No open V4L2 video handles detected. Testing MaixPy camera access.", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        if sys.argv[1] == "--diagnose":
+            diagnose()
+        capture(Path(sys.argv[-1]))
+    except Exception as exc:
+        sys.exit(f"Camera probe failed: {exc}")
