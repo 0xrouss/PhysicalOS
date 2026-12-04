@@ -916,6 +916,8 @@ Abre en OpenClaw el workspace de PhysicalOS e invoca `/learn-unknown-device disc
 
 Discovery reconoce y lanza los adaptadores del seguidor, del líder reBot Arm 102 y de la cámara USB de muñeca mediante manifiestos independientes. Ambos brazos declaran `arm.state.v1` para leer posiciones y la cámara publica `vision.capture.v1`. El seguidor incluye un perfil de movimiento supervisado y retorno a la referencia local de la base. [Emparejamiento, autoprueba y llamadas MCP](adapters/seeed_arm/README.md#integración-por-discovery)
 
+El perfil opcional del SDK de Seeed añade movimiento cartesiano, home de seis ejes y agarre de una pieza en una posición local verificada mediante una sola operación MCP. [Perfil continuo del seguidor](adapters/seeed_arm/README.md#perfil-continuo-con-el-sdk-de-seeed)
+
 ### 16.3 Configuración OpenClaw
 
 OpenClaw admite servidores en `mcp.servers`. La configuración de referencia es:

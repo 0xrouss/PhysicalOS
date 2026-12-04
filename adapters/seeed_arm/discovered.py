@@ -17,6 +17,7 @@ from discovery.macos import usb_snapshot
 from physical_os.models import CaptureArgs, Command, Registration
 
 from . import active_can, leader, motion, pose
+from .sdk_motion import SDKMotion
 from .__main__ import DEVICE_ID, INPUT_SCHEMA, post
 from .telemetry import JOINTS as FOLLOWER_JOINTS
 
@@ -135,7 +136,8 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
     def motion_caps(declare=False):
         return [
             {"name": operation, "health": "ready" if operation in motion_health else "unavailable",
-             **({"input_schema": schema, "output_schema": motion.RESULT} if declare else {})}
+             **({"input_schema": schema, "output_schema": actuator.result_schema(operation)
+                 if isinstance(actuator, SDKMotion) else motion.RESULT} if declare else {})}
             for operation, schema in motion_contracts.items()
         ]
 
@@ -154,6 +156,21 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
         ready = True
         last_error = None
         return result
+
+    async def sdk_operation(command):
+        interval = registration.heartbeat_interval_ms / 1000
+        budget = command.execution_timeout_ms / 1000 - 0.8
+        task = asyncio.create_task(asyncio.to_thread(actuator.run, command.capability, command.arguments, budget))
+        try:
+            while not task.done():
+                await asyncio.wait([task], timeout=interval)
+                if not task.done():
+                    await post(client, path + "/heartbeat", {**session, "capabilities": [capability(), *motion_caps()]})
+            return await task
+        finally:
+            if not task.done():
+                actuator.stop()
+                await asyncio.gather(task, return_exceptions=True)
 
     while True:
         try:
@@ -202,9 +219,12 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
                     try:
                         if command.capability not in motion_health:
                             raise OSError("Movement preflight is unavailable")
-                        reading = await asyncio.to_thread(actuator.run, command.capability, command.arguments)
+                        if isinstance(actuator, SDKMotion):
+                            reading = await sdk_operation(command)
+                        else:
+                            reading = await asyncio.to_thread(actuator.run, command.capability, command.arguments)
                         outcome = {"result": reading}
-                    except (OSError, ValueError) as error:
+                    except (OSError, ValueError, httpx.HTTPError) as error:
                         print(f"self-test unavailable: reBot movement stopped: {error}", flush=True)
                         outcome = {"error": {"code": "REBOT_MOTION_STOPPED", "message": str(error), "retryable": False}}
                         motion_health = set()
@@ -270,15 +290,21 @@ async def main():
                 base_reference = home[motion.BASE_JOINT]["motor_rad"]
                 if os.environ.get("REBOT_PASSIVE_SUPPORT_APPROVED") == "1":
                     supported_home = home
-            actuator = motion.Motion(
-                open_paired_joints, float(base_reference) if base_reference else None,
-                float(grip_reference) if grip_reference else None,
-                temporary_gripper_watchdog=os.environ.get("REBOT_GRIPPER_WATCHDOG_APPROVED") == "1",
-                factory_base_demo=os.environ.get("REBOT_FACTORY_BASE_DEMO_APPROVED") == "1",
-                supported_home=supported_home,
-                factory_loaded_axes=os.environ.get("REBOT_FACTORY_LOADED_AXES_APPROVED") == "1",
-                factory_loaded_speed=float(os.environ.get("REBOT_FACTORY_LOADED_SPEED_RAD_S", motion.BASE_DEMO_SPEED)),
-            )
+            sdk_options = [os.environ.get(key) for key in ("REBOT_SDK_ROOT", "REBOT_SDK_PYTHON", "REBOT_SDK_PROFILE")]
+            if any(sdk_options):
+                if not all(sdk_options) or not supported_home:
+                    raise ValueError("SDK motion requires all three SDK settings and a paired, supported home")
+                actuator = SDKMotion(*sdk_options, supported_home, lambda: paired_attachment("follower"))
+            else:
+                actuator = motion.Motion(
+                    open_paired_joints, float(base_reference) if base_reference else None,
+                    float(grip_reference) if grip_reference else None,
+                    temporary_gripper_watchdog=os.environ.get("REBOT_GRIPPER_WATCHDOG_APPROVED") == "1",
+                    factory_base_demo=os.environ.get("REBOT_FACTORY_BASE_DEMO_APPROVED") == "1",
+                    supported_home=supported_home,
+                    factory_loaded_axes=os.environ.get("REBOT_FACTORY_LOADED_AXES_APPROVED") == "1",
+                    factory_loaded_speed=float(os.environ.get("REBOT_FACTORY_LOADED_SPEED_RAD_S", motion.BASE_DEMO_SPEED)),
+                )
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],
             headers={"Authorization": "Bearer " + os.environ["PHYSICAL_OS_DEVICE_TOKEN"]},

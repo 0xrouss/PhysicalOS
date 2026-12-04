@@ -1,6 +1,7 @@
 """Estimate nominal table clearance from the official B601-DM CAD model."""
 
 import argparse
+from functools import lru_cache
 import json
 from math import cos, isfinite, radians, sin
 from pathlib import Path
@@ -39,6 +40,28 @@ def stl_vertices(path):
     return points
 
 
+@lru_cache(maxsize=4)
+def finger_vertices(urdf):
+    root = ET.parse(urdf).getroot()
+    joints = {node.attrib["name"]: node for node in root.findall("joint")}
+    links = {node.attrib["name"]: node for node in root.findall("link")}
+    vertices = {}
+    for side in ("left", "right"):
+        finger = joints[f"finger_{side}"]
+        if finger.find("parent").attrib["link"] != "end_link" or finger.attrib["type"] != "prismatic":
+            raise ValueError("Unexpected B601-DM finger joint")
+        collision = links[finger.find("child").attrib["link"]].find("collision")
+        mesh = collision.find("geometry/mesh")
+        mesh_rotation, mesh_offset = origin(collision)
+        points = stl_vertices(urdf.parent / mesh.attrib["filename"]) @ mesh_rotation.T + mesh_offset
+        finger_rotation, finger_offset = origin(finger)
+        axis = np.array(tuple(map(float, finger.find("axis").attrib["xyz"].split())))
+        limits = finger.find("limit").attrib
+        base_points = points @ finger_rotation.T + finger_offset
+        vertices[side] = [base_points + axis * float(limits[end]) for end in ("lower", "upper")]
+    return vertices
+
+
 def table_clearance(urdf, angles):
     """Return model coordinates in metres above the assumed base plane z=0."""
     angles = np.asarray(angles, dtype=float)
@@ -46,7 +69,6 @@ def table_clearance(urdf, angles):
         raise ValueError("Expected six finite joint angles in radians")
     root = ET.parse(urdf).getroot()
     joints = {node.attrib["name"]: node for node in root.findall("joint")}
-    links = {node.attrib["name"]: node for node in root.findall("link")}
     current = "base_link"
     orientation = np.eye(3)
     point = np.zeros(3)
@@ -62,28 +84,16 @@ def table_clearance(urdf, angles):
             axis = tuple(map(float, joint.find("axis").attrib["xyz"].split()))
             orientation = orientation @ rotation(axis, angle)
 
-    fingers = {}
-    for side in ("left", "right"):
-        finger = joints[f"finger_{side}"]
-        if finger.find("parent").attrib["link"] != current or finger.attrib["type"] != "prismatic":
-            raise ValueError("Unexpected B601-DM finger joint")
-        collision = links[finger.find("child").attrib["link"]].find("collision")
-        mesh = collision.find("geometry/mesh")
-        mesh_path = urdf.parent / mesh.attrib["filename"]
-        mesh_rotation, mesh_offset = origin(collision)
-        points = stl_vertices(mesh_path) @ mesh_rotation.T + mesh_offset
-        finger_rotation, finger_offset = origin(finger)
-        axis = np.array(tuple(map(float, finger.find("axis").attrib["xyz"].split())))
-        limits = finger.find("limit").attrib
-        heights = []
-        for travel in (float(limits["lower"]), float(limits["upper"])):
-            base_points = (points @ finger_rotation.T + finger_offset + axis * travel) @ orientation.T + point
-            heights.append(float(base_points[:, 2].min()))
-        # Height is affine in prismatic travel, so the extremes bound every unknown jaw opening.
-        fingers[side] = sorted(heights)
+    fingers = finger_heights(urdf, orientation[2], point[2])
     return {"tool_height_m": float(point[2]), "closing_axis_vertical_component": float(orientation[2, 1]),
             "finger_lowest_height_ranges_m": fingers,
             "nominal_minimum_clearance_m": min(values[0] for values in fingers.values())}
+
+
+def finger_heights(urdf, vertical, height):
+    # Height is affine in finger travel, so the endpoints bound all openings.
+    return {side: sorted(float((points @ vertical).min() + height) for points in endpoints)
+            for side, endpoints in finger_vertices(urdf).items()}
 
 
 def main():
