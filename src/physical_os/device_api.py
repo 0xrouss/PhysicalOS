@@ -45,7 +45,11 @@ router = APIRouter(prefix="/v1/devices")
 @router.post("/register")
 async def register(request: Request, body: Register):
     config = identity(request, body.device_id)
-    return request.app.state.runtime.registry.register(body, config)
+    runtime = request.app.state.runtime
+    registration = runtime.registry.register(body, config)
+    if request.client is not None:
+        runtime.console.peers[body.device_id] = request.client.host
+    return registration
 
 
 @router.post("/{device_id}/heartbeat")

@@ -18,8 +18,9 @@ from .storage import Problem, Settings, init_config
 
 def main():
     parser = argparse.ArgumentParser(prog="physical-os")
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command")
     commands.add_parser("init")
+    commands.add_parser("token", help="Print the operator token for the console login.")
     commands.add_parser("doctor")
     fixtures = commands.add_parser("fixtures")
     fixtures.add_subparsers(dest="fixtures_command", required=True).add_parser("generate")
@@ -34,6 +35,9 @@ def main():
     availability.add_argument("--offline", action="store_true")
     sim.add_argument("--view", choices=["front", "side", "back"])
     args = parser.parse_args()
+    if args.command is None:
+        # `physical-os` alone serves MCP, the device API and the console with the configured profile.
+        args = parser.parse_args(["serve"])
     try:
         if args.command == "init":
             init_config()
@@ -44,9 +48,15 @@ def main():
             settings = Settings.load(args.profile, args.host, args.port)
             if settings.profile == "simulation" and not ip_address(settings.host).is_loopback:
                 parser.error("Use a loopback address for simulation")
+            local = "127.0.0.1" if not ip_address(settings.host).is_loopback else settings.host
+            print(f"PhysicalOS {settings.profile} · console http://{local}:{settings.port}/ · MCP /mcp\n"
+                  "Sign in to the console with the operator token: uv run physical-os token", flush=True)
             uvicorn.run(create_app(settings), host=settings.host, port=settings.port, workers=1, proxy_headers=False)
             return
         settings = Settings.load()
+        if args.command == "token":
+            print(settings.operator_token)
+            return
         if args.command == "fixtures":
             from .markers import generate_markers, render_view_image
             from .missions import fixture_for

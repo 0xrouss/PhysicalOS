@@ -7,12 +7,14 @@ uv sync --locked --group dev
 uv run python -m adapters.sim
 ```
 
-El comando arranca el servidor real en `http://127.0.0.1:8000/mcp`, con base de datos, archivos y credenciales temporales. Usa `--port 8001` si el puerto está ocupado. El cliente MCP usa `Authorization: Bearer …` con el token del archivo que imprime el comando. El directorio temporal se elimina al salir con `quit` o Ctrl+C.
+El comando arranca el servidor real en `http://127.0.0.1:8000/mcp`, con base de datos, archivos y credenciales temporales. La consola está en `http://127.0.0.1:8000/`; inicia sesión con el token del archivo `operator-token` que imprime el comando. Usa `--port 8001` si el puerto está ocupado. El cliente MCP usa `Authorization: Bearer …` con el token del archivo que imprime el comando. El directorio temporal se elimina al salir con `quit` o Ctrl+C.
 
 - `pinecone-01` empieza en `front` y `pinecone-02` en `side`, inicialmente desenchufada. `plug pinecone-02` la incorpora durante la misión. Ambas usan JPEG sintéticos de 640×480 generados con el fixture `three_faces_v1` y los marcadores ArUco 10, 11 y 12.
 - `view pinecone-02 back` cambia lo que ve esa cámara. El comando de captura MCP no mueve el objeto.
 - `unplug pinecone-01` para el tráfico de esa cámara. El servidor la declara offline tras 2,5 segundos. `plug pinecone-01` simula un nuevo arranque y obtiene otra época.
 - `stick-01` imprime los mensajes y los prompts. Teclea `approve`, `reject` o `answer <choice_id>` para otros prompts. `status` muestra el estado local de los tres dispositivos.
+- `rebot-arm-01` simula un reBot Arm B601-DM con los contratos declarados en `discovery/manifests/rebot-follower.json`: `arm.state.v1`, `arm.move_joints.v1`, `arm.home.v1` y `arm.gripper.v1`. Los movimientos tardan 0,6 s y se limitan a los rangos del URDF.
+- `plug` y `unplug` envían a la consola las mismas etapas que discovery (conectado, identificado, adaptador desplegado, registrado, capacidades, desconectado) para ensayar el momento plug and play.
 - Ambas PineaCam simulan `vision.detect.v1` y `vision.ocr.v1` por MCP. Invócalas con `{"source":"frame"}` o con `{"source":"evidence","evidence_id":"…"}`. `physical_status` marca el resultado como simulado. Las órdenes locales `detect pinecone-02` y `ocr pinecone-02` imprimen los mismos ejemplos en la terminal.
 
 ## Recorrido MCP

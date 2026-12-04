@@ -15,6 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import urllib.request
 from time import monotonic
 
 from .adapters import Adapters, HERE, ROOT, Probe, read_env
@@ -31,6 +32,41 @@ def log(interface, message):
     print(f"{stamp} {interface}: {message}", flush=True)
 
 
+class Reporter:
+    """Send display-only lifecycle stages to the PhysicalOS console without blocking discovery."""
+
+    def __init__(self, port):
+        self.url = f"http://127.0.0.1:{port}/api/discovery/report"
+        self.queue = SimpleQueue()
+        Thread(target=self.send, daemon=True).start()
+
+    def send(self):
+        while True:
+            body = json.dumps(self.queue.get()).encode()
+            request = urllib.request.Request(self.url, body, {"Content-Type": "application/json"})
+            try:
+                urllib.request.urlopen(request, timeout=2).close()
+            except OSError:
+                pass
+
+
+REPORTER = None
+
+
+def stage(interface, name, probe=None, detail="", capabilities=()):
+    if REPORTER is None:
+        return
+    transport = interface.transport if interface.transport in {"usb", "network", "serial", "wifi"} else "usb"
+    item = {"connection": interface.connection[:200], "stage": name, "transport": transport,
+            "interface": interface.name[:200], "product": interface.product[:200], "vid": interface.vid[:8],
+            "pid": interface.pid[:8], "detail": detail[:500], "capabilities": list(capabilities)[:64]}
+    if probe is not None and probe.device_id:
+        item["device_id"] = probe.device_id[:128]
+    if probe is not None and probe.manifest:
+        item["hardware"] = str(probe.manifest.get("hardware", ""))[:200]
+    REPORTER.queue.put(item)
+
+
 def report(state, interface, evidence):
     directory = state / "unknown"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -42,6 +78,7 @@ def report(state, interface, evidence):
                                      "probe": evidence}, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(file)
     log(interface.name, f"desconocido → {file}")
+    stage(interface, "unknown", detail=file.name)
 
 
 def collect(process, lines):
@@ -84,10 +121,13 @@ class Attachment:
                 self.stage = None
                 self.deployed = True
                 log(name, f"{device_id} → adaptador desplegado y en ejecución")
+                stage(self.interface, "deployed", self.probe)
             if registration:
                 log(name, f"{device_id} → registrado (§10, época {registration[1]})")
                 capabilities = ", ".join(adapters.capabilities(self.probe.manifest))
                 log(name, f"{device_id} → capacidades declaradas: {capabilities}")
+                stage(self.interface, "registered", self.probe, f"epoch {registration[1]}")
+                stage(self.interface, "capabilities", self.probe, capabilities=adapters.capabilities(self.probe.manifest))
             if camera_test:
                 log(name, f"{device_id} → autoprueba JPEG superada")
             if "already has a running adapter" in line:
@@ -102,6 +142,7 @@ class Attachment:
                            if marker in line), None)
             if marker:
                 log(name, f"{device_id} → {marker}")
+                stage(self.interface, "error", self.probe, marker)
 
     def record_probe_failure(self, state, evidence):
         if evidence == self.last_evidence:
@@ -153,6 +194,7 @@ def advance(attachment, adapters, executor, state, active, observe):
         if (status := attachment.process.poll()) is None:
             return
         log(interface.name, f"{attachment.probe.device_id} → adaptador detenido ({status}); reintento programado")
+        stage(interface, "error", attachment.probe, f"adapter exited ({status}); retrying")
         attachment.stop()
         attachment.retry_later()
     if monotonic() < attachment.retry_at:
@@ -183,6 +225,7 @@ def advance(attachment, adapters, executor, state, active, observe):
         if not wifi or probe.evidence != attachment.last_evidence:
             link = " por Wi-Fi" if wifi else ""
             log(interface.name, f"identificado{link} como {probe.manifest['hardware']} ({probe.device_id})")
+            stage(interface, "identified", probe)
         if wifi:
             attachment.last_evidence = probe.evidence
 
@@ -212,15 +255,19 @@ def advance(attachment, adapters, executor, state, active, observe):
         )
     except (OSError, ValueError) as error:
         log(interface.name, f"{probe.device_id} → error al preparar el despliegue ({error})")
+        stage(interface, "error", probe, "deployment could not start")
         attachment.stop()
         attachment.retry_later()
         return
     log(interface.name, f"{probe.device_id} → desplegando adaptador")
+    stage(interface, "deploying", probe)
     attachment.lines = SimpleQueue()
     Thread(target=collect, args=(attachment.process, attachment.lines), daemon=True).start()
 
 
 def run(adapters, state, observe):
+    global REPORTER
+    REPORTER = Reporter(adapters.port)
     stop = Event()
     for command in (signal.SIGINT, signal.SIGTERM):
         signal.signal(command, lambda *_: stop.set())
@@ -243,6 +290,7 @@ def run(adapters, state, observe):
                     attachment = active.pop(connection)
                     device_id = attachment.probe.device_id if attachment.probe else ""
                     log(attachment.interface.name, f"desconectado {device_id}".rstrip())
+                    stage(attachment.interface, "disconnected", attachment.probe)
                     attachment.stop()
                 for connection, interface in snapshot.items():
                     if connection not in active:
@@ -250,6 +298,7 @@ def run(adapters, state, observe):
                         if interface.transport != "wifi":
                             log(interface.name, f"conectado {interface.product or interface.transport} "
                                                 f"({interface.vid or '?'}:{interface.pid or '?'})")
+                            stage(interface, "connected")
                     if not scan_failed or interface.transport == "wifi":
                         advance(active[connection], adapters, executor, state, active, observe)
                 stop.wait(1)

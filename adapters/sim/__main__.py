@@ -21,7 +21,54 @@ from physical_os.models import DETECT, INFERENCE, OCR, Registration
 from physical_os.storage import CAMERA, SCREEN, Settings
 
 
-DEVICES = {"pinecone-01": (CAMERA, *INFERENCE), "pinecone-02": (CAMERA, *INFERENCE), "stick-01": tuple(SCREEN)}
+# SIMULATED reBot Arm B601-DM joints using the follower manifest's declared contracts.
+ARM_MANIFEST = Path(__file__).resolve().parents[2] / "discovery" / "manifests" / "rebot-follower.json"
+ARM = ("arm.state.v1", "arm.move_joints.v1", "arm.home.v1", "arm.gripper.v1")
+# Joint 7 is the gripper. Values are nominal URDF radians for a readable resting pose.
+ARM_HOME = {1: 0.0, 2: -0.9, 3: -1.9, 4: 0.35, 5: 0.0, 6: 0.0, 7: 0.0}
+ARM_LIMITS = {1: (-2.8, 2.8), 2: (-3.14, 0.0), 3: (-3.14, 0.0), 4: (-1.87, 1.57), 5: (-1.57, 1.57),
+          6: (-3.14, 3.14), 7: (-0.6, 0.6)}
+
+
+def arm_contracts():
+    declared = {item["name"]: item for item in json.loads(ARM_MANIFEST.read_text())["capabilities"]}
+    return [{"name": name, "health": "ready", "input_schema": declared[name]["input_schema"],
+             "output_schema": declared[name]["output_schema"]} for name in ARM]
+
+
+class Joints:
+    def __init__(self):
+        self.position = dict(ARM_HOME)
+
+    def state(self):
+        return {"joints": [{"joint_id": key, "position_rad": round(value, 5)} for key, value in self.position.items()],
+                "missing_joints": []}
+
+    async def move(self, joint_id, target):
+        low, high = ARM_LIMITS[joint_id]
+        target = min(high, max(low, target))
+        await asyncio.sleep(0.6)
+        self.position[joint_id] = target
+        return {"joint_id": joint_id, "position_rad": round(target, 5), "target_rad": round(target, 5)}
+
+    async def execute(self, capability, args):
+        if capability == "arm.state.v1":
+            return self.state()
+        if capability == "arm.move_joints.v1":
+            joint = args.get("joint_id", 1)
+            return await self.move(joint, self.position[joint] + args["delta_rad"])
+        if capability == "arm.home.v1":
+            joint = args.get("joint_id", 1)
+            return await self.move(joint, ARM_HOME[joint])
+        if capability == "arm.gripper.v1":
+            return await self.move(7, self.position[7] + args["delta_rad"])
+        raise ValueError(capability)
+
+
+DEVICES = {"pinecone-01": (CAMERA, *INFERENCE), "pinecone-02": (CAMERA, *INFERENCE), "stick-01": tuple(SCREEN),
+           "rebot-arm-01": ARM}
+HARDWARE = {"pinecone": ("PineaCam", "network", "359f", "2200"), "stick": ("M5Stack StickS3", "serial", "303a", "1001"),
+            "rebot": ("Seeed reBot Arm B601-DM", "usb", "0c72", "000c")}
 EXAMPLES = {
     "detect": {"model": "yolov5s", "boxes": [{"label": "person", "score": 0.92, "x": 40, "y": 30, "w": 210, "h": 400}]},
     "ocr": {"model": "pp_ocr_en", "lines": [{"text": "TEST 2026", "score": 0.925,
@@ -63,7 +110,10 @@ class Device:
             base_url=f"http://{settings.host}:{settings.port}", trust_env=False,
             headers={"Authorization": "Bearer " + settings.devices[name]["token"]},
         )
-        self.capabilities = [{"name": cap, "health": "ready"} for cap in DEVICES[name]]
+        self.capabilities = (arm_contracts() if name.startswith("rebot-") else
+                             [{"name": cap, "health": "ready"} for cap in DEVICES[name]])
+        self.arm = Joints() if name.startswith("rebot-") else None
+        self.announcing = None
         self.images = images
         self.view = "side" if name == "pinecone-02" else "front"
         self.boot = str(uuid4())
@@ -74,6 +124,44 @@ class Device:
 
     def output(self, message):
         print(f"SIMULATED {self.name}: {message}", flush=True)
+
+    async def report(self, stage, detail=""):
+        hardware, transport, vid, pid = HARDWARE[self.name.split("-")[0]]
+        body = {"connection": f"sim:{self.name}", "stage": stage, "transport": transport,
+                "interface": f"SIMULATED {transport}", "device_id": self.name, "hardware": f"SIMULATED {hardware}",
+                "product": hardware, "vid": vid, "pid": pid, "detail": detail}
+        if stage == "capabilities":
+            body["capabilities"] = [cap["name"] for cap in self.capabilities]
+        try:
+            await self.client.post("/api/discovery/report", json=body)
+        except httpx.RequestError:
+            pass
+
+    async def announce(self):
+        """Replay discovery's plug-and-play stages, then let the adapter register."""
+        for stage in ("connected", "identified", "deploying"):
+            await self.report(stage)
+            await asyncio.sleep(0.8)
+        self.plug(True)
+        await self.report("deployed")
+        for _ in range(40):
+            if self.session:
+                break
+            await asyncio.sleep(0.05)
+        await self.report("registered", f"epoch {self.session['connection_epoch']}" if self.session else "")
+        await asyncio.sleep(0.4)
+        await self.report("capabilities")
+
+    def hotplug(self, plugged):
+        if self.announcing:
+            self.announcing.cancel()
+            self.announcing = None
+        if plugged and not self.plugged:
+            self.announcing = asyncio.create_task(self.announce())
+            return
+        if not plugged and self.plugged:
+            asyncio.create_task(self.report("disconnected"))
+        self.plug(plugged)
 
     def plug(self, plugged):
         if plugged != self.plugged:
@@ -103,7 +191,14 @@ class Device:
             self.session = {"boot_id": boot, "connection_epoch": registration.connection_epoch}
         return registration
 
+    async def initial(self):
+        await asyncio.sleep(0.3)
+        for stage in ("connected", "identified", "deployed", "registered", "capabilities"):
+            await self.report(stage)
+
     async def run(self):
+        if self.plugged:
+            asyncio.create_task(self.initial())
         async with self.client:
             heartbeat_interval = poll_interval = 0.15
             next_heartbeat = 0
@@ -140,6 +235,15 @@ class Device:
                 "metadata": (None, json.dumps(metadata), "application/json"),
                 "image": ("simulated.jpg", self.images[self.view], "image/jpeg"),
             })
+            return
+        if self.arm is not None:
+            try:
+                result = await self.arm.execute(capability, args)
+            except (KeyError, ValueError):
+                await self.post(path + "/result", json={**session, "error": {
+                    "code": "UNSUPPORTED_ARGUMENT", "message": "SIMULATED arm cannot run this request", "retryable": False}})
+                return
+            await self.post(path + "/result", json={**session, "result": result})
             return
         if capability in INFERENCE_EXAMPLES:
             if args["source"] == "evidence":
@@ -195,7 +299,7 @@ async def console(devices):
                 case ["quit"]:
                     return
                 case [action, name] if action in {"plug", "unplug"} and name in devices:
-                    devices[name].plug(action == "plug")
+                    devices[name].hotplug(action == "plug")
                 case ["view", name, view] if name.startswith("pinecone-") and name in devices and view in devices[name].images:
                     devices[name].view = view
                 case ["status"]:
@@ -238,7 +342,9 @@ async def run(settings):
             token_file.chmod(0o600)
         print(f"SIMULATED MCP at http://{settings.host}:{settings.port}/mcp\n"
               f"Bearer token file: {settings.data_dir / 'mcp-token'}\n"
-              f"Voice --token-dir: {settings.data_dir}", flush=True)
+              f"Voice --token-dir: {settings.data_dir}\n"
+              f"Console at http://{settings.host}:{settings.port}/ "
+              f"(operator token file: {settings.data_dir / 'operator-token'})", flush=True)
         devices = {name: Device(settings, name, images) for name in DEVICES}
         workers = [asyncio.create_task(device.run()) for device in devices.values()]
         terminal = asyncio.create_task(console(devices))

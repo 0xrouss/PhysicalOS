@@ -59,8 +59,11 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                         result = await call("physical_list")
                         return {device["device_id"]: device for device in result["devices"]}
 
-                    devices = await wait_for(inventory, lambda result: {"pinecone-01", "stick-01"} <= result.keys())
-                    assert set(devices) == {"pinecone-01", "stick-01"}
+                    expected = {"pinecone-01", "stick-01", "rebot-arm-01"}
+                    devices = await wait_for(inventory, lambda result: expected <= result.keys())
+                    assert set(devices) == expected
+                    arm = {cap["name"]: cap for cap in devices["rebot-arm-01"]["capabilities"]}
+                    assert arm["arm.move_joints.v1"]["declared_by_device"] and "delta_rad" in arm["arm.move_joints.v1"]["input_schema"]["properties"]
                     assert all(device["simulated"] for device in devices.values())
                     mission = await call("physical_execute", action="mission.create", idempotency_key="create",
                                          mode="simulation", template_id="document_three_views",
