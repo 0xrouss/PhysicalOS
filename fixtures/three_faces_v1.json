@@ -1,0 +1,10 @@
+{
+  "fixture_id": "three_faces_v1",
+  "object_id": "demo-object-01",
+  "marker_size_mm": 80,
+  "views": {
+    "front": {"type": "aruco_marker", "dictionary": "DICT_4X4_50", "marker_id": 10},
+    "side": {"type": "aruco_marker", "dictionary": "DICT_4X4_50", "marker_id": 11},
+    "back": {"type": "aruco_marker", "dictionary": "DICT_4X4_50", "marker_id": 12}
+  }
+}
