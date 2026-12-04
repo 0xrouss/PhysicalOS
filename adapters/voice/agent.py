@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 from physical_os.models import COMMAND_ARGUMENTS, DETECT, OCR, FrameArgs
 
 
+INTERRUPTION = "[OpenClaw interruption]"
 TERMINAL = {"succeeded", "failed", "canceled", "cancelled", "timed_out", "unknown"}
 CAPABILITIES = {
     "vision.capture.v1": ("hacer fotos", "take photos"),
@@ -49,9 +50,10 @@ def inventory_reply(devices, language):
     index = 0 if language == "es" else 1
     entries = []
     for device in devices:
+        # Technical names of other capabilities would be read aloud verbatim; keep the spoken summary short.
         capabilities = [
-            CAPABILITIES.get(cap["name"], (cap["name"], cap["name"]))[index]
-            for cap in device["capabilities"] if cap["health"] == "ready"
+            CAPABILITIES[cap["name"]][index]
+            for cap in device["capabilities"] if cap["health"] == "ready" and cap["name"] in CAPABILITIES
         ]
         label = device["label"].removeprefix("SIMULATED ")
         values = ", ".join(dict.fromkeys(capabilities)) or localized(language, "en espera", "standing by")
@@ -66,12 +68,55 @@ class ToolError(Exception):
     pass
 
 
+class PhysicalError(ToolError):
+    """PhysicalOS rejected a call; another agent would hit the same refusal."""
+
+
 async def call(session, name, **arguments):
     result = await session.call_tool(name, arguments)
     body = result.structured_content or {}
     if result.is_error or not body.get("ok"):
-        raise ToolError(body.get("error", {}).get("code", name))
+        raise PhysicalError(body.get("error", {}).get("code", name))
     return body
+
+
+def llm_configured():
+    return bool(os.getenv("VOICE_LLM_BASE_URL") and os.getenv("VOICE_LLM_MODEL"))
+
+
+_model_down_until = 0.0
+
+
+def model_failed(seconds=30):
+    """Skip OpenClaw for a while after a failed turn instead of waiting for every timeout."""
+    global _model_down_until
+    _model_down_until = asyncio.get_running_loop().time() + seconds
+
+
+def provider_endpoint():
+    """Host and port of the first model provider in the OpenClaw profile, if it can be read."""
+    try:
+        config = json.loads(open(os.environ["OPENCLAW_CONFIG_PATH"], encoding="utf-8").read())
+        url = urlsplit(next(iter(config["models"]["providers"].values()))["baseUrl"])
+    except (KeyError, OSError, ValueError, StopIteration, TypeError, AttributeError):
+        return None
+    if not url.hostname:
+        return None
+    return url.hostname, url.port or (443 if url.scheme == "https" else 80)
+
+
+async def model_reachable(timeout=1.5):
+    if asyncio.get_running_loop().time() < _model_down_until:
+        return False
+    endpoint = provider_endpoint()
+    if endpoint is None:
+        return True
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(*endpoint), timeout)
+    except (OSError, TimeoutError):
+        return False
+    writer.close()
+    return True
 
 
 def supports(device, name, arguments):
@@ -231,6 +276,8 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
     reply = " ".join(item.get("text") or "" for item in payloads).strip()
     if not reply:
         raise ToolError("OpenClaw did not return a reply")
+    if reply.startswith(INTERRUPTION):
+        raise ToolError(reply[:300])
     receipt = result.get("meta", {}).get("agentMeta", {}).get("terminalReceipt", {})
     return reply, receipt.get("successfulToolNames", [])
 

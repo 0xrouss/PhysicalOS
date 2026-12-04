@@ -78,9 +78,13 @@ class Bridge:
             ))
         operations = []
         snapshot = None
+        deadline = monotonic() + self.openclaw_timeout()
         try:
             while True:
                 await asyncio.wait({running}, timeout=0.25)
+                if not operations and not running.done() and monotonic() > deadline:
+                    # The finally below cancels the agent; the caller cancels this mission before any fallback.
+                    raise TimeoutError("OpenClaw did not act in time")
                 latest, cursor = await self.operations(mission_id, cursor, publish)
                 operations.extend(latest)
                 if latest and self.warm and snapshot is None:
@@ -113,19 +117,50 @@ class Bridge:
                 with suppress(asyncio.CancelledError):
                     await running
 
+    def fallback_backend(self):
+        """The plan B agent when OpenClaw or its model provider cannot answer."""
+        choice = getattr(self.args, "fallback", "none")
+        if choice == "auto":
+            return "llm" if agent.llm_configured() else "offline"
+        return None if choice == "none" else choice
+
     async def choose(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None):
-        profile = self.args.profile
         backend = self.args.agent
+        fallback = self.fallback_backend() if backend == "openclaw" else None
+        if fallback and (getattr(self, "gateway_down", False) or not await agent.model_reachable()):
+            # Without the model provider (no Internet at the venue) a turn would hang until the timeout.
+            if metrics is not None:
+                metrics["fallback"] = "gateway_down" if getattr(self, "gateway_down", False) else "model_unreachable"
+            reply = await self.decide(text, language, turn_id, publish, metrics, backend=fallback, key=f"voice:{turn_id}:fallback")
+            return agent.localized(language, "Modo local. ", "Local mode. ") + reply
+        try:
+            return await self.decide(text, language, turn_id, publish, metrics, on_text, on_confirmed)
+        except (agent.ToolError, TimeoutError, OSError) as error:
+            if not fallback or isinstance(error, agent.PhysicalError):
+                raise
+            agent.model_failed()
+            print(f"OpenClaw failed ({type(error).__name__}: {error}); falling back to {fallback}", file=sys.stderr, flush=True)
+            if metrics is not None:
+                metrics["fallback"] = type(error).__name__
+            reply = await self.decide(text, language, turn_id, publish, metrics, backend=fallback, key=f"voice:{turn_id}:fallback")
+            return agent.localized(language, "Modo local. ", "Local mode. ") + reply
+
+    async def decide(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None,
+                     backend=None, key=None):
+        profile = self.args.profile
+        backend = backend or self.args.agent
+        key = key or f"voice:{turn_id}"
         if agent.discovery(text):
             if backend == "openclaw":
                 if self.warm:
                     prompt = agent.warm_prompt(text, language, self.devices, turn_id)
-                    reply = await self.warm.turn(prompt, metrics, on_text)
+                    reply = await asyncio.wait_for(self.warm.turn(prompt, metrics, on_text), self.openclaw_timeout())
                     if not reply:
                         raise agent.ToolError("OpenClaw returned no inventory reply")
                 else:
-                    reply, tools = await agent.openclaw(text, language, None, turn_id, self.args.openclaw_agent,
-                                                        profile, self.args.openclaw_local)
+                    reply, tools = await asyncio.wait_for(agent.openclaw(
+                        text, language, None, turn_id, self.args.openclaw_agent, profile, self.args.openclaw_local,
+                    ), self.openclaw_timeout())
                     if "physical_os__physical_list" not in tools:
                         raise agent.ToolError("OpenClaw did not confirm a live inventory read")
                 await publish("decision", "physical_list", backend=backend)
@@ -152,17 +187,20 @@ class Bridge:
                 raise agent.ToolError("Selected provider is unavailable")
             await publish("decision", name, backend=backend, device_id=device["device_id"], arguments=arguments)
 
-        mission = await self.call("physical_execute", action="mission.create", idempotency_key=f"voice:{turn_id}:mission",
+        mission = await self.call("physical_execute", action="mission.create", idempotency_key=f"{key}:mission",
                                   template_id="document_three_views", fixture_id="three_faces_v1",
                                   mode=profile, goal_text=text)
         mission_id = mission["mission_id"]
         try:
             if backend == "openclaw":
                 return await self.openclaw_turn(text, language, mission, turn_id, publish, metrics, on_confirmed)
-            return await self.invoke(mission_id, turn_id, name, device, arguments, publish, language)
+            return await self.invoke(mission_id, key, name, device, arguments, publish, language)
         finally:
-            await self.call("physical_execute", action="mission.cancel", idempotency_key=f"voice:{turn_id}:close",
+            await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
                             mission_id=mission_id, reason="Voice turn ended")
+
+    def openclaw_timeout(self):
+        return getattr(self.args, "openclaw_timeout", None) or (15 if self.warm else 35)
 
     async def inventory(self):
         return [
@@ -178,10 +216,10 @@ class Bridge:
             except agent.ToolError:
                 self.devices = []
 
-    async def invoke(self, mission_id, turn_id, name, device, arguments, publish, language):
+    async def invoke(self, mission_id, key, name, device, arguments, publish, language):
         device_id = device["device_id"]
         operation = await self.call(
-            "physical_execute", action="capability.invoke", idempotency_key=f"voice:{turn_id}:invoke",
+            "physical_execute", action="capability.invoke", idempotency_key=f"{key}:invoke",
             mission_id=mission_id, device_id=device_id, connection_epoch=device["connection_epoch"],
             capability=name, arguments=arguments,
         )
@@ -257,7 +295,7 @@ class Bridge:
 
             def stream_text(value):
                 nonlocal first_sentence
-                if first_sentence or value.startswith("[OpenClaw interruption]"):
+                if first_sentence or value.startswith(agent.INTERRUPTION):
                     return
                 end = re.search(r"[.!?](?=\s|$)", value)
                 if end and len(value[:end.end()].split()) >= 3:
@@ -343,10 +381,11 @@ async def connections(args):
         httpx2.AsyncClient(headers=headers, trust_env=False) as mcp,
         streamable_http_client(args.url + "/mcp", http_client=mcp) as streams,
         ClientSession(*streams) as session,
-        connect_openclaw(args.openclaw_warm) as warm,
+        connect_openclaw(args.openclaw_warm, required=args.fallback == "none") as warm,
     ):
         await session.initialize()
         bridge = Bridge(args, http, session, warm)
+        bridge.gateway_down = args.openclaw_warm and warm is None
         if not warm:
             yield bridge
             return
@@ -485,6 +524,11 @@ def main():
     parser.add_argument("--openclaw-agent", default="main")
     parser.add_argument("--openclaw-local", action="store_true")
     parser.add_argument("--openclaw-warm", action="store_true", help="reuse a Gateway and stream over one OpenClaw ACP connection")
+    parser.add_argument("--fallback", default="auto", choices=("auto", "llm", "offline", "none"),
+                        help="agent used when OpenClaw or its model provider fails; auto picks llm when "
+                             "VOICE_LLM_BASE_URL is set, otherwise the fixed demo commands")
+    parser.add_argument("--openclaw-timeout", type=float,
+                        help="seconds without an action before falling back (default 15 warm, 35 local)")
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--token-dir", type=Path, help="directory printed by adapters.sim")
     parser.add_argument("--no-speech", action="store_true")
@@ -503,6 +547,8 @@ def main():
         parser.error("The offline demo agent is available in simulation only")
     if args.agent == "openclaw" and not shutil.which("openclaw"):
         parser.error("Configure OpenClaw or select --agent llm or --agent offline")
+    if args.fallback == "llm" and not agent.llm_configured():
+        parser.error("--fallback llm needs VOICE_LLM_BASE_URL and VOICE_LLM_MODEL")
     if args.agent == "llm":
         base_url = urlsplit(os.getenv("VOICE_LLM_BASE_URL", ""))
         if base_url.scheme not in {"http", "https"} or not base_url.hostname or not os.getenv("VOICE_LLM_MODEL"):

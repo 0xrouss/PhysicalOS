@@ -4,9 +4,10 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 import json
 from pathlib import Path
+import sys
 from time import monotonic
 
-from .agent import ToolError
+from .agent import INTERRUPTION, ToolError
 
 
 class WarmOpenClaw:
@@ -72,7 +73,11 @@ class WarmOpenClaw:
             }, update, timeout=48)
             if result.get("stopReason") != "end_turn":
                 raise ToolError("OpenClaw did not complete the turn")
-            return "".join(chunks).strip()
+            reply = "".join(chunks).strip()
+            if reply.startswith(INTERRUPTION):
+                # e.g. the model provider is unreachable or the Gateway lacks MODELBEST_API_KEY
+                raise ToolError(reply[:300])
+            return reply
         except (asyncio.CancelledError, TimeoutError):
             with suppress(OSError):
                 await self.send("session/cancel", {"sessionId": session_id})
@@ -86,7 +91,8 @@ class WarmOpenClaw:
 
 
 @asynccontextmanager
-async def connect(enabled):
+async def connect(enabled, required=True):
+    """Yield a warm client; without `required`, yield None when the Gateway cannot be reached."""
     if not enabled:
         yield None
         return
@@ -98,8 +104,16 @@ async def connect(enabled):
     )
     client = WarmOpenClaw(process)
     try:
-        await client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=20)
-        print(json.dumps({"openclaw_warmup_ms": round((monotonic() - started) * 1000)}), flush=True)
+        try:
+            await client.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}}, timeout=20)
+        except (ToolError, TimeoutError, OSError, ValueError) as error:
+            if required:
+                raise
+            print(f"OpenClaw Gateway unavailable ({type(error).__name__}: {error}); every turn uses the fallback agent",
+                  file=sys.stderr, flush=True)
+            client = None
+        else:
+            print(json.dumps({"openclaw_warmup_ms": round((monotonic() - started) * 1000)}), flush=True)
         yield client
     finally:
         if process.returncode is None:
