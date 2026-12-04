@@ -38,16 +38,51 @@ class DecodedImage:
     sha256: str
 
 
+_SOF_MARKERS = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+_STANDALONE_MARKERS = {0x01, *range(0xD0, 0xD8)}
+
+
+def jpeg_header_size(data: bytes) -> tuple[int, int]:
+    """(width, height) from the JPEG frame header, without decoding pixels."""
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            break
+        marker = data[i + 1]
+        if marker == 0xFF:  # fill byte
+            i += 1
+            continue
+        if marker in _STANDALONE_MARKERS:
+            i += 2
+            continue
+        if marker == 0xDA:  # start of scan before any frame header
+            break
+        length = int.from_bytes(data[i + 2 : i + 4], "big")
+        if marker in _SOF_MARKERS and i + 9 <= len(data):
+            height = int.from_bytes(data[i + 5 : i + 7], "big")
+            width = int.from_bytes(data[i + 7 : i + 9], "big")
+            return width, height
+        i += 2 + length
+    raise ImageRejected(Reason.INVALID_IMAGE, "JPEG has no frame header")
+
+
 def decode_jpeg(
     data: bytes,
     max_bytes: int = MAX_IMAGE_BYTES,
     max_size: tuple[int, int] = (MAX_WIDTH, MAX_HEIGHT),
 ) -> DecodedImage:
-    """Decode a JPEG and check its real size. Raises ``ImageRejected``."""
+    """Decode a JPEG and check its real size. Raises ``ImageRejected``.
+
+    The header size is checked before decoding, so a forged header cannot make
+    OpenCV allocate a huge buffer. The decoded size is checked again after.
+    """
     if len(data) > max_bytes:
         raise ImageRejected(Reason.IMAGE_TOO_LARGE, f"{len(data)} bytes > {max_bytes}")
     if not data.startswith(JPEG_SOI):
         raise ImageRejected(Reason.INVALID_IMAGE, "not a JPEG")
+    hw, hh = jpeg_header_size(data)
+    if hw > max_size[0] or hh > max_size[1]:
+        raise ImageRejected(Reason.IMAGE_TOO_LARGE, f"header {hw}x{hh} > {max_size[0]}x{max_size[1]}")
     image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
     if image is None:
         raise ImageRejected(Reason.INVALID_IMAGE, "JPEG does not decode")

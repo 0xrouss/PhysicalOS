@@ -126,3 +126,36 @@ def test_big_image_is_shrunk_under_limit():
     out = model_copy(data)
     assert len(out) <= MODEL_COPY_MAX_BYTES
     assert decode_jpeg(out).width <= 1280
+
+
+# --- header check before decode (forged sizes must not allocate) ---
+
+
+def _forge_size(data, width, height):
+    from physical_os.vision import _SOF_MARKERS
+
+    b = bytearray(data)
+    i = 2
+    while b[i + 1] not in _SOF_MARKERS:
+        i += 2 + int.from_bytes(b[i + 2 : i + 4], "big")
+    b[i + 5 : i + 7] = height.to_bytes(2, "big")
+    b[i + 7 : i + 9] = width.to_bytes(2, "big")
+    return bytes(b)
+
+
+def test_header_size_matches_real_size():
+    from physical_os.vision import jpeg_header_size
+
+    assert jpeg_header_size(jpeg(scene(10))) == (640, 480)
+    assert jpeg_header_size(jpeg(scene(10, size=(320, 240), px=70))) == (320, 240)
+
+
+def test_forged_huge_header_is_rejected_without_decoding():
+    import time
+
+    data = _forge_size(jpeg(scene(10)), 30000, 30000)
+    start = time.perf_counter()
+    with pytest.raises(ImageRejected) as exc:
+        decode_jpeg(data)
+    assert exc.value.reason is Reason.IMAGE_TOO_LARGE
+    assert time.perf_counter() - start < 0.1
