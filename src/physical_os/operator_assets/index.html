@@ -14,8 +14,9 @@
     <div id="profile" class="profile" hidden></div>
     <div id="mission-bar" class="mission-bar"></div>
     <div class="top-right">
-        <span id="agent-activity" class="muted"></span>
-        <span id="link" class="link" data-state="off">offline</span>
+        <span id="agent-activity"></span>
+        <span id="link" class="link" data-state="off">Offline</span>
+        <button id="detail-toggle" class="ghost" type="button" aria-pressed="false" title="Show ids, epochs and raw data (D)">Details</button>
         <time id="clock"></time>
     </div>
 </header>
@@ -26,7 +27,7 @@
     <section class="col body-col" aria-labelledby="body-title">
         <h2 id="body-title" class="section-title">Body <span id="body-count" class="count"></span></h2>
         <div id="devices" class="devices"></div>
-        <details class="transports">
+        <details class="transports tech">
             <summary>How devices connect</summary>
             <p><b>USB</b> is the default path. PineaCam exposes a USB network link, the reBot arm and wrist camera are USB peripherals on this Mac, and StickS3 is deployed over USB serial.</p>
             <p><b>Wi-Fi</b> needs a network where clients can reach each other. The venue network MUSZ_Guest isolates clients, so devices on it cannot reach this Mac. Use a phone hotspot or a travel router for StickS3 and Wi-Fi PineaCams.</p>
@@ -49,13 +50,13 @@
             <div id="voice" class="voice"></div>
         </div>
         <div class="log-wrap">
-            <h2 class="section-title">Actions <span id="log-count" class="count"></span></h2>
+            <h2 class="section-title">Actions <span id="log-count" class="count tech"></span></h2>
             <ol id="log" class="log"></ol>
         </div>
     </section>
 </main>
 
-<div id="prompt" class="prompt" hidden role="dialog" aria-modal="false" aria-labelledby="prompt-text">
+<div id="prompt" class="prompt" hidden role="dialog" aria-modal="false" aria-labelledby="prompt-text" aria-live="assertive">
     <div class="prompt-card">
         <div class="prompt-kind" id="prompt-kind">Operator screen</div>
         <p id="prompt-text"></p>
@@ -67,9 +68,9 @@
     <form id="action-form" method="dialog">
         <header>
             <div>
-                <div id="action-device" class="eyebrow"></div>
+                <div id="action-device" class="action-device"></div>
                 <h3 id="action-title"></h3>
-                <code id="action-name"></code>
+                <code id="action-name" class="tech"></code>
                 <p id="action-about" class="muted small"></p>
             </div>
             <button type="button" class="ghost" data-close aria-label="Close">✕</button>
