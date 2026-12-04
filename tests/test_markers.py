@@ -81,3 +81,17 @@ def test_render_scene_rejects_marker_outside_image():
 def test_unknown_dictionary_fails():
     with pytest.raises(ValueError):
         aruco_dictionary("DICT_NOPE")
+
+
+def test_overlapping_markers_are_rejected(fixture):
+    with pytest.raises(ValueError, match="overlap"):
+        render_view_image(fixture, "front", extra_views=["side", "back"])
+
+
+def test_label_leaves_quiet_zone_white():
+    tile = printable_marker(D, 10, 80, "front id=10 80mm", dpi=300)
+    side = round(80 / 25.4 * 300)
+    margin = round(side * 0.25)
+    assert (tile[: side + 2 * margin, :][:, :margin] == 255).all()
+    assert (tile[side + margin : side + 2 * margin] == 255).all()
+    assert (tile[side + 2 * margin :] < 255).any()
