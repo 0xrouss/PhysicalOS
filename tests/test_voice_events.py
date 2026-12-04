@@ -199,3 +199,41 @@ def test_voice_closes_only_its_own_unfinished_mission(monkeypatch):
     with pytest.raises(agent.PhysicalError):
         asyncio.run(bridge.open_mission("voice:u", "simulation", "Abre la pinza"))
     assert ("physical_execute", "mission.cancel") not in calls
+
+
+def test_bridge_reopens_the_mcp_session_after_a_server_restart(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    class Link:
+        def __init__(self):
+            self.sessions = ["old", "new"]
+            self.resets = []
+
+        async def get(self):
+            return self.sessions[0]
+
+        def reset(self, session):
+            self.resets.append(session)
+            self.sessions.pop(0)
+
+    used = []
+
+    async def call(session, name, **arguments):
+        used.append(session)
+        if session == "old":
+            raise RuntimeError("Session not found")
+        if arguments.get("refuse"):
+            raise agent.PhysicalError("MISSION_BUSY")
+        return {"ok": True}
+
+    monkeypatch.setattr(agent, "call", call)
+    link = Link()
+    bridge = Bridge(SimpleNamespace(), None, None, link=link)
+    assert asyncio.run(bridge.call("physical_list")) == {"ok": True}
+    assert used == ["old", "new"] and link.resets == ["old"]
+    # A PhysicalOS refusal is an answer, not a broken session.
+    with pytest.raises(agent.PhysicalError):
+        asyncio.run(bridge.call("physical_execute", refuse=True))
+    assert link.resets == ["old"]

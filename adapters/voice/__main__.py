@@ -33,12 +33,54 @@ LOCK = Path("/tmp/sticks3-usb.lock")
 EVENT_PATH = "/api/operator/voice-events"
 
 
+class McpLink:
+    """Own the MCP session in one task and reopen it when PhysicalOS restarts.
+
+    The streamable HTTP client must be entered and exited in the same task, so turns
+    ask this task for a fresh session instead of reconnecting themselves.
+    """
+
+    def __init__(self, url, client):
+        self.url, self.client = url, client
+        self.session = None
+        self.ready, self.broken = asyncio.Event(), asyncio.Event()
+
+    async def run(self):
+        while True:
+            try:
+                async with (streamable_http_client(self.url, http_client=self.client) as streams,
+                            ClientSession(*streams) as session):
+                    await session.initialize()
+                    self.session = session
+                    self.ready.set()
+                    await self.broken.wait()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - the server may be down or restarting
+                if self.session is not None:
+                    print(f"PhysicalOS MCP reconnecting ({type(error).__name__})", file=sys.stderr, flush=True)
+            self.ready.clear()
+            self.broken.clear()
+            self.session = None
+            await asyncio.sleep(0.5)
+
+    async def get(self, timeout=15):
+        await asyncio.wait_for(self.ready.wait(), timeout)
+        return self.session
+
+    def reset(self, session):
+        if self.session is session:
+            self.ready.clear()
+            self.broken.set()
+
+
 class Bridge:
-    def __init__(self, args, http, session, warm=None):
+    def __init__(self, args, http, session, warm=None, link=None):
         self.args = args
         self.http = http
         self.session = session
         self.warm = warm
+        self.link = link
         self.devices = []
 
     async def publish(self, turn_id, language, stage, text, **details):
@@ -48,7 +90,18 @@ class Bridge:
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
     async def call(self, name, **arguments):
-        return await agent.call(self.session, name, **arguments)
+        if self.link is None:
+            return await agent.call(self.session, name, **arguments)
+        session = await self.link.get()
+        try:
+            return await agent.call(session, name, **arguments)
+        except agent.PhysicalError:
+            raise
+        except Exception as error:  # noqa: BLE001 - "Session not found" after a restart, or a dropped transport
+            print(f"PhysicalOS MCP call failed ({type(error).__name__}); reconnecting", file=sys.stderr, flush=True)
+            self.link.reset(session)
+            # Idempotency keys make repeating the same call safe.
+            return await agent.call(await self.link.get(), name, **arguments)
 
     async def operations(self, mission_id, since, publish):
         status = await self.call("physical_status", mission_id=mission_id, after_event_id=since)
@@ -231,7 +284,7 @@ class Bridge:
             await asyncio.sleep(10)
             try:
                 self.devices = await self.inventory()
-            except agent.ToolError:
+            except Exception:  # noqa: BLE001 - keep refreshing while PhysicalOS restarts
                 self.devices = []
 
     async def invoke(self, mission_id, key, name, device, arguments, publish, language):
@@ -356,8 +409,7 @@ class Bridge:
                 await asyncio.gather(*speech, return_exceptions=True)
                 await publish("response", agent.localized(language, "Cancelado.", "Canceled."), canceled=True)
                 raise
-            except (agent.ToolError, ValueError, OSError, KeyError, IndexError, TypeError, TimeoutError,
-                    subprocess.SubprocessError, httpx.HTTPError) as error:
+            except Exception as error:  # noqa: BLE001 - one failed turn must not stop the USB bridge
                 print(f"{type(error).__name__}: {error}" if isinstance(error, agent.ToolError)
                       else type(error).__name__, file=sys.stderr)
                 if isinstance(error, agent.PhysicalError) and error.code == "MISSION_BUSY":
@@ -401,24 +453,26 @@ async def connections(args):
     async with (
         httpx.AsyncClient(base_url=args.url, headers=operator, trust_env=False) as http,
         httpx2.AsyncClient(headers=headers, trust_env=False) as mcp,
-        streamable_http_client(args.url + "/mcp", http_client=mcp) as streams,
-        ClientSession(*streams) as session,
         connect_openclaw(args.openclaw_warm, required=args.fallback == "none") as warm,
     ):
-        await session.initialize()
-        bridge = Bridge(args, http, session, warm)
-        bridge.gateway_down = args.openclaw_warm and warm is None
-        if not warm:
-            yield bridge
-            return
-        bridge.devices = await bridge.inventory()
-        refresh = asyncio.create_task(bridge.refresh_inventory())
+        link = McpLink(args.url + "/mcp", mcp)
+        keeper = asyncio.create_task(link.run())
+        tasks = [keeper]
         try:
+            try:
+                await link.get()
+            except TimeoutError:
+                raise RuntimeError(f"PhysicalOS MCP is not reachable at {args.url}/mcp") from None
+            bridge = Bridge(args, http, None, warm, link)
+            bridge.gateway_down = args.openclaw_warm and warm is None
+            if warm:
+                bridge.devices = await bridge.inventory()
+                tasks.append(asyncio.create_task(bridge.refresh_inventory()))
             yield bridge
         finally:
-            refresh.cancel()
-            with suppress(asyncio.CancelledError):
-                await refresh
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def serial_turns(bridge, port):

@@ -115,6 +115,10 @@ VOICE_LLM_BASE_URL=http://127.0.0.1:18892/v1 VOICE_LLM_MODEL=physicalos-voice \
 
 Las acciones abren una misión para cada turno y la cierran al terminar, con claves de idempotencia por turno. Usa una instancia de ensayo sin otra misión activa. Para la cámara, «¿qué ves?» usa las detecciones declaradas y «haz una foto» espera la captura. El brazo físico necesita un proveedor configurado que anuncie movimiento relativo y apertura de pinza. Los comandos de voz utilizan las capacidades anunciadas por el adaptador y sus límites.
 
+### Reinicio de PhysicalOS con el puente en marcha
+
+El puente mantiene la sesión MCP en una tarea propia. Si PhysicalOS se reinicia, la siguiente llamada recibe `Session not found`; el puente abre otra sesión y repite la llamada con la misma clave de idempotencia. Antes, cada turno fallaba hasta reiniciar el puente y, con `--usb`, el puente terminaba. Un turno que falla por cualquier motivo responde «No pude completar la solicitud» y el puente sigue escuchando. Con la demo simulada los tokens cambian en cada arranque, así que tras reiniciar `physical-os demo` hay que reiniciar también el puente.
+
 ## Prueba con el StickS3
 
 Con el puente cerrado, carga **sólo** el script de voz por USB. Cambia el puerto por el que enumere el Stick.
