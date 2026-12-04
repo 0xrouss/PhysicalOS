@@ -16,7 +16,7 @@ import numpy as np
 from discovery.macos import usb_snapshot
 from physical_os.models import CaptureArgs, Command, Registration
 
-from . import active_can, leader, motion
+from . import active_can, leader, motion, pose
 from .__main__ import DEVICE_ID, INPUT_SCHEMA, post
 from .telemetry import JOINTS as FOLLOWER_JOINTS
 
@@ -261,6 +261,12 @@ async def main():
 
             base_reference = os.environ.get("REBOT_BASE_REFERENCE_RAD")
             grip_reference = os.environ.get("REBOT_GRIPPER_REFERENCE_RAD")
+            if home_file := os.environ.get("REBOT_HOME_FILE"):
+                attachment = paired_attachment("follower")
+                home = pose.load_home(Path(home_file), os.environ["PHYSICAL_OS_DEVICE_ID"], attachment.location)
+                if base_reference is not None:
+                    raise ValueError("Choose the home file or the separate base reference")
+                base_reference = home[motion.BASE_JOINT]["motor_rad"]
             actuator = motion.Motion(
                 open_paired_joints, float(base_reference) if base_reference else None,
                 float(grip_reference) if grip_reference else None,
