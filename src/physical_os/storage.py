@@ -42,6 +42,19 @@ class Problem(Exception):
         return {"schema_version": 1, "ok": False, "error": self.detail}
 
 
+def port_in_use(port: int) -> bool:
+    """True when another server already answers on loopback.
+
+    macOS lets a process bind 127.0.0.1:PORT while another one listens on 0.0.0.0:PORT;
+    the Mac would then reach one server and the devices on the LAN the other.
+    """
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
 SCREEN = [DISPLAY, PROMPT, CLEAR]
 allowed_capabilities = TypeAdapter(list[CapabilityName])
 

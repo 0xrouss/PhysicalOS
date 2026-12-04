@@ -13,7 +13,7 @@ import uvicorn
 
 from .app import create_app
 from .device_api import SIMULATORS, simulation_state
-from .storage import Problem, Settings, init_config
+from .storage import Problem, Settings, init_config, port_in_use
 
 
 def main():
@@ -39,6 +39,10 @@ def main():
     demo.add_argument("--plug-after", type=float, help="Plug the SIMULATED AN-2 automatically after N seconds")
     demo.add_argument("--learn-backend", choices=("openclaw", "modelbest"), default="openclaw")
     demo.add_argument("--rehearse", type=int, default=0, metavar="N", help="Run N timed passes of the unknown-device moment")
+    preflight = commands.add_parser("preflight", help="Check server, console, MCP, devices, OpenClaw, ModelBest and audio.")
+    preflight.add_argument("--port", type=int)
+    preflight.add_argument("--token-dir", type=Path, help="directory printed by `physical-os demo`")
+    preflight.add_argument("--skip-stick", action="store_true", help="do not open the StickS3 serial port")
     sim = commands.add_parser("sim")
     sim.add_argument("device", choices=list(SIMULATORS))
     availability = sim.add_mutually_exclusive_group()
@@ -55,6 +59,9 @@ def main():
             Settings.load()
             print("Local credentials are ready in .env and the configured device credentials file.")
             return
+        if args.command == "preflight":
+            from .preflight import main as check
+            sys.exit(1 if check(args) else 0)
         if args.command == "demo":
             root = Path(__file__).resolve().parents[2]
             if not (root / "adapters" / "sim" / "__main__.py").is_file():
@@ -75,6 +82,9 @@ def main():
             settings = Settings.load(args.profile, args.host, args.port)
             if settings.profile == "simulation" and not ip_address(settings.host).is_loopback:
                 parser.error("Use a loopback address for simulation")
+            if port_in_use(settings.port):
+                parser.error(f"Port {settings.port} is already in use; stop the other PhysicalOS server "
+                             "(`uv run physical-os preflight` shows it) or choose --port")
             local = "127.0.0.1" if not ip_address(settings.host).is_loopback else settings.host
             print(f"PhysicalOS {settings.profile} · console http://{local}:{settings.port}/ · MCP /mcp\n"
                   "Sign in to the console with the operator token: uv run physical-os token", flush=True)
