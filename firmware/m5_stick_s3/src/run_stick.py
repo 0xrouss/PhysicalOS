@@ -9,6 +9,10 @@ import sys
 if "/flash" not in sys.path:
     sys.path.insert(0, "/flash")
 
+# mpremote resume keeps the interpreter and its import cache alive.
+sys.modules.pop("stick_ui", None)
+sys.modules.pop("stick_protocol", None)
+
 from stick_protocol import Device, Http, due, sleep_ms, ticks_add, ticks_ms
 from stick_ui import View
 
@@ -28,6 +32,7 @@ async def run():
             config = json.load(source)
         if not config["wifi_ssid"] or not config["device_id"]:
             raise ValueError("Set wifi_ssid and device_id")
+        wifi_password = config["wifi_password"]
         http = Http(config["device_url"], config["device_token"])
         device = Device(http, view, boot_id(), config["device_id"], config["device_label"])
     except (OSError, KeyError, ValueError, TypeError) as error:
@@ -54,7 +59,10 @@ async def run():
                     connected = False
                 try:
                     station.disconnect()
-                    station.connect(config["wifi_ssid"], config["wifi_password"])
+                    if wifi_password:
+                        station.connect(config["wifi_ssid"], wifi_password)
+                    else:
+                        station.connect(config["wifi_ssid"])
                 except OSError:
                     print("Wi-Fi connection attempt failed")
                 connect_at = ticks_add(ticks_ms(), 12000)
