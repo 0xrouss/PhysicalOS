@@ -39,6 +39,49 @@ uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --opencla
 
 El perfil aísla el estado de la demo y carga un prompt dedicado al equipo. OpenClaw consulta el inventario real y decide e invoca la capacidad MCP. El puente comprueba el estado devuelto por PhysicalOS antes de anunciar el resultado. `--reply-wav` guarda la voz sintetizada en silencio. Omítelo para reproducirla en el Mac.
 
+### Demo con Gateway caliente
+
+Con las variables de arriba en las dos terminales, arranca el Gateway antes de la demo. Usa una copia del perfil en el directorio de estado para que los archivos de mantenimiento de OpenClaw queden allí.
+
+```sh
+mkdir -p "$OPENCLAW_STATE_DIR"
+cp adapters/voice/openclaw.modelbest.json "$OPENCLAW_STATE_DIR/openclaw.json"
+export OPENCLAW_CONFIG_PATH="$OPENCLAW_STATE_DIR/openclaw.json"
+export OPENCLAW_GATEWAY_PORT=18793
+uv run --env-file .env openclaw gateway run --allow-unconfigured --bind loopback --port 18793
+```
+
+En la terminal del puente, apunta a la misma copia de configuración y usa `--openclaw-warm` en lugar de `--openclaw-local`. Para ensayar varias grabaciones con una sola conexión:
+
+```sh
+mkdir -p /tmp/physicalos-respuestas
+uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --openclaw-warm \
+  --language es --wav inventario.aiff --wav foto.aiff --wav izquierda.aiff --wav pinza.aiff \
+  --reply-wav /tmp/physicalos-respuestas
+```
+
+El puente conserva una conexión ACP con OpenClaw y refresca el inventario MCP cada diez segundos. El modelo recibe las opciones de cámara, escena, movimiento relativo y pinza con los IDs y épocas de conexión válidos. OpenClaw decide y llama a MCP. Se oye «Vale, un momento» mientras se ejecuta el turno. El inventario empieza a sintetizarse en cuanto llega una frase del stream de OpenClaw. Para una acción, se sintetiza el resultado en cuanto MCP lo confirma.
+
+| Orden | Antes, primer WAV listo | Después, acuse listo | Después, respuesta útil lista | Llamadas de herramienta después |
+| --- | ---: | ---: | ---: | ---: |
+| ¿Qué hardware tengo? | 10,74 s | 0,91 s | 5,45 s | 0 |
+| Haz una foto | 15,81 s | 0,93 s | 5,11 s | 1 |
+| Mueve el brazo a la izquierda | 13,31 s | 0,93 s | 4,86 s | 1 |
+| Abre la pinza | 18,83 s | 0,93 s | 5,83 s | 1 |
+
+Mediciones desde el fin del audio de entrada. El acuse es la primera voz. Con salida real por `afplay`, el Mac inició el audio a los 0,93 s en inventario y 0,94 s en foto. En esa segunda tirada, la respuesta útil de foto estuvo lista a los 6,98 s. Los tiempos de red e inferencia varían. El altavoz del StickS3 queda por medir.
+
+| Tramo de «haz una foto» | OpenClaw local por turno | Gateway caliente |
+| --- | ---: | ---: |
+| Whisper Small | 257 ms | 268 ms |
+| Preparación hasta la primera petición al modelo | 4,70 s desde la creación de misión | 0,20 s, incluidos 33 ms de sesión ACP |
+| Peticiones al modelo | 3, con tramos de 3,44 / 5,15 / 1,32 s | 2, con tramos de 5,68 / 1,02 s |
+| Llamadas a herramientas | Inventario y ejecución | Ejecución |
+| Acción, de aceptada a confirmada | 120 ms | 157 ms |
+| TTS de la respuesta | 724 ms | 656 ms |
+
+El Gateway se preparó en ~6 s y la conexión ACP en ~1,1 s, una vez antes de hablar. MiniCPM5-2B omitió las herramientas en el primer ensayo y necesitó cuatro llamadas de herramienta para el desplazamiento con el prompt acotado. Whisper Base ahorró cerca de 0,1 s en varias órdenes y transcribió mal el inventario y la orden de pinza. La demo conserva MiniCPM5-15B-A2.5B y Whisper Small.
+
 Para los comandos del brazo, registra en el mismo servidor un [reBot en simulación cinemática](../seeed_arm/README.md#simulación) que anuncie `arm.nudge.v1` y `arm.gripper.v1`. Para usar otro agente existente, sigue la [configuración MCP](../../README.md#163-configuración-openclaw) y pasa `--openclaw-agent <id>`. El Gateway se usa cuando se omite `--openclaw-local`. [Referencia de OpenClaw](https://docs.openclaw.ai/cli/agent).
 
 El agente LLM independiente usa `--agent llm` con `VOICE_LLM_BASE_URL` y `VOICE_LLM_MODEL`. Para un proveedor remoto, guarda también `VOICE_LLM_API_KEY` en el `.env` local. El endpoint debe servir Chat Completions con salida JSON (`json_schema` en loopback, `json_object` en remoto). El modelo selecciona la capacidad y el puente valida sus argumentos y elige un proveedor que la anuncie.

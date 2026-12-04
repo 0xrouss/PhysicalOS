@@ -242,6 +242,42 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
     return reply, receipt.get("successfulToolNames", [])
 
 
+def warm_prompt(text, language, devices, turn_id, mission_id=None):
+    if mission_id is None:
+        inventory = [
+            [device["label"], [cap["name"] for cap in device["capabilities"] if cap["health"] == "ready"]]
+            for device in devices
+        ]
+        goal = ("In at most 24 words, say what the available devices can do. Use everyday terms "
+                "such as camera, arm and screen; omit IDs and tool names. No tool call is needed.\n"
+                "Inventory: " + json.dumps(inventory, separators=(",", ":")))
+    else:
+        templates = {
+            "photo": ("vision.capture.v1", {"target_view": "front"}),
+            "scene": ("vision.detect.v1", {"source": "frame"}),
+            "move left": ("arm.nudge.v1", {"direction": "left", "cm": 1}),
+            "open gripper": ("arm.gripper.v1", {"action": "open"}),
+        }
+        options = {
+            intent: [
+                {"device_id": device["device_id"], "connection_epoch": device["connection_epoch"],
+                 "capability": name, "arguments": arguments}
+                for device in devices if supports(device, name, arguments)
+            ]
+            for intent, (name, arguments) in templates.items()
+        }
+        goal = (
+            "Choose the requested operation from the available calls below. If explicitly requested, "
+            "call physical_os__physical_execute once with the chosen call fields plus "
+            f"action=capability.invoke, mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke. "
+            "Only change the example view or movement direction if the transcript asks for one. "
+            "Do not call inventory or status tools. If unclear, ask without acting. "
+            "After the tool returns, say a short acknowledgement and stop.\n"
+            "Available calls: " + json.dumps(options, separators=(",", ":"))
+        )
+    return f"{goal}\nReply in {language}.\nVoice transcript: " + json.dumps(text, ensure_ascii=False)
+
+
 def result_reply(snapshot, language, mode):
     if snapshot["state"] != "succeeded":
         return localized(language, "No pude confirmar la acción.", "I could not confirm the action.")
