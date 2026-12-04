@@ -18,6 +18,7 @@ class SimulatedMotion(SDKMotion):
         super().__init__(root, python, None, home, lambda: None)
         self.current = HOME.copy()
         self.gripper = 0.0
+        self.preview = None
         self.profile = {
             "speed_rad_s": 0.22,
             "arm_effort_nm": [27, 27, 27, 7, 7, 7],
@@ -41,6 +42,12 @@ class SimulatedMotion(SDKMotion):
 
     def positions(self):
         return dict(enumerate([*self.current, self.gripper], 1))
+
+    def show(self):
+        if self.preview:
+            jaw = self.profile["gripper"]
+            opening = (self.gripper - jaw["close_rad"]) / (jaw["open_rad"] - jaw["close_rad"])
+            self.preview(self.current, opening)
 
     def run(self, capability, values, budget_s=18):
         deadline = monotonic() + budget_s
@@ -72,5 +79,6 @@ class SimulatedMotion(SDKMotion):
                     self.current = sample
                 else:
                     self.gripper = float(sample)
+                self.show()
         return {"joints_rad": self.current, "gripper_rad": self.gripper,
                 "stages": [name for name, _, _ in steps]}
