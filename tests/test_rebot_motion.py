@@ -97,7 +97,7 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
 
     motor.trace.clear()
     monkeypatch.setattr(motion, "read_feedback", disable_unconfirmed)
-    with pytest.raises(OSError, match="Could not confirm motor disable"):
+    with pytest.raises(OSError, match="Could not confirm every motor disable"):
         gripper.run(motion.GRIPPER, {"delta_rad": -0.008})
     assert motor.watchdog == 2000
 
@@ -133,7 +133,7 @@ def test_supported_axis_stops_when_an_inactive_axis_drifts(monkeypatch):
             self.mode = value
 
         def send_force_pos(self, target, speed, current):
-            assert self.mode == motion.FORCE_POS and speed == 0.10 and current == 0.10
+            assert self.mode == motion.FORCE_POS and speed == 0.10 and current in {0.10, 0.15}
 
         def enable(self):
             self.enabled = True
@@ -158,3 +158,86 @@ def test_supported_axis_stops_when_an_inactive_axis_drifts(monkeypatch):
     with pytest.raises(OSError, match="inactive axis moved"):
         actuator.run(motion.MOVE, {"joint_id": 6, "delta_rad": 0.25})
     assert all(not motor.enabled and motor.mode == 2 for motor in motors.values())
+
+    active_axes = []
+
+    def elbow_feedback(selected, timeout=0):
+        active_axes.append({axis for axis, drive in motors.items() if drive.enabled})
+        return {joint: SimpleNamespace(pos=0.04 if joint == 4 and motors[3].enabled else 0.0,
+                                       vel=0.0, status_code=int(motor.enabled)) for joint, motor in selected.items()}
+
+    monkeypatch.setattr(motion, "read_feedback", elbow_feedback)
+    with pytest.raises(OSError, match="inactive axis moved"):
+        actuator.run(motion.MOVE, {"joint_id": 3, "delta_rad": -0.12})
+    assert {2, 3, 4} in active_axes
+    assert all(not motor.enabled and motor.mode == 2 for motor in motors.values())
+
+
+def test_factory_gripper_step_holds_all_arm_axes_and_restores_watchdog(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.seeed_arm import motion
+
+    class Drive:
+        mode = 2
+        position = 0.0
+        enabled = False
+
+        def __init__(self, axis):
+            self.axis = axis
+            self.watchdog = 0 if axis == 7 else 2000
+
+        def damiao_get_param_u32(self, register, timeout):
+            return self.mode if register == motion.MODE_REGISTER else self.watchdog
+
+        def damiao_get_param_f32(self, register, timeout):
+            return self.position if register == 81 else 0.8
+
+        def damiao_write_param_u32(self, register, value):
+            assert not self.enabled and self.axis == 7
+            if register == motion.MODE_REGISTER:
+                self.mode = value
+            else:
+                assert register == motion.WATCHDOG_REGISTER
+                self.watchdog = value
+
+        def send_pos_vel(self, target, speed):
+            assert self.axis != 7 and self.mode == 2 and target == 0.0
+
+        def send_force_pos(self, target, speed, current):
+            assert self.axis == 7 and self.mode == 4 and current == 0.10
+            if self.enabled:
+                self.position = target
+
+        def enable(self):
+            assert self.watchdog == 2000
+            self.enabled = True
+
+        def disable(self):
+            self.enabled = False
+
+    motors = {joint: Drive(joint) for joint in range(1, 8)}
+
+    @contextmanager
+    def open_joints():
+        yield motors
+
+    energized = []
+
+    def feedback(selected, timeout=0):
+        energized.append({joint for joint, motor in motors.items() if motor.enabled})
+        return {joint: SimpleNamespace(pos=motor.position, vel=0.0, status_code=int(motor.enabled))
+                for joint, motor in selected.items()}
+
+    clock = iter(index / 40 for index in range(1000))
+    monkeypatch.setattr(motion, "read_feedback", feedback)
+    monkeypatch.setattr(motion, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(motion, "sleep", lambda _: None)
+    references = {joint: {"motor_rad": 0.0} for joint in range(1, 7)}
+    actuator = motion.Motion(open_joints, None, 0.0, supported_home=references,
+                             factory_loaded_axes=True, temporary_gripper_watchdog=True)
+    result = actuator.run(motion.GRIPPER, {"delta_rad": 0.06})
+    assert result["output_encoder_before_rad"] == 0.0
+    assert result["output_encoder_after_rad"] == pytest.approx(0.06, abs=0.003)
+    assert set(motors) in energized
+    assert all(not motor.enabled and motor.mode == 2 for motor in motors.values())
+    assert motors[7].watchdog == 0

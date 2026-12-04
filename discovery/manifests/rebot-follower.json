@@ -206,8 +206,8 @@
         "properties": {
           "delta_rad": {
             "type": "number",
-            "minimum": -0.02,
-            "maximum": 0.02
+            "minimum": -0.075,
+            "maximum": 0.075
           }
         }
       },
