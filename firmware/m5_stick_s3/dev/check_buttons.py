@@ -11,6 +11,7 @@ M5.Lcd.setFont(M5.Lcd.FONTS.DejaVu12)
 M5.Lcd.setTextColor(0xFFFFFF, 0)
 M5.Lcd.drawString("Physical OS", 8, 10)
 M5.Lcd.drawString("Press A and B", 8, 36)
+print("Press A and B")
 
 buttons = [("A", Pin(11)), ("B", Pin(12))]
 pressed = set()

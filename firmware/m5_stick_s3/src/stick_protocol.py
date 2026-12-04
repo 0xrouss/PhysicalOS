@@ -38,8 +38,11 @@ def origin(url):
         raise ValueError("Set device_url to the HTTP address of Physical OS")
     host_port = url[7:].rstrip("/")
     host, colon, port = host_port.partition(":")
-    if (not host or not all(c.isalnum() or c in ".-" for c in host)
-            or (colon and (not port.isdigit() or not 0 < int(port) < 65536))):
+    digits = "0123456789"
+    host_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-" + digits
+    if (not host or any(c not in host_chars for c in host)
+            or (colon and (not port or any(c not in digits for c in port)
+                           or not 0 < int(port) < 65536))):
         raise ValueError("Use a LAN hostname or IPv4 address and optional port")
     return host, int(port) if colon else 80
 

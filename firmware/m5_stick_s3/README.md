@@ -19,10 +19,16 @@ Conecta el StickS3 mediante un cable USB-C de datos y usa `"$MPREMOTE" connect l
 "$MPREMOTE" connect PUERTO resume + run dev/check_buttons.py
 ```
 
-Copia `config.example.json` a `config.json` y rellena la red de 2,4 GHz, la URL HTTP del Mac en la LAN (incluido el puerto), el ID y su token de dispositivo. `config.json` está excluido de Git y el script lo copia por USB a la placa. Apunta la URL a un puerto libre para arrancar el simulador local.
+Copia `config.example.json` a `config.json` y rellena la red de 2,4 GHz, la URL HTTP del Mac en la LAN (incluido el puerto), el ID y su token de dispositivo. Deja `wifi_password` vacío si el punto de acceso es abierto, incluso cuando tenga un portal de invitados. `config.json` está excluido de Git y el script lo copia por USB a la placa. Apunta la URL a un puerto libre para arrancar el simulador local.
 
 ```sh
 dev/diagnose.sh PUERTO
 ```
 
 Espera `DEV heartbeat OK` y `DEV displayed approval`, luego pulsa **B** con **Approve** seleccionado. El simulador debe imprimir `DEV response review approve`. Pulsa Ctrl-C para terminar el ensayo. Para conectarlo a Physical OS, configura la URL y el token de ese servidor y ejecuta `dev/deploy.sh PUERTO`.
+
+## Verificación en la unidad física
+
+La prueba USB ejecutó el dibujo de `Press A and B` y agotó la ventana sin registrar pulsaciones. Por Wi-Fi, el StickS3 se registró en el simulador del Mac y confirmó el heartbeat, una instrucción, una petición, su cancelación y la pantalla de aprobación. La prueba con una pulsación física y su respuesta HTTP sigue pendiente.
+
+El transporte del adaptador es HTTP por Wi-Fi. Si una red de invitados bloquea el tráfico entre el StickS3 y el Mac, conecta ambos a una red de 2,4 GHz que permita comunicación entre clientes. Para registrarse por USB haría falta añadir un transporte serie en el StickS3 y un puente al servidor HTTP en el Mac.
