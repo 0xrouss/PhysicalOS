@@ -18,8 +18,8 @@ from threading import Event, Thread
 import urllib.request
 from time import monotonic
 
-from .adapters import Adapters, HERE, ROOT, Probe, read_env
-from .macos import Interface, SERIAL_LOCK, usb_snapshot
+from .adapters import Adapters, BUILTIN_ADAPTERS, HERE, ROOT, Probe, read_env
+from .macos import Interface, SERIAL_LOCK, usb_snapshot, virtual_snapshot
 
 
 STATE = HERE / ".state"
@@ -74,8 +74,10 @@ def report(state, interface, evidence):
     file = directory / f"{stamp}-{Path(interface.name).name}.json"
     temporary = file.with_suffix(".tmp")
     temporary.touch(mode=0o600)
-    temporary.write_text(json.dumps({**interface.report(), "status": "desconocido",
-                                     "probe": evidence}, ensure_ascii=False, indent=2) + "\n")
+    body = {**interface.report(), "status": "desconocido", "probe": evidence}
+    if not interface.simulated:
+        body.pop("simulated")
+    temporary.write_text(json.dumps(body, ensure_ascii=False, indent=2) + "\n")
     temporary.replace(file)
     log(interface.name, f"desconocido → {file}")
     stage(interface, "unknown", detail=file.name)
@@ -239,7 +241,9 @@ def advance(attachment, adapters, executor, state, active, observe):
         attachment.retry_later()
         return
     try:
-        if interface.transport == "serial" and not interface.name.startswith("/dev/cu.usbserial"):
+        # The lock guards the StickS3 REPL; generic adapters open only their own port.
+        if (interface.transport == "serial" and not interface.name.startswith("/dev/cu.usbserial")
+                and probe.manifest.get("adapter_kind") in BUILTIN_ADAPTERS):
             try:
                 SERIAL_LOCK.mkdir(mode=0o700)
             except FileExistsError:
@@ -265,9 +269,45 @@ def advance(attachment, adapters, executor, state, active, observe):
     Thread(target=collect, args=(attachment.process, attachment.lines), daemon=True).start()
 
 
-def run(adapters, state, observe):
+def learned_signature(directory):
+    """Changes whenever a learned manifest, adapter or pairing is staged or removed."""
+    if directory is None or not directory.is_dir():
+        return ()
+    paths = [directory / "pairings.env", *directory.glob("*/manifest.json"), *directory.glob("*/adapter.py")]
+    return tuple(sorted((str(path), path.stat().st_mtime_ns) for path in paths if path.is_file()))
+
+
+def reload_learned(adapters, active, signature):
+    """Load newly learned manifests and re-identify attachments that were still unknown."""
+    current = learned_signature(adapters.learned)
+    if current == signature:
+        return adapters, signature
+    try:
+        adapters = Adapters(adapters.base, adapters.learned)
+    except (OSError, ValueError) as error:
+        log("discovery", f"aprendidos no cargados ({error})")
+        return adapters, current
+    log("discovery", "manifiestos aprendidos recargados")
+    for attachment in active.values():
+        if attachment.process is None and attachment.future is None and (
+                attachment.probe is None or not attachment.probe.device_id):
+            attachment.probe = None
+            attachment.last_evidence = {}
+            attachment.retry_at = 0
+    return adapters, current
+
+
+def snapshot(adapters, virtual, virtual_only):
+    found = {} if virtual_only else usb_snapshot()
+    if virtual is not None:
+        found |= virtual_snapshot(virtual)
+    return found | adapters.wifi_targets
+
+
+def run(adapters, state, observe, virtual=None, virtual_only=False, parent=None):
     global REPORTER
     REPORTER = Reporter(adapters.port)
+    signature = learned_signature(adapters.learned)
     stop = Event()
     for command in (signal.SIGINT, signal.SIGTERM):
         signal.signal(command, lambda *_: stop.set())
@@ -276,23 +316,27 @@ def run(adapters, state, observe):
         scan_failed = False
         try:
             while not stop.is_set():
+                if parent is not None and os.getppid() != parent:
+                    log("discovery", "el proceso que lo lanzó terminó; se detiene")
+                    break
+                adapters, signature = reload_learned(adapters, active, signature)
                 try:
-                    snapshot = usb_snapshot() | adapters.wifi_targets
+                    found = snapshot(adapters, virtual, virtual_only)
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     if not scan_failed:
                         log("USB", f"inventario temporalmente no disponible ({type(error).__name__})")
                     scan_failed = True
-                    snapshot = {key: item.interface for key, item in active.items()
-                                if item.interface.transport != "wifi"} | adapters.wifi_targets
+                    found = {key: item.interface for key, item in active.items()
+                             if item.interface.transport != "wifi"} | adapters.wifi_targets
                 else:
                     scan_failed = False
-                for connection in active.keys() - snapshot.keys():
+                for connection in active.keys() - found.keys():
                     attachment = active.pop(connection)
                     device_id = attachment.probe.device_id if attachment.probe else ""
                     log(attachment.interface.name, f"desconectado {device_id}".rstrip())
                     stage(attachment.interface, "disconnected", attachment.probe)
                     attachment.stop()
-                for connection, interface in snapshot.items():
+                for connection, interface in found.items():
                     if connection not in active:
                         active[connection] = Attachment(interface)
                         if interface.transport != "wifi":
@@ -311,21 +355,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observe", action="store_true", help="Identifica dispositivos USB y Wi-Fi sin desplegar.")
     parser.add_argument("--server-port", type=int, help="Puerto HTTP del servidor Physical OS.")
+    parser.add_argument("--env", type=Path, default=HERE / ".env", help="Configuración de identidades (0600).")
+    parser.add_argument("--virtual-only", action="store_true",
+                        help="Vigila sólo el bus serie virtual de los dispositivos simulados.")
+    parser.add_argument("--exit-with-parent", action="store_true", help="Termina si el proceso padre termina.")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("El inventario USB requiere macOS.")
     try:
-        settings = read_env(HERE / ".env")
+        settings = read_env(args.env)
         if args.server_port is not None:
             settings["DISCOVERY_SERVER_PORT"] = str(args.server_port)
-        adapters = Adapters(settings)
         STATE.mkdir(mode=0o700, exist_ok=True)
+        (STATE / "learned").mkdir(mode=0o700, exist_ok=True)
+        adapters = Adapters(settings, STATE / "learned")
         with (STATE / "daemon.lock").open("w") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 parser.exit(1, "Ya hay un demonio de descubrimiento activo en este checkout.\n")
-            run(adapters, STATE, args.observe)
+            run(adapters, STATE, args.observe, STATE / "virtual", args.virtual_only,
+                os.getppid() if args.exit_with_parent else None)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Discovery: {error}\n")
 

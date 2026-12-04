@@ -1,0 +1,57 @@
+{
+  "agents": {
+    "defaults": {
+      "model": "modelbest/MiniCPM5-15B-A2.5B",
+      "thinkingDefault": "off"
+    }
+  },
+  "models": {
+    "providers": {
+      "modelbest": {
+        "baseUrl": "https://api.modelbest.cn/v1",
+        "api": "openai-completions",
+        "apiKey": "${MODELBEST_API_KEY}",
+        "models": [
+          {
+            "id": "MiniCPM5-15B-A2.5B",
+            "name": "MiniCPM5 15B A2.5B",
+            "input": [
+              "text"
+            ],
+            "contextWindow": 32768,
+            "maxTokens": 2048,
+            "compat": {
+              "supportsTools": true,
+              "maxTokensField": "max_tokens",
+              "supportsUsageInStreaming": false,
+              "thinkingFormat": "qwen-chat-template"
+            },
+            "reasoning": true
+          }
+        ]
+      }
+    }
+  },
+  "tools": {
+    "deny": [
+      "*"
+    ],
+    "toolSearch": false
+  },
+  "plugins": {
+    "load": {
+      "paths": [
+        "${PHYSICAL_OS_OPENCLAW_LEARN_PLUGIN}"
+      ]
+    },
+    "entries": {
+      "physicalos-learn-prompt": {
+        "enabled": true,
+        "hooks": {
+          "allowConversationAccess": true,
+          "allowPromptModification": true
+        }
+      }
+    }
+  }
+}

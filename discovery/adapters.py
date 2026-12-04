@@ -66,9 +66,19 @@ def expand(value, fields):
 
 
 class Adapters:
-    def __init__(self, settings):
+    def __init__(self, settings, learned=None):
+        self.base = settings = dict(settings)
+        self.learned = Path(learned) if learned else None
+        learned_manifests = []
+        if self.learned is not None:
+            learned_settings = read_env(self.learned / "pairings.env")
+            ids = [value for value in (settings.get("DISCOVERY_DEVICE_IDS", ""),
+                                       learned_settings.pop("DISCOVERY_DEVICE_IDS", "")) if value]
+            settings = {**learned_settings, **settings, "DISCOVERY_DEVICE_IDS": ",".join(ids)}
+            learned_manifests = sorted(self.learned.glob("*/manifest.json"))
         self.settings = settings
-        self.manifests = [json.loads(path.read_text()) for path in sorted((HERE / "manifests").glob("*.json"))]
+        self.manifests = [json.loads(path.read_text())
+                          for path in [*sorted((HERE / "manifests").glob("*.json")), *learned_manifests]]
         self.mpremote = settings.get("DISCOVERY_MPREMOTE") or "mpremote"
         self.pinecone_root = Path(settings.get("DISCOVERY_PINECONE_REPO") or ROOT).expanduser().resolve()
         self.stick_root = Path(settings.get("DISCOVERY_STICK_REPO") or ROOT).expanduser().resolve()
@@ -148,6 +158,8 @@ class Adapters:
             return self.pinecone_probe(interface, manifest)
         if interface.transport == "usb" or interface.name.startswith("/dev/cu.usbserial"):
             return Probe({}, {"status": "descriptores USB; sin sondeo activo"})
+        if interface.simulated:
+            return Probe({}, {"status": "puerto serie simulado; sin sondeo activo"})
         if interface.transport == "serial":
             try:
                 SERIAL_LOCK.mkdir(mode=0o700)

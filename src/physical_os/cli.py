@@ -32,6 +32,13 @@ def main():
     demo.add_argument("--port", type=int, default=8000)
     demo.add_argument("--meshcat", action="store_true", help="Also show the simulated arm in MeshCat")
     demo.add_argument("--no-browser", action="store_true", help="Do not open the console in a browser")
+    demo.add_argument("--unknown-device", action="store_true",
+                      help="Plug-and-learn: OpenClaw learns a device PhysicalOS has no code for")
+    demo.add_argument("--real-usb", action="store_true", help="Also learn a real USB serial device (needs --datasheet)")
+    demo.add_argument("--datasheet", type=Path, help="Manufacturer protocol document for the real device")
+    demo.add_argument("--plug-after", type=float, help="Plug the SIMULATED AN-2 automatically after N seconds")
+    demo.add_argument("--learn-backend", choices=("openclaw", "modelbest"), default="openclaw")
+    demo.add_argument("--rehearse", type=int, default=0, metavar="N", help="Run N timed passes of the unknown-device moment")
     sim = commands.add_parser("sim")
     sim.add_argument("device", choices=list(SIMULATORS))
     availability = sim.add_mutually_exclusive_group()
@@ -54,8 +61,15 @@ def main():
                 parser.error("demo runs from a PhysicalOS source checkout")
             sys.path.insert(0, str(root))
             from adapters.sim.__main__ import main as simulate
+            extra = []
+            if args.unknown_device:
+                extra += ["--unknown-device", "--learn-backend", args.learn_backend]
+                extra += ["--real-usb"] if args.real_usb else []
+                extra += ["--datasheet", str(args.datasheet.resolve())] if args.datasheet else []
+                extra += ["--plug-after", str(args.plug_after)] if args.plug_after is not None else []
+                extra += ["--rehearse", str(args.rehearse)] if args.rehearse else []
             simulate(["--port", str(args.port), *(["--meshcat"] if args.meshcat else []),
-                      *([] if args.no_browser else ["--open"])])
+                      *([] if args.no_browser else ["--open"]), *extra])
             return
         if args.command == "serve":
             settings = Settings.load(args.profile, args.host, args.port)

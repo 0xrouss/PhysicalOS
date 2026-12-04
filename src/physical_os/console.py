@@ -24,7 +24,7 @@ from .storage import Problem, utc_now
 
 
 STAGES = ("connected", "identified", "deploying", "deployed", "registered", "capabilities",
-          "unknown", "error", "disconnected")
+          "unknown", "learning", "error", "disconnected")
 TRANSPORTS = ("usb", "network", "serial", "wifi")
 
 
@@ -356,7 +356,7 @@ async def discovery_report(body: DiscoveryReport, request: Request):
     if body.device_id:
         console.transports[body.device_id] = body.transport
     item.update(stage=body.stage, detail=body.detail, updated_at=now, _t=monotonic())
-    item["history"] = [*item["history"], {"stage": body.stage, "at": now, "detail": body.detail}][-12:]
+    item["history"] = [*item["history"], {"stage": body.stage, "at": now, "detail": body.detail}][-24:]
     store = runtime.store
     payload = {k: v for k, v in fields.items() if v not in ("", [])}
     # Discovery can report an identity before it registers, so it stays outside the devices foreign key.

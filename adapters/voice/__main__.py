@@ -94,10 +94,11 @@ class Bridge:
                 if running.done():
                     break
             try:
-                await running
+                said = await running
             except (agent.ToolError, TimeoutError):
                 if not operations:
                     raise
+                said = None
             if operations:
                 if snapshot is None:
                     snapshot = await self.wait_operation(operations[-1]["operation_id"])
@@ -107,7 +108,8 @@ class Bridge:
                         datetime.fromisoformat(snapshot["created_at"])
                     ).total_seconds() * 1000)
                 return agent.result_reply(snapshot, language, self.args.profile)
-            await publish("decision", "No device action", backend="openclaw")
+            reply = said[0] if isinstance(said, tuple) else said
+            await publish("decision", "No device action", backend="openclaw", agent_reply=str(reply or "")[:300])
             return agent.localized(
                 language, "No pude confirmar una acción del dispositivo.", "I could not confirm a device action."
             )

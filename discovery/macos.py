@@ -3,6 +3,7 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import ipaddress
+import json
 from pathlib import Path
 import plistlib
 import re
@@ -26,6 +27,7 @@ class Interface:
     manufacturer: str = ""
     serial: str = ""
     location: str = ""
+    simulated: bool = False
 
     def report(self):
         return {"observed_at": datetime.now(timezone.utc).isoformat(), **asdict(self)}
@@ -88,6 +90,32 @@ def usb_snapshot():
         if str(port) not in found:
             found[str(port)] = Interface(str(port), "serial", str(port))
     return {interface.connection: interface for interface in found.values()}
+
+
+VIRTUAL_FIELDS = ("transport", "vid", "pid", "product", "manufacturer", "serial", "location")
+
+
+def virtual_snapshot(directory):
+    """Attachments announced by simulated hardware on a virtual serial bus.
+
+    Each JSON file describes one plugged-in device with the descriptors IOKit would report and
+    the path of its pseudo-terminal. Discovery treats them like any USB serial attachment.
+    """
+    found = {}
+    for path in sorted(Path(directory).glob("*.json")):
+        try:
+            entry = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        name = entry.get("name") if isinstance(entry, dict) else None
+        connection = entry.get("connection") if isinstance(entry, dict) else None
+        if (not isinstance(name, str) or not isinstance(connection, str) or not name.startswith("/dev/")
+                or not Path(name).exists() or entry.get("transport") != "serial"):
+            continue
+        values = {key: str(entry.get(key, ""))[:200] for key in VIRTUAL_FIELDS}
+        found[connection] = Interface(connection[:200], name=name, simulated=entry.get("simulated") is not False,
+                                      **values)
+    return found
 
 
 def interface_ipv4(name):
