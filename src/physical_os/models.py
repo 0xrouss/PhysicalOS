@@ -292,11 +292,15 @@ class FrameInspection(Contract):
     width: int
     height: int
     detected_markers: list[int]
+    marker_dictionary: str | None = None
 
 
 class ViewValidation(Contract):
     accepted: bool
-    reason: str
+    reason: str | None
+    detected_markers: list[int] = Field(default_factory=list)
+    matched_marker: int | None = None
+    expected_marker: int | None = None
 
 
 class Evidence(ImageMetadata):
