@@ -90,6 +90,17 @@
             "type": "number",
             "minimum": -0.5253441048502933,
             "maximum": 0.5253441048502933
+          },
+          "joint_id": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6
+            ]
           }
         }
       },
@@ -105,6 +116,11 @@
           "joint_id": {
             "enum": [
               1,
+              2,
+              3,
+              4,
+              5,
+              6,
               7
             ]
           },
@@ -128,7 +144,20 @@
       "self_test": "Verify the local base reference and the firmware CAN watchdog",
       "input_schema": {
         "type": "object",
-        "additionalProperties": false
+        "additionalProperties": false,
+        "properties": {
+          "joint_id": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6
+            ]
+          }
+        }
       },
       "output_schema": {
         "type": "object",
@@ -142,6 +171,11 @@
           "joint_id": {
             "enum": [
               1,
+              2,
+              3,
+              4,
+              5,
+              6,
               7
             ]
           },
@@ -189,6 +223,11 @@
           "joint_id": {
             "enum": [
               1,
+              2,
+              3,
+              4,
+              5,
+              6,
               7
             ]
           },

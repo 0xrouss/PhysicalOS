@@ -261,17 +261,21 @@ async def main():
 
             base_reference = os.environ.get("REBOT_BASE_REFERENCE_RAD")
             grip_reference = os.environ.get("REBOT_GRIPPER_REFERENCE_RAD")
+            supported_home = None
             if home_file := os.environ.get("REBOT_HOME_FILE"):
                 attachment = paired_attachment("follower")
                 home = pose.load_home(Path(home_file), os.environ["PHYSICAL_OS_DEVICE_ID"], attachment.location)
                 if base_reference is not None:
                     raise ValueError("Choose the home file or the separate base reference")
                 base_reference = home[motion.BASE_JOINT]["motor_rad"]
+                if os.environ.get("REBOT_PASSIVE_SUPPORT_APPROVED") == "1":
+                    supported_home = home
             actuator = motion.Motion(
                 open_paired_joints, float(base_reference) if base_reference else None,
                 float(grip_reference) if grip_reference else None,
                 temporary_gripper_watchdog=os.environ.get("REBOT_GRIPPER_WATCHDOG_APPROVED") == "1",
                 factory_base_demo=os.environ.get("REBOT_FACTORY_BASE_DEMO_APPROVED") == "1",
+                supported_home=supported_home,
             )
         async with httpx.AsyncClient(
             base_url=os.environ["PHYSICAL_OS_DEVICE_URL"],

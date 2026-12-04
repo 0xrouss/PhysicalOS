@@ -112,3 +112,49 @@ def test_rebot_motion_requires_watchdog_and_restores_mode(monkeypatch):
     assert not any(isinstance(entry, tuple) and entry[0] == "mode" for entry in motor.trace)
     with pytest.raises(OSError, match="travel limit"):
         base_demo.run(motion.MOVE, {"delta_rad": 0.55})
+
+
+def test_supported_axis_stops_when_an_inactive_axis_drifts(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.seeed_arm import motion
+
+    class Drive:
+        mode = 2
+        enabled = False
+
+        def damiao_get_param_u32(self, register, timeout):
+            return self.mode if register == motion.MODE_REGISTER else 2000
+
+        def damiao_get_param_f32(self, register, timeout):
+            return 0.0 if register == 81 else 0.8
+
+        def damiao_write_param_u32(self, register, value):
+            assert register == motion.MODE_REGISTER and not self.enabled
+            self.mode = value
+
+        def send_force_pos(self, target, speed, current):
+            assert self.mode == motion.FORCE_POS and speed == 0.10 and current == 0.10
+
+        def enable(self):
+            self.enabled = True
+
+        def disable(self):
+            self.enabled = False
+
+    motors = {joint: Drive() for joint in range(1, 7)}
+
+    @contextmanager
+    def open_joints():
+        yield motors
+
+    def feedback(selected, timeout=0):
+        return {joint: SimpleNamespace(pos=0.04 if joint == 2 and motors[6].enabled else 0.0,
+                                       vel=0.0, status_code=int(motor.enabled)) for joint, motor in selected.items()}
+
+    monkeypatch.setattr(motion, "read_feedback", feedback)
+    monkeypatch.setattr(motion, "sleep", lambda _: None)
+    references = {joint: {"motor_rad": 0.0} for joint in motors}
+    actuator = motion.Motion(open_joints, None, supported_home=references)
+    with pytest.raises(OSError, match="inactive axis moved"):
+        actuator.run(motion.MOVE, {"joint_id": 6, "delta_rad": 0.25})
+    assert all(not motor.enabled and motor.mode == 2 for motor in motors.values())
