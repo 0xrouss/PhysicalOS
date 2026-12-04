@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from string import Formatter
 import subprocess
 import sys
 
@@ -17,6 +18,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 MAC = re.compile(r"(?:[a-f0-9]{2}:){5}[a-f0-9]{2}")
 DEVICE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
+GENERIC_IDENTITIES = {"usb_serial": "serial", "usb_location": "location"}
+BUILTIN_ADAPTERS = {"pinecone", "m5_stick_s3"}
+MATCH_FIELDS = {"transport", "vid", "pid", "product", "manufacturer"}
 STICK_PROBE = (
     "import os, M5; machine = os.uname().machine; "
     "print('PHYSICALOS_MICROPYTHON', machine)"
@@ -41,13 +46,22 @@ def read_env(path):
             if not line or line.startswith("#"):
                 continue
             key, separator, value = line.partition("=")
-            if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key):
+            if not separator or not ENV_NAME.fullmatch(key):
                 raise ValueError(f"Clave .env inválida en línea {number}.")
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
                 value = value[1:-1]
             values[key] = value
     return values
+
+
+def expand(value, fields):
+    if not isinstance(value, str):
+        raise ValueError("Las plantillas de entrypoint deben ser cadenas.")
+    for _, name, spec, conversion in Formatter().parse(value):
+        if name is not None and (name not in fields or spec or conversion):
+            raise ValueError("Variable de entrypoint desconocida o no admitida.")
+    return value.format_map(fields)
 
 
 class Adapters:
@@ -70,7 +84,7 @@ class Adapters:
             if not DEVICE_ID.fullmatch(device_id) or profile in profile_keys:
                 raise ValueError("DISCOVERY_DEVICE_IDS debe tener identificadores válidos y únicos.")
             profile_keys.add(profile)
-            for field in ("ETH0_MAC", "USB_SERIAL"):
+            for field in ("ETH0_MAC", "USB_SERIAL", "USB_LOCATION"):
                 value = self.device_setting(device_id, field)
                 if not value:
                     continue
@@ -93,9 +107,14 @@ class Adapters:
         return env
 
     def identify(self, interface):
-        manifest = next((entry for entry in self.manifests if all(
-            getattr(interface, key) == value for key, value in entry["match"].items()
-        )), {})
+        matches = [entry for entry in self.manifests if all(
+            getattr(interface, key, None) == value for key, value in entry["match"].items()
+        )]
+        manifest = next((entry for entry in matches if entry["adapter_kind"] in BUILTIN_ADAPTERS), {})
+        if not manifest and matches:
+            if len(matches) != 1:
+                return Probe({}, {"manifest": "coincidencia ambigua"})
+            return self.generic_probe(interface, matches[0])
         if manifest.get("identity") == "eth0_mac":
             return self.pinecone_probe(interface, manifest)
         if interface.transport == "serial":
@@ -114,6 +133,18 @@ class Adapters:
         local, peer = usb_ipv4(interface.name, maixcam=False)
         return Probe({}, {"local_ipv4": local, "dhcp_peer": peer,
                           "ssh_banner": ssh_banner(interface.name, peer) if peer else None})
+
+    def generic_probe(self, interface, manifest):
+        identity = manifest.get("identity")
+        match = manifest["match"]
+        if (manifest.get("schema_version") != 1 or not {"transport", "vid", "pid"} <= match.keys()
+                or not match.keys() <= MATCH_FIELDS or identity not in GENERIC_IDENTITIES
+                or match["transport"] not in {"serial", "network"}
+                or any(not isinstance(value, str) or not value for value in match.values())):
+            return Probe({}, {"manifest": "coincidencia o identidad genérica no admitida"})
+        value = getattr(interface, GENERIC_IDENTITIES[identity])
+        device_id = self.pairings.get((identity.upper(), value), "")
+        return Probe(manifest, {identity: value, "paired": bool(device_id)}, device_id)
 
     def pinecone_probe(self, interface, manifest):
         local, peer = usb_ipv4(interface.name, maixcam=True)
@@ -171,6 +202,8 @@ class Adapters:
         if not token or any(char in token for char in "\r\n\0"):
             raise ValueError("Falta un token válido para la identidad provisionada en el servidor.")
         label = self.device_setting(device_id, "LABEL") or probe.manifest["hardware"]
+        if probe.manifest["adapter_kind"] not in BUILTIN_ADAPTERS:
+            return self.generic_launch(interface, probe, token, label)
         if probe.manifest["identity"] == "eth0_mac":
             path = self.pinecone_root / probe.manifest["deployment"]
             if not path.is_file():
@@ -219,3 +252,46 @@ class Adapters:
         return ["/bin/sh", str(staging / "dev/deploy.sh"), interface.name], {
             **os.environ, "MPREMOTE": mpremote, "PYTHONUNBUFFERED": "1",
         }
+
+    def generic_launch(self, interface, probe, token, label):
+        manifest = probe.manifest
+        name = manifest.get("deployment")
+        if not isinstance(name, str) or not name or Path(name).is_absolute():
+            raise ValueError("El manifiesto debe declarar deployment relativo al checkout.")
+        deployment = (ROOT / name).resolve()
+        if not deployment.is_relative_to(ROOT) or not deployment.is_file():
+            raise ValueError("El deployment debe existir dentro del checkout.")
+
+        server_url = (self.device_setting(probe.device_id, "URL") or self.settings.get("DISCOVERY_SERVER_URL")
+                      or f"http://127.0.0.1:{self.port}")
+        fields = {
+            "deployment": str(deployment), "python": sys.executable, "server_url": server_url,
+            "server_port": str(self.port), "device_id": probe.device_id, "interface": interface.name,
+            "label": label,
+        }
+        entrypoint = manifest.get("entrypoint")
+        if entrypoint is None:
+            uv = os.environ.get("UV") or shutil.which("uv")
+            if not uv:
+                raise ValueError("No se encontró uv para lanzar el adaptador genérico.")
+            entrypoint = [uv, "run", "python", "{deployment}"]
+        if not isinstance(entrypoint, list) or not entrypoint:
+            raise ValueError("entrypoint debe ser una lista de comando y argumentos.")
+        argv = [expand(value, fields) for value in entrypoint]
+        if not argv[0]:
+            raise ValueError("entrypoint requiere un comando.")
+
+        custom = manifest.get("environment", {})
+        if not isinstance(custom, dict) or any(not ENV_NAME.fullmatch(key) for key in custom):
+            raise ValueError("environment debe declarar variables de entorno válidas.")
+        env = {
+            **os.environ,
+            **{key: expand(value, {**fields, "token": token}) for key, value in custom.items()},
+            "PHYSICAL_OS_DEVICE_URL": server_url,
+            "PHYSICAL_OS_DEVICE_TOKEN": token,
+            "PHYSICAL_OS_DEVICE_ID": probe.device_id,
+            "PHYSICAL_OS_DEVICE_LABEL": label,
+            "PHYSICAL_OS_DEVICE_PORT": interface.name,
+            "PYTHONUNBUFFERED": "1",
+        }
+        return argv, env

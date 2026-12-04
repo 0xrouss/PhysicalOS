@@ -38,6 +38,16 @@ Los informes de dispositivos desconocidos se guardan en `discovery/.state/unknow
 
 Discovery es el servicio determinista. Detecta, identifica por manifiesto y emparejamiento local, y despliega adaptadores conocidos que se registran con Physical OS. Para hardware desconocido publica el informe JSON de diagnóstico. La skill de OpenClaw consume ese informe para investigar el dispositivo y preparar su soporte. El servicio realiza el despliegue cuando dispone de un manifiesto admitido y de una identidad provisionada.
 
+### Lanzar una familia nueva
+
+Copia al checkout el adaptador revisado y un manifiesto de versión 1 en `discovery/manifests/`. Usa un `adapter_kind` propio. En `match`, declara `transport` (`serial` o `network`), `vid`, `pid` y, cuando estén disponibles, `product` y `manufacturer`. Todos se comparan exactamente con los valores del informe.
+
+Elige `identity: "usb_serial"` o `identity: "usb_location"`. Empareja su valor exacto en `DISCOVERY_DEVICE_<ID>_USB_SERIAL` o `DISCOVERY_DEVICE_<ID>_USB_LOCATION`, añade el ID a `DISCOVERY_DEVICE_IDS` y guarda su token provisionado en `DISCOVERY_DEVICE_<ID>_TOKEN`. Usa el serial cuando el dispositivo tenga uno único. La ubicación vincula el perfil al puerto físico. Si dos manifiestos genéricos coinciden, el daemon deja el dispositivo en diagnóstico. Los manifiestos de PineaCam y StickS3 conservan sus sondeos y lanzadores.
+
+Declara `deployment` como ruta a un archivo dentro del checkout. El lanzador usa `uv run python <deployment>` por defecto. Para elegir un comando o argumentos específicos, usa un array como `"entrypoint": ["{python}", "{deployment}", "--port", "{interface}"]`. El proceso recibe el argv directamente. Las plantillas disponibles son `{python}`, `{deployment}`, `{device_id}`, `{interface}`, `{server_url}`, `{server_port}` y `{label}`. Un objeto opcional `environment` admite las mismas plantillas y `{token}`. El token se pasa únicamente por entorno.
+
+El proceso recibe `PHYSICAL_OS_DEVICE_URL`, `PHYSICAL_OS_DEVICE_TOKEN`, `PHYSICAL_OS_DEVICE_ID`, `PHYSICAL_OS_DEVICE_LABEL` y `PHYSICAL_OS_DEVICE_PORT` (la ruta serie o interfaz de red). La URL por defecto usa loopback y el puerto del servicio, con opciones `DISCOVERY_SERVER_URL` y `DISCOVERY_DEVICE_<ID>_URL`. El adaptador aplica §10 y declara sólo capacidades admitidas que haya comprobado. Puede usar una lista vacía. Emite `Registered <id> epoch <n>` al confirmar el registro para que aparezca en el log de discovery. El daemon supervisa el proceso, reintenta si termina y lo detiene al retirar el USB. Reinicia discovery después de instalar el manifiesto o cambiar el emparejamiento.
+
 La configuración persistente vive en `discovery/.env`, ignorado por Git. Los perfiles que exigen los scripts upstream se generan en directorios temporales privados y el demonio los retira al arrancar el adaptador o al terminar el proceso. Las credenciales quedan fuera de los informes y del log.
 
 Para ensayar el cambio de dispositivo sin USB, usa [Desarrollo sin hardware](../README.md#desarrollo-sin-hardware).
