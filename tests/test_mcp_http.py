@@ -100,8 +100,15 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                     await session.call_tool("physical_execute", {"action": "mission.cancel", "idempotency_key": "close",
                                                                  "mission_id": mission, "reason": "done"})
                     # With none open, it opens a quick-actions mission in the provider's mode ...
-                    opened = (await session.call_tool("physical_execute", dict(quick, idempotency_key="quick-2"))).structured_content
-                    assert opened["ok"] and opened["mission_id"] != mission
+                    async with asyncio.timeout(6):
+                        for attempt in range(100):
+                            opened = (await session.call_tool("physical_execute", dict(
+                                quick, idempotency_key=f"quick-2-{attempt}"))).structured_content
+                            # The camera may still be finishing the cancelled capture (DEVICE_BUSY, retryable).
+                            if opened["ok"] or not opened["error"]["retryable"]:
+                                break
+                            await asyncio.sleep(0.05)
+                    assert opened["ok"] and opened["mission_id"] != mission, opened
                     snapshot = (await session.call_tool("physical_status", {"mission_id": opened["mission_id"]})).structured_content
                     assert snapshot["snapshot"]["mode"] == "simulation"
                     # ... that a real mission.create replaces instead of answering MISSION_BUSY.
