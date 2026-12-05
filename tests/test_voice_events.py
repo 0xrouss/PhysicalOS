@@ -230,6 +230,30 @@ def test_voice_stop_watching_handles_whisper_variant_without_a_model(monkeypatch
     assert calls == [("physical_when", "cancel")]
 
 
+def test_live_request_selects_preview_and_stop_only_closes_the_console(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    camera = {"device_id": "pinecone-01", "connection_epoch": 1, "capabilities": [
+        {"name": "vision.capture.v1", "health": "ready"}, {"name": agent.PREVIEW, "health": "ready"},
+    ]}
+    for transcript in ("Enséñame la cámara en directo", "Enséñame lo que ve", "Live"):
+        choice = agent.offline_choice(transcript, [camera])
+        assert choice == {"device_id": "pinecone-01", "capability": agent.PREVIEW, "arguments": {}}
+        assert '"capability":"vision.preview.v1"' in agent.warm_prompt(transcript, "es", [camera], "t", "m")
+
+    published = []
+    bridge = Bridge(SimpleNamespace(profile="simulation", agent="openclaw"), None, None)
+
+    async def publish(stage, text, **details):
+        published.append((stage, text, details))
+
+    reply = asyncio.run(bridge.choose("Para el directo", "es", "t", publish))
+    assert reply == "He cerrado la vista en directo."
+    assert published == [("decision", "Stop live", {"live": "stop"})]
+
+
 def test_voice_drops_photo_only_rule_when_speaker_requested_an_alert(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from adapters.voice.__main__ import Bridge

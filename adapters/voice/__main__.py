@@ -220,6 +220,9 @@ class Bridge:
             ):
                 return agent.localized(language, "He parado la vigilancia.", "I stopped watching.", "已停止监视。")
             return await self.decide(text, language, turn_id, publish, metrics, backend="safety")
+        if agent.stops_live(text):
+            await publish("decision", "Stop live", live="stop")
+            return agent.localized(language, "He cerrado la vista en directo.", "I closed the live view.", "已关闭实时画面。")
         if action := agent.rule_intent(text):
             return await self.rule_turn(text, language, turn_id, publish, metrics, action)
         fallback = self.fallback_backend() if backend == "openclaw" else None
@@ -365,7 +368,7 @@ class Bridge:
             return agent.inventory_reply(devices, language)
 
         resolved = None
-        refers = bool(self.memory.turns) and agent.refers(text)
+        refers = bool(self.memory.turns) and not agent.wants_live(text) and agent.refers(text)
         if refers:
             # «Otra vez», «la última que has dicho», «esa foto»: the call it means, from the conversation.
             resolved = agent.referenced_choice(text, self.memory, self.devices or await self.inventory())
@@ -408,7 +411,7 @@ class Bridge:
 
         if backend != "openclaw":
             devices = await self.inventory()
-            choice = resolved or (await agent.llm_choice(text, devices) if backend == "llm"
+            choice = resolved or (await agent.llm_choice(text, devices) if backend == "llm" and not agent.wants_live(text)
                                   else agent.offline_choice(text, devices))
             if not choice or not choice.get("capability"):
                 await publish("decision", "No device action", backend=backend)
@@ -600,6 +603,7 @@ class Bridge:
                 if send:
                     await send("thinking")
                 if (self.warm and agent.rule_intent(text) not in {"list", "cancel"} and not agent.is_stop(text)
+                        and not agent.stops_live(text)
                         and not agent.small_talk(text) and not agent.discovery(text) and not agent.recall(text)):
                     queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment.", "好的，请稍等。"))
                 recognized = monotonic()
