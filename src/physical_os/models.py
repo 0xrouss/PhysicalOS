@@ -35,11 +35,13 @@ DETECT = "vision.detect.v1"
 OCR = "vision.ocr.v1"
 # Console live view: the camera pushes JPEG frames to the server while an operator watches.
 PREVIEW = "vision.preview.v1"
+# Served by PhysicalOS for every ready camera: a photo answered by a vision-language model (MiniCPM-V).
+DESCRIBE = "vision.describe.v1"
 INFERENCE = (DETECT, OCR)
 DISPLAY = "ui.display.v1"
 PROMPT = "ui.prompt.v1"
 CLEAR = "ui.clear.v1"
-BUILTIN_CAPABILITIES = {CAPTURE, PREVIEW, *INFERENCE, DISPLAY, PROMPT, CLEAR}
+BUILTIN_CAPABILITIES = {CAPTURE, PREVIEW, DESCRIBE, *INFERENCE, DISPLAY, PROMPT, CLEAR}
 MissionState = Literal["active", "paused", "awaiting_approval", "completed", "cancelled"]
 OperationState = Literal["accepted", "running", "succeeded", "failed", "unknown", "cancelled"]
 InteractionState = Literal["pending", "responded", "cancelled", "expired"]
@@ -140,6 +142,32 @@ class EvidenceArgs(Contract):
 
 
 InferenceArgs = Annotated[FrameArgs | EvidenceArgs, Field(discriminator="source")]
+
+
+class DescribeArgs(Contract):
+    """Answer an open question about what the camera sees, in the language of the question."""
+    question: Annotated[str, Field(min_length=1, max_length=500,
+                                   description="The speaker's question, e.g. «¿qué ves?», «¿qué tengo en la mano?», «what changed?»")] = "Describe what you see."
+    source: Literal["camera", "evidence"] = Field("camera", description="camera takes a new photo; evidence reuses evidence_id")
+    evidence_id: Id | None = Field(None, description="Stored photo to look at when source is evidence")
+    compare_evidence_id: Id | None = Field(None, description="Earlier photo to compare with, for «¿y ahora qué ha cambiado?»")
+
+    @model_validator(mode="after")
+    def evidence_source(self) -> Self:
+        if (self.source == "evidence") != (self.evidence_id is not None):
+            raise ValueError("source=evidence requires evidence_id, and only then")
+        return self
+
+
+class DescribeResult(Contract):
+    answer: Annotated[str, Field(min_length=1, max_length=1000)]
+    model: Id
+    evidence_id: Id
+    compare_evidence_id: Id | None = None
+    latency_ms: Annotated[float, Field(ge=0)]
+    # True when MiniCPM-V was unreachable and the answer comes from the camera's local object detection.
+    fallback: bool = False
+    labels: list[str] = Field(default_factory=list)
 
 
 class DisplayArgs(Contract):
@@ -249,7 +277,7 @@ class Invoke(MissionAction):
 
 
 COMMAND_ARGUMENTS = {
-    CAPTURE: TypeAdapter(CaptureArgs), PREVIEW: TypeAdapter(PreviewArgs), DETECT: TypeAdapter(InferenceArgs), OCR: TypeAdapter(InferenceArgs),
+    CAPTURE: TypeAdapter(CaptureArgs), PREVIEW: TypeAdapter(PreviewArgs), DESCRIBE: TypeAdapter(DescribeArgs), DETECT: TypeAdapter(InferenceArgs), OCR: TypeAdapter(InferenceArgs),
     DISPLAY: TypeAdapter(DisplayArgs), PROMPT: TypeAdapter(PromptArgs), CLEAR: TypeAdapter(ClearArgs),
 }
 

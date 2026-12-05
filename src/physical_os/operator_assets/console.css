@@ -257,6 +257,8 @@ body:not(.detail) .tech { display: none !important; }
 .found { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; font-size: 1.2rem; }
 .found span b { color: var(--online); font-weight: 650; margin-left: .35rem; }
 .ocr-lines { display: grid; gap: .3rem; }
+.said.describe p { margin: .2rem 0; }
+.said.describe b { font-size: 1.4rem; font-weight: 600; }
 .ocr-lines div { font-size: 1.5rem; font-weight: 600; display: flex; justify-content: space-between; gap: 1rem; align-items: baseline; }
 .ocr-lines span { color: var(--text-3); font-size: .9rem; font-weight: 400; }
 .kv { display: flex; flex-wrap: wrap; gap: .4rem; }

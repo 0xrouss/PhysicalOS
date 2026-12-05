@@ -287,3 +287,28 @@ def test_a_silent_model_still_gets_the_missing_detail_asked(monkeypatch):
     assert say("Vale, pues ejecuta la última acción que has dicho") == (
         "La que dije fue mostrar mensajes. ¿Cómo quieres que lo haga exactamente?")
     assert not body.ran()
+
+
+def test_open_questions_use_describe_and_and_now_compares(monkeypatch):
+    from physical_os.models import COMMAND_ARGUMENTS, DESCRIBE
+    seeing = [dict(device, capabilities=[*device["capabilities"], {
+        "name": DESCRIBE, "health": "ready", "input_schema": COMMAND_ARGUMENTS[DESCRIBE].json_schema()}])
+        for device in CAMERAS]
+    monkeypatch.setattr(sys.modules[__name__], "CAMERAS", seeing)
+    answers = iter(["Una botella de agua Ganten, verde, a medio beber.", "Ahora la botella está tapada."])
+
+    def result(self, capability, arguments, operation_id, original=Body.result):
+        if capability == DESCRIBE:
+            return {"result": {"answer": next(answers), "evidence_id": f"ev{operation_id}"}}
+        return original(self, capability, arguments, operation_id)
+
+    monkeypatch.setattr(Body, "result", result)
+    bridge, body, gateway, say = conversation(monkeypatch)
+    bridge.devices = seeing
+    assert say("¿Qué tengo en la mano?") == "Una botella de agua Ganten, verde, a medio beber."
+    assert body.ran()[-1] == (DESCRIBE, "pinecone-01", {"question": "¿Qué tengo en la mano?"})
+    assert say("¿Y ahora qué ha cambiado?") == "Ahora la botella está tapada."
+    assert body.ran()[-1] == (DESCRIBE, "pinecone-01", {"question": "¿Y ahora qué ha cambiado?", "compare_evidence_id": "evop1"})
+    # Counting stays with the detector.
+    assert agent.offline_choice("Cuenta los objetos", seeing) is None or \
+        agent.offline_choice("Cuenta los objetos", seeing)["capability"] != DESCRIBE
