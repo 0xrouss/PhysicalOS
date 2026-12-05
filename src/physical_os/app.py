@@ -15,6 +15,7 @@ from .missions import Missions
 from .operations import Operations
 from .preview import Previews
 from .registry import Registry
+from .rules import Rules
 from .storage import Problem, Settings, Storage
 from .voice_api import VoiceInbox
 
@@ -26,6 +27,7 @@ class Runtime:
     registry: Registry
     operations: Operations
     missions: Missions
+    rules: Rules
     console: ConsoleState = field(default_factory=ConsoleState)
     voice_inbox: VoiceInbox = field(default_factory=VoiceInbox)
     previews: Previews = field(default_factory=Previews)
@@ -42,13 +44,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         registry = Registry(store, settings)
         operations = Operations(store, registry, settings)
         missions = Missions(store, registry, operations, settings)
-        app.state.runtime = Runtime(settings, store, registry, operations, missions)
+        rules = Rules(missions)
+        app.state.runtime = Runtime(settings, store, registry, operations, missions, rules)
         missions.recover()
         async def maintain():
             while True:
                 registry.expire()
                 operations.expire()
                 missions.expire()
+                rules.tick()
                 await asyncio.sleep(min(0.25, settings.offline_ms / 1000))
         tasks = []
         try:
@@ -63,6 +67,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
         finally:
+            await rules.shutdown()
             store.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

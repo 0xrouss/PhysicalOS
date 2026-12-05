@@ -8,7 +8,9 @@ metadata: { "openclaw": { "requires": { "config": ["mcp.servers.physical_os"] } 
 
 Use the body. List what the body can do, pick the right capability, run it, check its status and say what it did. Never hard-code devices: read what is plugged in right now and what each device says it can do.
 
-PhysicalOS presents cameras, displays, buttons, arms and other USB devices as one body with three MCP tools on the `physical_os` server: `physical_list`, `physical_execute` and `physical_status`. In OpenClaw they usually appear as `physical_os__physical_list`, `physical_os__physical_execute` and `physical_os__physical_status`. You decide what to do; PhysicalOS validates, executes, observes and stores the result. Never assume a device exists, faces a direction or succeeded: read it from the server.
+The `physical_os` server exposes `physical_list`, `physical_execute`, `physical_status` and `physical_when`. OpenClaw prefixes them with `physical_os__`. PhysicalOS validates and executes calls and stores the results. Confirm which devices are available and read the result of each action.
+
+For “when X, do Y”, use `physical_when` with `action: create`, a `when` containing the observation device, capability, arguments and predicate, and a `then` list of speech or device actions. Use a live detection or a capability declared read-only for `when`. For something like “tell me if they pick up the bottle”, use `vision.detect.v1` with `{"type":"object_disappears","label":"bottle"}` as the predicate and `[{"say":"They picked up the bottle."}]` as `then`. The rule joins the active mission or opens a quick-actions mission and runs locally. Use `action: list` to review active rules, and `action: cancel` with a rule ID to cancel one or with no ID to cancel all.
 
 ## 1. Discover the body
 

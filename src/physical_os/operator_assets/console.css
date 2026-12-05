@@ -155,12 +155,18 @@ body:not(.detail) .tech { display: none !important; }
 .col { display: grid; gap: .8rem; min-width: 0; min-height: 0; align-content: start; }
 .section-title { margin: 0; font-size: 1.05rem; font-weight: 650; color: var(--text); display: flex; align-items: baseline; gap: .6rem; }
 .section-title .count, .section-title .hint { font-weight: 400; color: var(--text-3); font-size: .9rem; }
+.rules-wrap { display: grid; gap: .35rem; max-height: 32vh; overflow: auto; }
+.rule-row { display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
+#rules .rule-row, .rule-alert { padding: .45rem .65rem; background: var(--ink-1); border: 1px solid var(--line); border-radius: 8px; }
+#rules .rule-row + .rule-row, .rule-alert + .rule-alert { margin-top: .35rem; }
+.rule-alert { border-left: 3px solid var(--accent); }
+.rule-alert img { display: block; width: auto; max-width: 100%; max-height: 7rem; margin-top: .35rem; border-radius: 4px; }
 
 @media (min-width: 1101px) {
     body { height: 100vh; display: grid; grid-template-rows: auto auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden; }
     .grid { min-height: 0; }
     .body-col { overflow: auto; padding-right: .3rem; }
-    .stage-col { grid-template-rows: auto auto minmax(0, 1fr); align-content: stretch; }
+    .stage-col { grid-template-rows: auto auto auto minmax(0, 1fr); align-content: stretch; }
     .feed-col { grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr); align-content: stretch; }
     .voice-wrap, .log-wrap { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: .6rem; min-height: 0; }
     .voice-wrap { grid-template-rows: auto minmax(0, 1fr) auto auto; }
@@ -410,6 +416,8 @@ body:not(.detail) .tech { display: none !important; }
 /* ---------- narrow screens: one scrolling column ---------- */
 @media (max-width: 1100px) {
     .grid { grid-template-columns: minmax(0, 1fr); padding: 1rem 16px; }
+    .stage-col { display: contents; }
+    .rules-wrap:has(.rule-row, .rule-alert) { order: -1; }
     .top { flex-wrap: wrap; padding: .7rem 16px; gap: .7rem; }
     .mission-bar { order: 3; flex-basis: 100%; flex-wrap: wrap; }
     .plug { padding: 0 16px; }

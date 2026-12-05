@@ -60,10 +60,15 @@ EXAMPLES = {
                                            "box": [[20, 20], [220, 20], [220, 50], [20, 50]]}]},
 }
 INFERENCE_EXAMPLES = {DETECT: "detect", OCR: "ocr"}
+BOTTLE = {"label": "bottle", "score": 0.95, "x": 450, "y": 170, "w": 52, "h": 175}
+OBJECTS = {"person": EXAMPLES["detect"]["boxes"][0], "bottle": BOTTLE}
 
 
-def sample_inference(tool):
-    return {"width": 640, "height": 480, "inference_ms": 0, "truncated": False, **EXAMPLES[tool]}
+def sample_inference(tool, objects=None):
+    example = EXAMPLES[tool]
+    if tool == "detect" and objects is not None:
+        example = {**example, "boxes": [box for label, box in OBJECTS.items() if label in objects]}
+    return {"width": 640, "height": 480, "inference_ms": 0, "truncated": False, **example}
 
 
 def simulation_settings(directory: Path, port: int) -> Settings:
@@ -104,6 +109,7 @@ class Device:
         self.session = None
         self.prompt = None
         self.frame = 0
+        self.objects = set(OBJECTS)
         self.preview_until = 0.0
 
     def output(self, message):
@@ -248,7 +254,8 @@ class Device:
                     "X-Boot-Id": session["boot_id"], "X-Connection-Epoch": str(session["connection_epoch"]),
                 })
                 response.raise_for_status()
-            await self.post(path + "/result", json={**session, "result": sample_inference(INFERENCE_EXAMPLES[capability])})
+            objects = self.objects if args["source"] == "frame" else None
+            await self.post(path + "/result", json={**session, "result": sample_inference(INFERENCE_EXAMPLES[capability], objects)})
             return
         result = {"displayed": True}
         if capability == "ui.prompt.v1":
@@ -319,7 +326,8 @@ class ArmDevice(Device):
                 await asyncio.sleep(0.1)
 
 
-HELP = "plug/unplug <device> | view <camera> <front|side|back> | approve | reject | answer <choice> | detect/ocr <camera> | status | quit"
+HELP = ("plug/unplug <device> | view <camera> <front|side|back> | object <camera> <bottle|person> <present|absent>"
+        " | approve | reject | answer <choice> | detect/ocr <camera> | status | quit")
 UNKNOWN_HELP = "plug/unplug an2 | learn yes|no|retry | forget | say <phrase>"
 
 
@@ -348,13 +356,21 @@ async def console(devices, unknown=None):
                     devices[name].hotplug(action == "plug")
                 case ["view", name, view] if name.startswith("pinecone-") and name in devices and view in devices[name].images:
                     devices[name].view = view
+                case ["object", name, label, "present" | "absent" as visibility] if name in DEVICES and name.startswith("pinecone-") and label in OBJECTS:
+                    device = devices[name]
+                    if visibility == "present":
+                        device.objects.add(label)
+                    else:
+                        device.objects.discard(label)
+                    device.output(f"{label} {visibility}")
                 case ["status"]:
                     for name, device in devices.items():
                         print(name, "plugged" if device.plugged else "unplugged",
                               device.view if name.startswith("pinecone-") else "", flush=True)
                 case [action, name] if action in EXAMPLES and name.startswith("pinecone-") and name in devices:
                     if devices[name].plugged:
-                        print(json.dumps({"simulated": True, "device_id": name, **sample_inference(action)}), flush=True)
+                        print(json.dumps({"simulated": True, "device_id": name,
+                                          **sample_inference(action, devices[name].objects)}), flush=True)
                     else:
                         print(f"SIMULATED {name}: unplugged", flush=True)
                 case ["approve" | "reject" as choice] | ["answer", choice]:

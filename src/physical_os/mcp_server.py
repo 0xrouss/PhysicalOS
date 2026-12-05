@@ -8,10 +8,11 @@ from mcp_types import CallToolResult, ImageContent, ListToolsResult, TextContent
 from pydantic import ValidationError
 
 from .models import CLEAR, ListInput, StatusInput, execute_input
+from .rules import WhenRequest, rule_schema
 from .storage import Problem, packed, utc_now
 
 
-INSTRUCTIONS = """Use physical_list, physical_execute and physical_status to fulfil the mission.
+INSTRUCTIONS = """Use physical_list, physical_execute, physical_status and physical_when to fulfil the mission.
 Choose an available provider and use its current connection_epoch. Observe each capture and trust
 accepted_views and missing_views from the server. Record changes of plan with mission.note.
 While waiting for a response or new capacity, use physical_status with your last next_event_id
@@ -80,6 +81,7 @@ async def status(runtime, request: StatusInput):
         wake = store.changed
         if request.mission_id is not None:
             snapshot = runtime.missions.snapshot(request.mission_id)
+            snapshot["rules"] = [rule for rule in runtime.rules.active() if rule["mission_id"] == request.mission_id]
         else:
             operation = runtime.operations.get(request.operation_id)
             evidence = store.rows("SELECT * FROM evidences WHERE operation_id=?", (request.operation_id,))
@@ -181,6 +183,24 @@ def build_mcp(runtime):
         "physical_status": Tool(name="physical_status", description="Read a mission or operation and events after a cursor. "
                                 "Request include_images on an operation to see the JPEG.",
                                 input_schema=StatusInput.model_json_schema(), annotations=reads),
+        "physical_when": Tool(
+            name="physical_when",
+            description=(
+                "When an observation changes, run actions locally. Use action=create for 'when', 'watch', 'vigila', "
+                "'cuando' or 'avísame si'; action=list to see active rules; action=cancel to stop watching "
+                "(omit rule_id to stop all). Choose device IDs from physical_list. Use English labels such as bottle "
+                "or person. Use live vision.detect.v1 (frame is the default), or a device-declared read-only "
+                "capability for numeric or list results. The first object reading sets a baseline. Example: "
+                '{"action":"create","when":{"device_id":"pinecone-01","capability":"vision.detect.v1",'
+                '"predicate":{"type":"object_disappears","label":"bottle"}},'
+                '"then":[{"say":"Han cogido la botella."}],"language":"es"}. '
+                'A device action in then looks like {"device_id":"pinecone-01","capability":"vision.capture.v1"}. '
+                "Default: run once, watch up to ten minutes. For repeated triggers set once=false. "
+                "The text of say is spoken on the host, in the selected language (es, en, zh)."
+            ),
+            input_schema=rule_schema(),
+            annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True),
+        ),
     }
 
     async def list_tools(context, params):
@@ -202,6 +222,8 @@ def build_mcp(runtime):
                 result = runtime().missions.execute(execute_input.validate_python(args))
             elif params.name == "physical_status":
                 result, media = await status(runtime(), StatusInput.model_validate(args))
+            elif params.name == "physical_when":
+                result = runtime().rules.execute(WhenRequest.model_validate(args))
             else:
                 raise Problem("INVALID_ARGUMENT", "Unknown tool", status=422)
         except ValidationError as error:

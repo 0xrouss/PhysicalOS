@@ -6,7 +6,7 @@ Each device says what it can do. OpenClaw picks it up over MCP and uses it when 
 
 PhysicalOS gives OpenClaw, the AI agent, a modular physical body over MCP. Each device declares its own capabilities: a camera can capture, detect objects and read text, a screen can show a message or ask a person to choose, an arm can move, grip and play named gestures. OpenClaw and the operator console are both built from those declarations, so a new device works without changing either of them. Plugging in a device grows the body. When a device is unplugged, its capabilities disappear and the rest of the body keeps working.
 
-- **Three MCP tools.** `physical_list` shows the body, `physical_execute` runs a capability or a mission step, and `physical_status` follows the result. PhysicalOS validates every call, runs it on the device and keeps the evidence.
+- **Four MCP tools.** `physical_list` shows the body, `physical_execute` runs a capability or mission step, `physical_status` follows the result, and `physical_when` runs actions when a device observation meets a condition. PhysicalOS validates each call and keeps the evidence.
 - **Plug and play.** Discovery recognizes a USB device, deploys its adapter and registers its capabilities. The console shows each step as it happens.
 - **Use the body.** The [`physical-os`](skills/physical-os/SKILL.md) skill lists what the body can do, picks the right capability, checks its status and says what it did.
 - **Grow the body.** The [`learn-unknown-device`](skills/learn-unknown-device/SKILL.md) skill probes a device PhysicalOS has never seen, writes down its capabilities from its datasheet, tests them live and registers it, with no new code.
@@ -72,7 +72,7 @@ La primera app es deliberadamente pequeña para demostrar la arquitectura. El pr
 ### P0: obligatorio
 
 - Un servicio local persistente accesible desde OpenClaw mediante MCP Streamable HTTP.
-- Tres herramientas MCP estables: `physical_list`, `physical_execute` y `physical_status`.
+- Cuatro herramientas MCP: `physical_list`, `physical_execute`, `physical_status` y `physical_when`.
 - Registro de dispositivos, capacidades y disponibilidad con desconexión y reconexión.
 - Adaptador físico de Pinecone CAM para capturas bajo demanda.
 - Adaptador físico de M5Stack CoreS3-Lite para capturas, pantalla y entrada táctil.
@@ -986,7 +986,7 @@ OpenClaw admite servidores en `mcp.servers`. La configuración de referencia es:
           "Authorization": "Bearer ${PHYSICAL_OS_MCP_TOKEN}"
         },
         "toolFilter": {
-          "include": ["physical_list", "physical_execute", "physical_status"]
+          "include": ["physical_list", "physical_execute", "physical_status", "physical_when"]
         }
       }
     }
