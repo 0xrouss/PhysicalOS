@@ -15,6 +15,11 @@ from machine import Pin
 RATE = 16000
 CHUNK = RATE * 2 // 25
 MAX_CHUNKS = 250
+BLE_MAX_CHUNKS = 10 * RATE * 2 // CHUNK  # Matches the bridge's Whisper input limit.
+BLE_PCM_BLOCK = 3072
+BLE_CONFIG = "/flash/physicalos_ble.json"
+BLE_SERVICE = "aad423e1-1015-48bd-b2d5-1c74620fc401"
+BLE_CHARACTERISTIC = "aad423e1-1015-48bd-b2d5-1c74620fc402"
 MAX_WAV = 15 * RATE * 2 + 1024
 A = Pin(11)
 B = Pin(12)
@@ -123,6 +128,166 @@ class WifiTransport:
             self.pong_due = ticks_add(now, 10000)
 
 
+def ble_proof(token, message):
+    import hashlib
+
+    key = token.encode() + b"\0" * (64 - len(token))
+    inner = bytes(byte ^ 0x36 for byte in key)
+    outer = bytes(byte ^ 0x5c for byte in key)
+    return binascii.hexlify(hashlib.sha256(outer + hashlib.sha256(inner + message).digest()).digest())
+
+
+class BleTransport:
+    name = "BLE"
+
+    def __init__(self, config):
+        import bluetooth
+
+        self.connection = None
+        self.payload_size = 20  # ATT MTU 23 until the central negotiates a larger one.
+        self.pending = b""
+        self.token = config["token"]
+        address = bluetooth.UUID(BLE_SERVICE)
+        characteristic = (bluetooth.UUID(BLE_CHARACTERISTIC), bluetooth.FLAG_WRITE | bluetooth.FLAG_NOTIFY)
+        name = config["name"].encode()
+        self.advertisement = b"\x02\x01\x06\x11\x07" + bytes(address)
+        self.scan_response = bytes((len(name) + 1, 0x09)) + name
+        self.radio = bluetooth.BLE()
+        self.radio.active(True)
+        try:
+            self.radio.gap_advertise(None)
+            self.radio.config(mtu=247, gap_name=config["name"])
+            ((self.channel,),) = self.radio.gatts_register_services(((address, (characteristic,)),))
+            self.radio.gatts_set_buffer(self.channel, 4096, True)
+            self.radio.irq(self.irq)
+        except (OSError, ValueError):
+            self.radio.active(False)
+            raise
+
+    def irq(self, event, data):
+        if event == 1:  # _IRQ_CENTRAL_CONNECT
+            self.connection = data[0]
+        elif event == 2 and data[0] == self.connection:  # _IRQ_CENTRAL_DISCONNECT
+            self.connection = None
+            self.payload_size = 20
+        elif event == 21 and data[0] == self.connection:  # _IRQ_MTU_EXCHANGED
+            self.payload_size = min(data[1] - 3, 244)
+
+    def wait_for_central(self):
+        self.radio.gatts_read(self.channel)  # Clear any bytes left by the previous central.
+        self.pending = b""
+        self.radio.gap_advertise(100_000, adv_data=self.advertisement, resp_data=self.scan_response)
+        while self.connection is None:
+            M5.update()
+            sleep_ms(20)
+
+    def disconnect(self):
+        connection = self.connection
+        if connection is not None:
+            if self.radio.gap_disconnect(connection):
+                while self.connection is not None:
+                    M5.update()
+                    sleep_ms(20)
+            self.connection = None
+            self.payload_size = 20
+
+    def write(self, *parts):
+        import errno
+
+        frame = (" ".join(str(part) for part in parts) + "\n").encode()
+        offset = 0
+        deadline = ticks_add(ticks_ms(), 1500)
+        while offset < len(frame):
+            connection = self.connection
+            if connection is None:
+                raise Disconnected()
+            chunk = frame[offset:offset + self.payload_size]
+            try:
+                self.radio.gatts_notify(connection, self.channel, chunk)
+                offset += len(chunk)
+            except OSError as error:
+                if (error.args[0] not in (errno.EAGAIN, errno.ENOMEM, getattr(errno, "ENOBUFS", 105))
+                        or ticks_diff(deadline, ticks_ms()) <= 0):
+                    raise Disconnected()
+            if offset < len(frame):
+                sleep_ms(3)
+
+    def lines(self, wait):
+        deadline = ticks_add(ticks_ms(), wait)
+        while True:
+            if self.connection is None:
+                raise Disconnected()
+            self.pending += self.radio.gatts_read(self.channel)
+            while b"\n" in self.pending:
+                line, self.pending = self.pending.split(b"\n", 1)
+                try:
+                    decoded = line.decode()
+                except UnicodeError:
+                    raise Disconnected()
+                yield decoded
+            if len(self.pending) >= 4096:
+                raise Disconnected()
+            if ticks_diff(deadline, ticks_ms()) <= 0:
+                return
+            sleep_ms(2)
+
+    def wait_for_frame(self, timeout, cancel=False):
+        deadline = ticks_add(ticks_ms(), timeout)
+        while ticks_diff(deadline, ticks_ms()) > 0:
+            if cancel:
+                update()
+            else:
+                M5.update()
+            for line in self.lines(10):
+                return line
+        raise Disconnected()
+
+    def authenticate(self):
+        import os
+
+        request = self.wait_for_frame(5000).split()
+        if len(request) != 2 or request[0] != "VAUTH" or not is_hex(request[1], 32):
+            raise Disconnected()
+        challenge = binascii.hexlify(os.urandom(16))
+        pair = request[1].encode() + b" " + challenge
+        self.write("VAUTH", challenge.decode(), ble_proof(self.token, b"stick " + pair).decode())
+        response = self.wait_for_frame(5000).split()
+        if len(response) != 2 or response[0] != "VAUTH" or not is_hex(response[1], 64):
+            raise Disconnected()
+        difference = 0
+        for actual, expected in zip(response[1].encode(), ble_proof(self.token, b"mac " + pair)):
+            difference |= actual ^ expected
+        if difference:
+            raise Disconnected()
+        self.write("VREADY")
+
+
+def is_hex(text, length):
+    return len(text) == length and all(char in "0123456789abcdef" for char in text)
+
+
+def encode_pcmu(pcm):
+    """Average adjacent 16 kHz samples, then encode the 8 kHz signal with G.711 μ-law."""
+    result = bytearray(len(pcm) // 4)
+    for index in range(len(result)):
+        pos = index * 4
+        first = pcm[pos] | (pcm[pos + 1] << 8)
+        second = pcm[pos + 2] | (pcm[pos + 3] << 8)
+        if first >= 32768:
+            first -= 65536
+        if second >= 32768:
+            second -= 65536
+        sample = (first + second) // 2
+        magnitude = min(32767, 132 + (sample if sample >= 0 else -sample - 1))
+        segment, mask = 7, 16384
+        while segment and not magnitude & mask:
+            segment -= 1
+            mask >>= 1
+        packed = (segment << 4) | ((magnitude >> (segment + 3)) & 15)
+        result[index] = packed ^ (255 if sample >= 0 else 127)
+    return result
+
+
 def update():
     M5.update()
     if not B.value():
@@ -190,7 +355,7 @@ def screen(title, text="", hint=""):
         y += step
 
 
-def record():
+def record(max_chunks=MAX_CHUNKS):
     # Same mic configuration and chunk size as the StickOS workshop bridge.
     if Speaker.isEnabled():
         Speaker.end()
@@ -198,7 +363,7 @@ def record():
     gain = config.magnification
     config.magnification = 4
     Mic.config(config)
-    raw = memoryview(bytearray(CHUNK * MAX_CHUNKS))
+    raw = memoryview(bytearray(CHUNK * max_chunks))
     used = 0
     try:
         if not Mic.begin():
@@ -222,10 +387,22 @@ def record():
 
 
 def send(turn, transport):
-    audio = record()
+    compressed = transport.name == "BLE"
+    audio = record(BLE_MAX_CHUNKS) if compressed else record()
     if len(audio) < CHUNK * 7:
         raise ValueError("Hold A while speaking")
     screen("Sending")
+    if compressed:
+        transport.write("VBEGIN", turn, len(audio) // 4)
+        for pos in range(0, len(audio), BLE_PCM_BLOCK):
+            update()
+            block = encode_pcmu(audio[pos:pos + BLE_PCM_BLOCK])
+            transport.write("VA", binascii.b2a_base64(block).strip().decode())
+            acknowledged = pos // 4 + len(block)
+            if transport.wait_for_frame(2000, cancel=True) != "VACK {} {}".format(turn, acknowledged):
+                raise Disconnected()
+        transport.write("VEND")
+        return
     transport.write("VBEGIN", turn, len(audio))
     for pos in range(0, len(audio), 768):
         update()
@@ -298,7 +475,7 @@ def turns(transport):
         screen("PhysicalOS", "Hold A and speak to OpenClaw.")
     while True:
         M5.update()
-        if transport.name == "Wi-Fi":
+        if transport.name in ("Wi-Fi", "BLE"):
             # Drain canceled or late replies and keep the connection live between turns.
             for _ in transport.lines(0):
                 pass
@@ -362,9 +539,53 @@ def wifi(config):
         sleep_ms(2000)
 
 
+def ble(config):
+    try:
+        transport = BleTransport(config)
+    except (ImportError, OSError, ValueError):
+        screen("BLE", "Bluetooth LE unavailable")
+        return
+    try:
+        while True:
+            screen("BLE", "Waiting for " + config["name"])
+            transport.wait_for_central()
+            try:
+                transport.authenticate()
+                screen("BLE", "Connected to PhysicalOS", "Hold A to speak")
+                turns(transport)
+            except Disconnected:
+                pass
+            finally:
+                transport.disconnect()
+    finally:
+        transport.radio.active(False)
+
+
 def main():
     M5.begin()
     Lcd.setRotation(1)
+    try:
+        source = open(BLE_CONFIG)
+    except OSError as error:
+        if error.args[0] != 2:  # ENOENT
+            screen("BLE", "Cannot open BLE settings")
+            return
+    else:
+        try:
+            with source:
+                config = json.load(source)
+            name, token = config["name"], config["token"]
+            alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+            if (not isinstance(name, str) or not 1 <= len(name) <= 29
+                    or not all(char in alphabet + " " for char in name)
+                    or not isinstance(token, str) or not 32 <= len(token) <= 64
+                    or not all(char in alphabet for char in token)):
+                raise ValueError()
+        except (OSError, ValueError, KeyError, TypeError):
+            screen("BLE", "Invalid BLE settings")
+            return
+        ble(config)
+        return
     try:
         source = open("/flash/physicalos_wifi.json")
     except OSError as error:
