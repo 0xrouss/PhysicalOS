@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from .capability_schema import validate_instance
-from .models import BUILTIN_CAPABILITIES, CLEAR, INFERENCE, INFERENCE_RESULTS, PROMPT, DeviceResult, ImageMetadata, Session, View, display_result
+from .models import BUILTIN_CAPABILITIES, CLEAR, INFERENCE, INFERENCE_RESULTS, PREVIEW, PROMPT, PreviewResult, DeviceResult, ImageMetadata, Session, View, display_result
 from .registry import Registry, resources
 from .storage import CAMERA, Problem, Settings, Storage, new_id, packed, utc_now
 
@@ -270,6 +270,8 @@ class Operations:
                         display_result.validate_python(result)
                     elif capability in INFERENCE:
                         result = INFERENCE_RESULTS[capability].model_validate(result).model_dump(mode="json")
+                    elif capability == PREVIEW:
+                        result = PreviewResult.model_validate(result).model_dump(mode="json")
                     elif capability in BUILTIN_CAPABILITIES:
                         typed = display_result.validate_python(result)
                         payload["result"] = typed.model_dump(mode="json")
@@ -292,7 +294,7 @@ class Operations:
                 return response
             if capability == CAMERA:
                 raise Problem("NO_VALID_EVIDENCE", "Complete a capture by uploading its JPEG", status=422)
-            if capability not in BUILTIN_CAPABILITIES or capability in INFERENCE:
+            if capability not in BUILTIN_CAPABILITIES or capability in INFERENCE or capability == PREVIEW:
                 device = self.registry.device(device_id)
                 if capability not in BUILTIN_CAPABILITIES:
                     cap = next(c for c in device["capabilities"] if c["name"] == capability)

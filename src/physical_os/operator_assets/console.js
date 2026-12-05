@@ -20,7 +20,7 @@
     };
     const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 4, capabilities: 5 };
     const TITLES = {
-        'vision.capture.v1': 'Capture photo', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text',
+        'vision.capture.v1': 'Capture photo', 'vision.preview.v1': 'Live view', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text',
         'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask a person',
         'arm.state.v1': 'Read joints', 'arm.move_joints.v1': 'Set joint angles', 'arm.home.v1': 'Return home',
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
@@ -445,9 +445,16 @@
                     type: 'button', class: `cap ${cap.health}`,
                     title: cap.properties?.description ? `${cap.name} · ${cap.properties.description}` : cap.name,
                     disabled: device.status !== 'online' || cap.health !== 'ready' || device.virtual,
-                    onclick: () => openAction(byId(id) || device, (byId(id) || device).capabilities.find(c => c.name === cap.name) || cap),
-                }, capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared tech' }, 'declared') : null)));
+                    onclick: () => cap.name === 'vision.preview.v1' ? toggleLive(byId(id) || device)
+                        : openAction(byId(id) || device, (byId(id) || device).capabilities.find(c => c.name === cap.name) || cap),
+                    'data-live': cap.name === 'vision.preview.v1' ? id : undefined,
+                }, cap.name === 'vision.preview.v1' ? 'Live' : capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared tech' }, 'declared') : null)));
             }
+            node.caps.querySelectorAll('[data-live]').forEach(button => {
+                const on = live?.deviceId === id;
+                button.classList.toggle('live-on', on);
+                button.textContent = on ? '■ Stop live' : '● Live';
+            });
             return node;
         });
         if (!list.length) list.push(el('div', { class: 'empty' }, S.profile === 'physical'
@@ -533,6 +540,7 @@
                 const v = op.validation || {};
                 return v.accepted ? `${args.target_view} view verified · marker ${v.matched_marker}` : `${args.target_view} · not accepted (${(v.reason || 'unverified').replace(/_/g, ' ')})`;
             }
+            case 'vision.preview.v1': return r.streaming ? `Streaming up to ${r.seconds} s` : `Live for ${args.seconds ?? 60} s`;
             case 'vision.detect.v1':
                 return r.boxes ? `${r.boxes.length} object${r.boxes.length === 1 ? '' : 's'}: ${r.boxes.slice(0, 3).map(b => `${b.label} ${Math.round(b.score * 100)}%`).join(', ')}` : `on ${args.source}`;
             case 'vision.ocr.v1':
@@ -786,6 +794,7 @@
         const latest = S.operations.find(op => op.capability !== 'ui.prompt.v1' || op.requested_by !== 'system');
         const latestVisual = S.operations.find(op => visual(op) && op.state === 'succeeded');
         const tabs = [['latest', 'Latest'], ['photo', 'Last photo'], ...arms.map(d => [`arm:${d.device_id}`, arms.length === 1 ? 'Arm' : deviceShort(d.device_id)])];
+        if (live) tabs.unshift(['live', 'Live']);
         if (selected) tabs.push(['op', 'Selected']);
         if (!tabs.some(([k]) => k === tab)) tab = 'latest';
         const tabsKey = JSON.stringify([tabs, tab]);
@@ -803,6 +812,10 @@
         else if (latest?.capability.startsWith('arm.')) armId = latest.device_id;
         else target = latest;
         const box = $('#spotlight');
+        if (tab === 'live' && live) {
+            if (spotKey !== 'live') { box.replaceChildren(live.node); spotKey = 'live'; }
+            return;
+        }
         if (armId) {
             const key = `arm:${armId}`;
             let view = armViews.get(armId);
@@ -821,6 +834,115 @@
         if (key === spotKey) return;
         spotKey = key;
         box.replaceChildren(shot(target));
+    }
+
+    // ---------- live view ----------
+    // vision.preview.v1 makes the camera push JPEG frames to the server; the console reads the latest one
+    // through the operator API (loopback + token) about eight times a second while Live is on.
+    let live = null;
+    function liveNode(device) {
+        const canvas = el('canvas', { role: 'img', 'aria-label': `Live view from ${deviceShort(device.device_id)}` });
+        const status = el('span', { class: 'state running' }, 'Starting…');
+        const boxes = el('input', { type: 'checkbox', id: 'live-boxes' });
+        const node = el('article', { class: 'shot live' },
+            el('div', { class: 'shot-head' },
+                el('div', {}, el('h3', {}, 'Live view'), el('div', { class: 'by' }, deviceShort(device.device_id), tech(` · ${device.device_id}`))),
+                el('div', { class: 'when' }, status)),
+            el('div', { class: 'frame' }, canvas),
+            el('div', { class: 'shot-foot' }, el('label', { class: 'live-boxes', for: 'live-boxes' }, boxes, ' Draw detected objects (runs Detect objects every few seconds)')));
+        return { node, canvas, status, boxes };
+    }
+    async function startPreview(state) {
+        state.invokedAt = Date.now();
+        try {
+            await api('/api/operator/invoke', { device_id: state.deviceId, capability: 'vision.preview.v1', arguments: { seconds: 60 }, idempotency_key: `console-live-${crypto.randomUUID()}` });
+        } catch (error) {
+            if (error.code !== 'DEVICE_BUSY') state.status.textContent = `Could not start: ${error.message}`;
+        }
+    }
+    async function detectForLive(state) {
+        const device = byId(state.deviceId);
+        if (!state.boxes.checked || state.detecting || !device?.capabilities.some(c => c.name === 'vision.detect.v1' && c.health === 'ready')) return;
+        if (Date.now() - (state.detectedAt || 0) < 4000) return;
+        state.detecting = true;
+        try {
+            const queued = await api('/api/operator/invoke', { device_id: state.deviceId, capability: 'vision.detect.v1', arguments: { source: 'frame' }, idempotency_key: `console-live-detect-${crypto.randomUUID()}` });
+            for (let i = 0; i < 40 && live === state; i++) {
+                await new Promise(r => setTimeout(r, 250));
+                const op = S.operations.find(o => o.operation_id === queued.operation_id);
+                if (op && !['accepted', 'running'].includes(op.state)) {
+                    const r = inner(op);
+                    if (op.state === 'succeeded' && r?.boxes) state.detection = { ...r, at: Date.now() };
+                    break;
+                }
+            }
+        } catch (error) { /* camera busy: try again on the next round */ }
+        state.detectedAt = Date.now();
+        state.detecting = false;
+    }
+    function drawLive(state, bitmap) {
+        const { canvas } = state;
+        if (canvas.width !== bitmap.width * 2) { canvas.width = bitmap.width * 2; canvas.height = bitmap.height * 2; }
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const d = state.detection;
+        if (state.boxes.checked && d && Date.now() - d.at < 8000) {
+            const sx = canvas.width / (d.width || bitmap.width), sy = canvas.height / (d.height || bitmap.height);
+            const font = Math.round(canvas.width / 34);
+            ctx.font = `700 ${font}px Inter, ui-sans-serif, system-ui, sans-serif`;
+            ctx.textBaseline = 'middle';
+            d.boxes.forEach(b => {
+                ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 7; ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
+                ctx.strokeStyle = '#6bf0a8'; ctx.lineWidth = 3.5; ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
+                const text = `${words(b.label)} ${Math.round(b.score * 100)}%`;
+                const w = ctx.measureText(text).width + font * 0.6, h = font * 1.3, top = Math.max(0, b.y * sy - h);
+                ctx.fillStyle = '#6bf0a8'; ctx.fillRect(b.x * sx, top, w, h);
+                ctx.fillStyle = '#04140c'; ctx.fillText(text, b.x * sx + font * 0.3, top + h / 2 + 1);
+            });
+        }
+    }
+    async function liveLoop(state) {
+        let shown = 0, lastSeq = null, lastFrameAt = 0;
+        const times = [];
+        while (live === state) {
+            const started = Date.now();
+            try {
+                const response = await fetch(`/api/operator/preview/${encodeURIComponent(state.deviceId)}`, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+                if (response.ok) {
+                    const seq = response.headers.get('X-Frame-Seq');
+                    const blob = await response.blob();
+                    if (seq !== lastSeq && live === state) {
+                        lastSeq = seq; lastFrameAt = Date.now(); shown++;
+                        times.push(lastFrameAt); while (times.length && lastFrameAt - times[0] > 2000) times.shift();
+                        const bitmap = await createImageBitmap(blob);
+                        drawLive(state, bitmap);
+                        bitmap.close();
+                        state.status.textContent = `● ${(times.length / 2).toFixed(1)} fps`;
+                    }
+                } else if (Date.now() - lastFrameAt > 3000) {
+                    state.status.textContent = shown ? 'Reconnecting…' : 'Waiting for the camera…';
+                }
+            } catch (error) { /* transient: the next round retries */ }
+            // The camera streams for 60 s per request: renew before it ends, or at once if frames stopped.
+            const stalled = Date.now() - Math.max(lastFrameAt, state.invokedAt) > 5000;
+            if (Date.now() - state.invokedAt > 50000 || stalled) startPreview(state);
+            detectForLive(state);
+            await new Promise(r => setTimeout(r, Math.max(30, 120 - (Date.now() - started))));
+        }
+    }
+    function toggleLive(device) {
+        if (live?.deviceId === device.device_id) {
+            live = null;
+            if (tab === 'live') tab = 'latest';
+            render();
+            return;
+        }
+        const node = liveNode(device);
+        live = { deviceId: device.device_id, ...node };
+        tab = 'live'; selected = null; spotKey = '';
+        startPreview(live);
+        liveLoop(live);
+        render();
     }
 
     function shot(op) {

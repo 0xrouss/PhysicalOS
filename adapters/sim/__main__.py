@@ -21,7 +21,7 @@ from physical_os.app import create_app
 from physical_os.device_api import SIMULATORS
 from physical_os.markers import render_view_image
 from physical_os.missions import fixture_for
-from physical_os.models import DETECT, INFERENCE, OCR, Registration
+from physical_os.models import DETECT, INFERENCE, OCR, PREVIEW, Registration
 from physical_os.storage import CAMERA, SCREEN, Settings, port_in_use
 
 
@@ -51,7 +51,7 @@ def arm_actuator():
         return None, f"Seeed DM simulator unavailable: {error}"
 
 
-DEVICES = {"pinecone-01": (CAMERA, *INFERENCE), "pinecone-02": (CAMERA, *INFERENCE), "stick-01": tuple(SCREEN)}
+DEVICES = {"pinecone-01": (CAMERA, PREVIEW, *INFERENCE), "pinecone-02": (CAMERA, PREVIEW, *INFERENCE), "stick-01": tuple(SCREEN)}
 HARDWARE = {"pinecone": ("PineaCam", "network", "359f", "2200"), "stick": ("M5Stack StickS3", "serial", "303a", "1001"),
             "rebot": ("Seeed reBot Arm B601-DM", "usb", "0c72", "000c")}
 EXAMPLES = {
@@ -104,6 +104,7 @@ class Device:
         self.session = None
         self.prompt = None
         self.frame = 0
+        self.preview_until = 0.0
 
     def output(self, message):
         print(f"SIMULATED {self.name}: {message}", flush=True)
@@ -205,6 +206,21 @@ class Device:
                     self.output(error)
                 await asyncio.sleep(poll_interval)
 
+    async def stream(self, session):
+        """Push the fixture photo at 5 fps until the window ends or the console stops watching."""
+        headers = {"X-Boot-Id": session["boot_id"], "X-Connection-Epoch": str(session["connection_epoch"]),
+                   "Content-Type": "image/jpeg"}
+        started = monotonic()
+        try:
+            while monotonic() < self.preview_until and self.session is session:
+                response = await self.client.post(self.path + "/preview", content=self.images[self.view], headers=headers)
+                if response.is_error or (not response.json()["watching"] and monotonic() - started > 5):
+                    break
+                await asyncio.sleep(0.2)
+        except httpx.RequestError:
+            pass
+        self.preview_until = 0.0
+
     async def execute(self, command, session):
         path = f"{self.path}/operations/{command['operation_id']}"
         await self.post(path + "/ack", json=session)
@@ -218,6 +234,13 @@ class Device:
                 "metadata": (None, json.dumps(metadata), "application/json"),
                 "image": ("simulated.jpg", self.images[self.view], "image/jpeg"),
             })
+            return
+        if capability == PREVIEW:
+            already = monotonic() < self.preview_until
+            self.preview_until = monotonic() + args.get("seconds", 60)
+            await self.post(path + "/result", json={**session, "result": {"streaming": True, "seconds": args.get("seconds", 60), "fps": 5}})
+            if not already:
+                asyncio.create_task(self.stream(session))
             return
         if capability in INFERENCE_EXAMPLES:
             if args["source"] == "evidence":

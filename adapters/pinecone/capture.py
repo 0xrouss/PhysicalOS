@@ -42,6 +42,33 @@ def capture(output):
         raise RuntimeError("MaixPy could not decode the generated 640x480 JPEG")
 
 
+def stream(fps):
+    """Live view: length-prefixed JPEG frames on stdout until the adapter closes the pipe."""
+    from maix import camera
+    from time import monotonic
+
+    out = sys.stdout.buffer
+    cam = camera.Camera(WIDTH, HEIGHT)
+    try:
+        for _ in range(5):
+            cam.read(block_ms=3000)
+        period = 1 / fps
+        while True:
+            started = monotonic()
+            frame = cam.read(block_ms=3000)
+            if frame is None:
+                raise RuntimeError("MaixPy stopped returning frames")
+            jpeg = bytes(frame.to_jpeg(80).to_bytes())
+            try:
+                out.write(len(jpeg).to_bytes(4, "big") + jpeg)
+                out.flush()
+            except BrokenPipeError:
+                return
+            sleep(max(0.0, period - (monotonic() - started)))
+    finally:
+        cam.close()
+
+
 def diagnose():
     from importlib.metadata import PackageNotFoundError, version
 
@@ -109,6 +136,9 @@ def diagnose():
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "--stream":
+            stream(float(sys.argv[2]))
+            sys.exit(0)
         if sys.argv[1] == "--diagnose":
             diagnose()
         capture(Path(sys.argv[-1]))

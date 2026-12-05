@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event
+from threading import Event, Lock, Thread
 from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
@@ -26,6 +26,8 @@ from local_vision import DETECT, OCR, VisionError, VisionWorker
 from manifest import LOCAL_TOOLS
 
 CAPABILITY = "vision.capture.v1"
+PREVIEW = "vision.preview.v1"
+PREVIEW_FPS = 8
 CAPTURE_SCRIPT = Path(__file__).resolve().with_name("capture.py")
 LOG = logging.getLogger("pinecone")
 
@@ -68,6 +70,18 @@ class DeviceAPI:
             return result
         except ValueError as exc:
             raise RequestFailed(type(exc).__name__, transient=True) from None
+
+    def post_frame(self, path, session, jpeg):
+        """Send one live-view frame; True while the console is still watching."""
+        request = Request(self.url + path + "/preview", jpeg, method="POST", headers={
+            "Content-Type": "image/jpeg", "X-Boot-Id": session["boot_id"],
+            "X-Connection-Epoch": str(session["connection_epoch"]),
+        })
+        raw = self.request(request, 4096, timeout=2)
+        try:
+            return bool(json.loads(raw).get("watching"))
+        except (ValueError, AttributeError):
+            return False
 
     def input_image(self, path, session, timeout):
         request = Request(self.url + path + "/input-image", headers={
@@ -125,6 +139,110 @@ def capture_jpeg(fixture, timeout):
         return output.read_bytes()
 
 
+class Preview:
+    """Live view for the console: one long-lived camera process, frames pushed to the server.
+
+    While it runs it owns the camera, so captures and frame inference use its latest frame
+    instead of opening the camera again.
+    """
+
+    def __init__(self, api, path, fixture):
+        self.api, self.path, self.fixture = api, path, fixture
+        self.lock = Lock()
+        self.until = 0.0
+        self.session = None
+        self.process = None
+        self.latest = None
+        self.latest_at = 0.0
+        self.thread = None
+
+    def active(self):
+        return self.thread is not None and self.thread.is_alive()
+
+    def start(self, session, seconds):
+        with self.lock:
+            self.until = monotonic() + seconds
+            self.session = session
+            if self.active():
+                return
+            self.latest, self.latest_at = None, 0.0
+            self.thread = Thread(target=self.run, name="preview", daemon=True)
+            self.thread.start()
+
+    def stop(self):
+        with self.lock:
+            self.until = 0.0
+
+    def frame(self, max_age=1.0):
+        """The newest streamed JPEG when it is fresh enough to stand in for a new capture."""
+        latest, at = self.latest, self.latest_at
+        return latest if latest is not None and monotonic() - at <= max_age else None
+
+    def wait_frame(self, timeout):
+        deadline = monotonic() + timeout
+        while monotonic() < deadline and self.active():
+            jpeg = self.frame()
+            if jpeg is not None:
+                return jpeg
+            Event().wait(0.05)
+        return None
+
+    def frames(self):
+        if self.fixture:
+            jpeg = self.fixture.read_bytes()
+            while True:
+                yield jpeg
+                Event().wait(1 / PREVIEW_FPS)
+        self.process = subprocess.Popen([sys.executable, str(CAPTURE_SCRIPT), "--stream", str(PREVIEW_FPS)],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        stream = self.process.stdout
+        while True:
+            header = stream.read(4)
+            if len(header) < 4:
+                raise RuntimeError("Camera stream ended")
+            size = int.from_bytes(header, "big")
+            if not 4 < size <= MAX_JPEG_BYTES:
+                raise RuntimeError("Camera stream sent an invalid frame")
+            jpeg = stream.read(size)
+            if len(jpeg) < size:
+                raise RuntimeError("Camera stream ended")
+            yield jpeg
+
+    def run(self):
+        started = monotonic()
+        sent = 0
+        try:
+            for jpeg in self.frames():
+                self.latest, self.latest_at = jpeg, monotonic()
+                if monotonic() >= self.until:
+                    break
+                try:
+                    watching = self.api.post_frame(self.path, self.session, jpeg)
+                except RequestFailed as exc:
+                    if not exc.transient:
+                        LOG.warning("preview frame rejected (%s); stopping live view", exc)
+                        break
+                    continue
+                sent += 1
+                # Give the console a moment to open the view, then stop once nobody watches.
+                if not watching and monotonic() - started > 5:
+                    break
+        except (OSError, RuntimeError, ValueError) as exc:
+            LOG.warning("live view stopped (%s)", exc)
+        finally:
+            if self.process is not None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+                self.process.stdout.close()
+                self.process = None
+            self.latest = None
+            LOG.info("live view ended after %s frames in %.1f s", sent, monotonic() - started)
+
+
 class Adapter:
     def __init__(self, api, device_id, label, fixture, stop, inference=(DETECT, OCR)):
         self.api = api
@@ -137,7 +255,9 @@ class Adapter:
         self.ready = False
         self.inference = () if fixture else inference
         self.inference_ready = set()
+        self.live = True
         self.vision = VisionWorker()
+        self.preview = Preview(api, self.path, fixture)
         self.frame_seq = 0
         self.recent = OrderedDict()
         self.session = None
@@ -152,6 +272,9 @@ class Adapter:
                 "output_mime_types": ["image/jpeg"],
             },
         }, *(
+            [{"name": PREVIEW, "health": "ready" if self.ready else "unavailable",
+              "properties": {"fps": PREVIEW_FPS, "max_width": WIDTH, "max_height": HEIGHT}}] if self.live else []
+        ), *(
             {"name": name, "health": "ready" if name in self.inference_ready else "unavailable",
              "properties": LOCAL_TOOLS[name]["properties"]}
             for name in self.inference
@@ -166,6 +289,11 @@ class Adapter:
         try:
             response = self.api.post("/v1/devices/register", payload)
         except RequestFailed as exc:
+            if exc.code == "UNSUPPORTED_CAPABILITY" and self.live:
+                # An older server does not know the live view: keep capture and inference.
+                LOG.warning("Server does not accept %s; registering without the live view", PREVIEW)
+                self.live = False
+                return self.register()
             if exc.code != "UNSUPPORTED_CAPABILITY" or not self.inference:
                 raise
             LOG.warning("Server identity does not allow the configured inference capabilities; registering capture only")
@@ -236,10 +364,16 @@ class Adapter:
             return
 
         capability = command["capability"]
+        if capability == PREVIEW:
+            seconds = command["arguments"].get("seconds", 60)
+            self.preview.start(session, seconds)
+            self.repeat_post(path + "/result", {**session, "result": {
+                "streaming": True, "seconds": seconds, "fps": PREVIEW_FPS}}, ended)
+            return
         if capability != CAPABILITY:
             try:
                 if command["arguments"]["source"] == "frame":
-                    jpeg = capture_jpeg(self.fixture, timeout=min(10, remaining))
+                    jpeg = self.camera_frame(min(10, remaining))
                 else:
                     jpeg = self.api.input_image(path, session, remaining)
                 remaining = deadline - monotonic()
@@ -259,7 +393,7 @@ class Adapter:
             return
 
         try:
-            jpeg = capture_jpeg(self.fixture, timeout=min(10, remaining))
+            jpeg = self.camera_frame(min(10, remaining))
         except Exception as exc:
             self.ready = False
             LOG.warning("capture %s failed (%s)", operation_id, type(exc).__name__)
@@ -281,6 +415,17 @@ class Adapter:
             LOG.info("uploaded operation=%s frame_seq=%s evidence=%s", operation_id,
                      self.frame_seq, result.get("evidence_id"))
 
+    def camera_frame(self, timeout):
+        """A fresh JPEG: from the live view when it owns the camera, otherwise a one-shot capture."""
+        if self.preview.active():
+            jpeg = self.preview.wait_frame(min(timeout, 3))
+            if jpeg is not None:
+                return jpeg
+            # The stream died between frames; wait for it to release the camera.
+            self.preview.stop()
+            self.preview.thread.join(timeout=3)
+        return capture_jpeg(self.fixture, timeout=timeout)
+
     def accept(self, command):
         if not isinstance(command, dict):
             return False
@@ -291,7 +436,7 @@ class Adapter:
                 command.get("device_id") != self.device_id or
                 command.get("boot_id") != self.boot_id or
                 command.get("connection_epoch") != self.session["connection_epoch"] or
-                command.get("capability") not in (CAPABILITY, *self.inference) or type(timeout) is not int or timeout < 1):
+                command.get("capability") not in (CAPABILITY, PREVIEW, *self.inference) or type(timeout) is not int or timeout < 1):
             if command is not None:
                 LOG.warning("discarding incompatible command")
             return False
@@ -389,6 +534,9 @@ def main():
     except ValueError as exc:
         parser.exit(1, f"{exc}\n")
     finally:
+        adapter.preview.stop()
+        if adapter.preview.active():
+            adapter.preview.thread.join(timeout=3)
         adapter.vision.close()
 
 

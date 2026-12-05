@@ -435,3 +435,6 @@ body:not(.detail) .tech { display: none !important; }
     .view .label { font-size: .8rem; }
     .top-right { flex-wrap: wrap; }
 }
+
+.cap.live-on { border-color: var(--offline); color: var(--offline); }
+.live-boxes { display: flex; gap: .5rem; align-items: center; color: var(--text-2); font-size: .95rem; cursor: pointer; }

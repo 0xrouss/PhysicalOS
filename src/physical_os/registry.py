@@ -4,13 +4,16 @@ from collections.abc import Callable
 from time import monotonic
 
 from .capability_schema import check_schema
-from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, INFERENCE, INFERENCE_RESULTS, Heartbeat, ListInput, Register, Session
+from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, INFERENCE, PREVIEW, INFERENCE_RESULTS, Heartbeat, ListInput, Register, Session
 from .storage import CAMERA, SCREEN, Problem, Settings, Storage, packed, utc_now
 
 
 def resources(capability: str, arguments: dict) -> set[str]:
     if capability == CAMERA:
         return {"camera"}
+    if capability == PREVIEW:
+        # The camera adapter serves captures from the live stream, so a preview never blocks a photo.
+        return {"preview"}
     if capability in SCREEN:
         return {"display"}
     if capability in INFERENCE:
@@ -53,7 +56,11 @@ class Registry:
 
     @staticmethod
     def _check_capabilities(names: set, allowed) -> None:
-        if not names <= set(allowed):
+        allowed = set(allowed)
+        if CAMERA in allowed:
+            # Any identity allowed to take photos may also show them live in the console.
+            allowed.add(PREVIEW)
+        if not names <= allowed:
             raise Problem("UNSUPPORTED_CAPABILITY", "Capability is outside this device's registration", status=422)
 
     def register(self, raw: Register, identity: dict) -> dict:

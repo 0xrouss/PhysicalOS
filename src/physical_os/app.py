@@ -13,6 +13,7 @@ from .console import ConsoleState
 from .mcp_server import build_mcp
 from .missions import Missions
 from .operations import Operations
+from .preview import Previews
 from .registry import Registry
 from .storage import Problem, Settings, Storage
 from .voice_api import VoiceInbox
@@ -27,6 +28,7 @@ class Runtime:
     missions: Missions
     console: ConsoleState = field(default_factory=ConsoleState)
     voice_inbox: VoiceInbox = field(default_factory=VoiceInbox)
+    previews: Previews = field(default_factory=Previews)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
