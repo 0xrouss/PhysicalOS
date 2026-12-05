@@ -27,7 +27,7 @@ Frase de una línea: *«PhysicalOS le da a un agente un cuerpo físico modular: 
 
 **Si una PineaCam no enumera** (no aparece la interfaz `enX` ni la banda de plug and play): apagadla y encendedla **con el cable de datos puesto**. Así se restauró la enumeración USB en la prueba física, y discovery abre una época nueva con el mismo ID. Si sigue sin aparecer, cambiad el cable antes que el puerto.
 
-**StickS3 para voz.** El puente de voz usa el USB serie del Stick. Para que discovery no compita por ese puerto, no emparejéis el Stick en `discovery/.env`: dejad `stick-01` fuera de `DISCOVERY_DEVICE_IDS` durante la demo. Las aprobaciones se hacen en la consola (`operator-ui`). Cargad el script de voz una vez:
+**StickS3 para voz.** El puente de voz usa el USB serie del Stick. Para que discovery no compita por ese puerto, no emparejéis el Stick en `discovery/.env`: dejad `stick-01` fuera de `DISCOVERY_DEVICE_IDS` durante la demo. Las aprobaciones se hacen en la consola (`operator-ui`). `./scripts/preflight.sh` copia `physicalos_voice.py` al Stick si falta o no coincide con el del repo, y lo verifica por sha256; hacedlo con el puente de voz parado. A mano:
 
 ```sh
 PORT=/dev/cu.usbmodem101   # el que enumere
@@ -83,7 +83,7 @@ uv run --env-file .env python -m adapters.voice --profile physical --openclaw-wa
 
 ## Checklist física
 
-Haced este repaso antes de cada ensayo y 10 minutos antes de subir. Empezad por `./scripts/preflight.sh` (o `uv run physical-os preflight`), con las variables `OPENCLAW_*` y `PHYSICAL_OS_MCP_*` exportadas: en unos segundos comprueba sin mover hardware un único servidor en el puerto, consola, tokens, MCP, dispositivos reales y simulados, misión abierta, servicio de discovery, OpenClaw y su Gateway, ModelBest, plan B, audio y que el StickS3 tiene el `physicalos_voice.py` del repo. Cada `FALLO` o `AVISO` dice qué hacer. Termina con `LISTO` o `NO LISTO`. Los tiempos con cifra se midieron en ensayos. Los marcados «medir» todavía no tienen medición: anotadlos en el primer ensayo.
+Haced este repaso antes de cada ensayo y 10 minutos antes de subir. Empezad por `./scripts/preflight.sh` (o `uv run physical-os preflight`), con las variables `OPENCLAW_*` y `PHYSICAL_OS_MCP_*` exportadas: en unos segundos comprueba sin mover hardware un único servidor en el puerto, consola, tokens, MCP, dispositivos reales y simulados, misión abierta, servicio de discovery, OpenClaw y su Gateway, ModelBest, plan B, audio y que el StickS3 tiene el `physicalos_voice.py` del repo (si no, lo copia; `--no-stick-copy` sólo lo comprueba). Cada `FALLO` o `AVISO` dice qué hacer. Termina con `LISTO` o `NO LISTO`. Los tiempos con cifra se midieron en ensayos. Los marcados «medir» todavía no tienen medición: anotadlos en el primer ensayo.
 
 | Dispositivo | Comando o acción | Qué debe verse | Tiempo |
 | --- | --- | --- | --- |
@@ -121,13 +121,13 @@ Una persona habla y otra opera. Usad frases cortas en un solo idioma. El guion e
 | --- | --- | --- | --- |
 | 0:00–0:20 | «Los agentes de IA viven atrapados en una pantalla. Hoy le damos a OpenClaw un cuerpo.» | Brazo, PineaCam 1 y Stick conectados | *Body* con los dispositivos online |
 | 0:20–0:50 | Se enchufa la **PineaCam 2**. «Nadie ha escrito código para este momento.» | La cámara se identifica, se despliega su adaptador y pasa su autoprueba JPEG | Banda *Connected → … → Capabilities*; aparece `pinecone-02` |
-| 0:50–1:10 | Al Stick, manteniendo A: **«¿Qué hardware tengo?»** | El altavoz dice «Vale, un momento» y luego la respuesta | *Voice*: transcripción y respuesta; OpenClaw usó `physical_list` |
+| 0:50–1:10 | Al Stick, manteniendo A: **«¿Qué hardware tengo?»** | El altavoz dice «Vale, un momento» y luego la respuesta | *Voice*: transcripción y respuesta (pulsad *Details* o la tecla D para ver capacidades, IDs y tiempos) |
 | 1:10–1:30 | **«¿Qué ves?»** | La PineaCam captura y detecta en la placa | *Spotlight*: foto con cajas; *Actions*: `vision.detect.v1` |
 | 1:30–2:00 | **«Mueve el brazo a la izquierda»**, después **«Abre la pinza»** (sólo si la pinza pasó la revisión) | El brazo se desplaza 1 cm; la pinza abre | El URDF se anima en directo; `arm.nudge.v1` y `arm.gripper.v1` en *Actions* |
 | 2:00–2:20 | Se desenchufa la **PineaCam 1**. Cuando la consola la marque offline, al Stick: **«Haz una foto»** | La foto la hace la cámara que queda | La banda se pone en rojo; `pinecone-01` pasa a offline (unos 8 s; el puente refresca el inventario cada 10 s) y la operación sale en `pinecone-02` |
 | 2:20–2:30 | «Hardware: cámaras, Stick y brazo de Seeed. Software: MCP, discovery y dos skills de OpenClaw, con MiniCPM de ModelBest. Open source.» | — | — |
 
-La voz entiende inventario, foto («haz una foto»), escena («¿qué ves?»), desplazamientos del brazo en seis direcciones y abrir la pinza. Las poses con nombre («saluda», «señala»), el cierre de pinza y el agarre se lanzan con los botones del panel del brazo. Si queréis un gesto, el operador pulsa *Named pose* mientras quien habla lo anuncia.
+La voz entiende inventario, foto («haz una foto»), escena («¿qué ves?»), desplazamientos de 1 cm en seis direcciones («sube el brazo», «mueve el brazo a la izquierda»), abrir y cerrar la pinza, volver a la posición inicial, «¿dónde está la herramienta?» y los gestos de la biblioteca: «saluda», «señala la cámara», «asiente», «niega», «estírate», «mira la mesa», «coge la pieza», «déjala en la caja». OpenClaw también recibe el resto de capacidades que declaran los dispositivos, con su esquema, salvo grabar, reproducir, calibrar y los movimientos absolutos. «Para» o «para el brazo» lanza `arm.stop.v1` en menos de un segundo sin pasar por el modelo; mientras el Stick espera el resultado de otro turno no escucha, así que para un STOP inmediato usad *Safety → STOP* en la consola. Los gestos tardan 6–11 s hasta la respuesta.
 
 ## Momento estrella: hardware desconocido
 

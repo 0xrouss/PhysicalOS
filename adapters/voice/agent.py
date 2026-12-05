@@ -82,6 +82,10 @@ class PhysicalError(ToolError):
 VOICE_GOAL = "Voice turn: "
 
 
+class NoAction(Exception):
+    """OpenClaw finished an action turn without invoking a capability."""
+
+
 async def call(session, name, **arguments):
     result = await session.call_tool(name, arguments)
     body = result.structured_content or {}
@@ -174,19 +178,43 @@ def gesture_options(devices):
     return options
 
 
+DIRECTION_WORDS = (
+    (r"izquierda|\bleft\b", "left"), (r"derecha|\bright\b", "right"), (r"arriba|\bsube|\bup\b", "up"),
+    (r"abajo|\bbaja|\bdown\b", "down"), (r"adelante|delante|forward", "forward"), (r"atras|\bback\b", "back"),
+)
+# Voice must not start these: they need the unpowered arm, a person at the mark or absolute targets.
+VOICE_EXCLUDED = {"arm.record.v1", "arm.replay.v1", "arm.gesture_calibrate.v1", "arm.move_joints.v1",
+                  "arm.move_pose.v1", "arm.move_to.v1"}
+
+
+def is_stop(text):
+    words = normalized(text)
+    return bool(re.search(r"^\W*(?:para|parate|detente|stop|alto)(?:\s+(?:el\s+brazo|the\s+arm|ya|now))?\W*$", words)
+                or re.search(r"\bpara el brazo\b|\bdetente\b|\bstop the arm\b", words))
+
+
 def offline_choice(text, devices):
     """Recognize the fixed demo prompts using the live provider declarations."""
     if gesture := gesture_choice(text, devices):
         return gesture
     words = normalized(text)
-    if re.search(r"foto|photo|picture", words):
+    direction = next((value for pattern, value in DIRECTION_WORDS if re.search(pattern, words)), None)
+    if is_stop(text):
+        name, arguments = "arm.stop.v1", {}
+    elif re.search(r"foto|photo|picture", words):
         name, arguments = "vision.capture.v1", {"target_view": "front"}
     elif re.search(r"que ves|what do you see", words):
         name, arguments = "vision.detect.v1", {"source": "frame"}
     elif re.search(r"(?:abre|open).*(?:pinza|gripper)", words):
         name, arguments = "arm.gripper.v1", {"action": "open"}
-    elif re.search(r"(?:mueve|mover|move|nudge).*(?:izquierda|left)", words):
-        name, arguments = "arm.nudge.v1", {"direction": "left", "cm": 1}
+    elif re.search(r"(?:cierra|close).*(?:pinza|gripper)", words):
+        name, arguments = "arm.gripper.v1", {"action": "close"}
+    elif re.search(r"posicion inicial|vuelve a (?:casa|inicio)|home position|go home", words):
+        name, arguments = "arm.home.v1", {}
+    elif re.search(r"donde esta (?:la herramienta|el brazo|la pinza)|where is the (?:tool|arm|gripper)", words):
+        name, arguments = "arm.tool_state.v1", {}
+    elif direction and re.search(r"mueve|mover|move|nudge|sube|baja|brazo|arm", words):
+        name, arguments = "arm.nudge.v1", {"direction": direction, "cm": 1}
     else:
         return None
     for device in devices:
@@ -358,6 +386,10 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             "describe the scene (qué ves, what do you see)": ("vision.detect.v1", {"source": "frame"}),
             "move the arm (mueve el brazo a la izquierda)": ("arm.nudge.v1", {"direction": "left", "cm": 1}),
             "open the gripper (abre la pinza)": ("arm.gripper.v1", {"action": "open"}),
+            "close the gripper (cierra la pinza)": ("arm.gripper.v1", {"action": "close"}),
+            "arm back to its home position (vuelve a la posición inicial)": ("arm.home.v1", {}),
+            "where is the arm's tool (dónde está la herramienta)": ("arm.tool_state.v1", {}),
+            "stop the arm now (para, stop)": ("arm.stop.v1", {}),
         }
         options = {
             intent: [
@@ -368,7 +400,7 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             for intent, (name, arguments) in templates.items()
         }
         options.update(gesture_options(devices))
-        declared = declared_options(devices)
+        declared = declared_options(devices, skip={name for name, _ in templates.values()} | {GESTURE})
         if declared:
             options["other device functions (fill arguments from input_schema)"] = declared
         goal = (
@@ -384,17 +416,25 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             "After the tool returns, say a short acknowledgement and stop.\n"
             "Available calls: " + json.dumps(options, separators=(",", ":"))
         )
-    return f"{goal}\nReply in {language}.\nVoice transcript: " + json.dumps(text, ensure_ascii=False)
+        match = offline_choice(text, devices)
+        if match:
+            device = next(d for d in devices if d["device_id"] == match["device_id"])
+            goal += ("\nThe phrase matches this catalog call; use it unless the transcript asks for something else: "
+                     + json.dumps(dict(match, connection_epoch=device["connection_epoch"]), separators=(",", ":")))
+    # MiniCPM5 answered short commands such as "Sube el brazo" with OpenClaw's silent NO_REPLY token.
+    return (f"{goal}\nThe speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
+            f"Reply in {language}.\nVoice transcript: " + json.dumps(text, ensure_ascii=False))
 
 
-def declared_options(devices):
-    """Device-declared capabilities (for example a device learned live) with their contracts."""
+def declared_options(devices, skip=()):
+    """Device-declared capabilities (a device learned live, the arm's other functions) with their contracts."""
     return [
         {"device_id": device["device_id"], "connection_epoch": device["connection_epoch"],
          "capability": cap["name"], "description": (cap.get("properties") or {}).get("description", ""),
          "input_schema": cap.get("input_schema")}
         for device in devices for cap in device["capabilities"]
-        if cap["health"] == "ready" and cap.get("declared_by_device") and not cap["name"].startswith("arm.")
+        if cap["health"] == "ready" and cap.get("declared_by_device") and cap["name"] not in VOICE_EXCLUDED
+        and cap["name"] not in skip
     ]
 
 
@@ -434,6 +474,8 @@ def result_reply(snapshot, language, mode):
         "arm.move_joints.v1": ("Movimiento completado.", "Movement completed."),
         "arm.nudge.v1": ("Movimiento completado.", "Movement completed."),
         "arm.gripper.v1": ("Acción de la pinza completada.", "Gripper action completed."),
+        "arm.home.v1": ("El brazo está en su posición inicial.", "The arm is at its home position."),
+        "arm.stop.v1": ("Brazo detenido.", "Arm stopped."),
         GESTURE: ("Gesto completado.", "Gesture completed."),
     }
     es, en = replies.get(name, ("Acción completada.", "Action completed."))

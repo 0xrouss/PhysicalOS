@@ -43,6 +43,8 @@ def main():
     preflight.add_argument("--port", type=int)
     preflight.add_argument("--token-dir", type=Path, help="directory printed by `physical-os demo`")
     preflight.add_argument("--skip-stick", action="store_true", help="do not open the StickS3 serial port")
+    preflight.add_argument("--no-stick-copy", action="store_true",
+                           help="only check physicalos_voice.py on the StickS3, do not copy it")
     sim = commands.add_parser("sim")
     sim.add_argument("device", choices=list(SIMULATORS))
     availability = sim.add_mutually_exclusive_group()

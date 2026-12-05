@@ -163,9 +163,7 @@ class Bridge:
                 return agent.result_reply(snapshot, language, self.args.profile)
             reply = said[0] if isinstance(said, tuple) else said
             await publish("decision", "No device action", backend="openclaw", agent_reply=str(reply or "")[:300])
-            return agent.localized(
-                language, "No pude confirmar una acción del dispositivo.", "I could not confirm a device action."
-            )
+            raise agent.NoAction(str(reply or ""))
         finally:
             if not running.done():
                 running.cancel()
@@ -181,6 +179,9 @@ class Bridge:
 
     async def choose(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None):
         backend = self.args.agent
+        if agent.is_stop(text):
+            # Safety: stop the arm at once, without waiting for (or depending on) a language model.
+            return await self.decide(text, language, turn_id, publish, metrics, backend="safety")
         fallback = self.fallback_backend() if backend == "openclaw" else None
         if fallback and (getattr(self, "gateway_down", False) or not await agent.model_reachable()):
             # Without the model provider (no Internet at the venue) a turn would hang until the timeout.
@@ -190,6 +191,16 @@ class Bridge:
             return agent.localized(language, "Modo local. ", "Local mode. ") + reply
         try:
             return await self.decide(text, language, turn_id, publish, metrics, on_text, on_confirmed)
+        except agent.NoAction:
+            # MiniCPM5 sometimes answers a clear command without calling the tool (for example with NO_REPLY).
+            # Run the catalog call that matches the phrase; the feed shows backend=catalog.
+            if not agent.discovery(text) and not agent.offline_choice(text, await self.inventory()):
+                return agent.localized(
+                    language, "No pude confirmar una acción del dispositivo.", "I could not confirm a device action.")
+            if metrics is not None:
+                metrics["fallback"] = "openclaw_no_action"
+            return await self.decide(text, language, turn_id, publish, metrics, backend="catalog",
+                                     key=f"voice:{turn_id}:catalog")
         except (agent.ToolError, TimeoutError, OSError) as error:
             if not fallback or isinstance(error, agent.PhysicalError):
                 raise
@@ -211,13 +222,13 @@ class Bridge:
                     prompt = agent.warm_prompt(text, language, self.devices, turn_id)
                     reply = await asyncio.wait_for(self.warm.turn(prompt, metrics, on_text), self.openclaw_timeout())
                     if not reply:
-                        raise agent.ToolError("OpenClaw returned no inventory reply")
+                        raise agent.NoAction("OpenClaw returned no inventory reply")
                 else:
                     reply, tools = await asyncio.wait_for(agent.openclaw(
                         text, language, None, turn_id, self.args.openclaw_agent, profile, self.args.openclaw_local,
                     ), self.openclaw_timeout())
                     if "physical_os__physical_list" not in tools:
-                        raise agent.ToolError("OpenClaw did not confirm a live inventory read")
+                        raise agent.NoAction("OpenClaw did not confirm a live inventory read")
                 await publish("decision", "physical_list", backend=backend)
                 return reply
             devices = await self.inventory()

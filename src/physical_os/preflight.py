@@ -351,29 +351,46 @@ async def check_audio():
     return results
 
 
-async def check_stick():
+async def mpremote(port, *command, timeout=15):
+    return await run("uv", "run", "--with", "mpremote==1.27.0", "mpremote", "connect", port, "resume", *command,
+                     timeout=timeout)
+
+
+async def check_stick(copy=True):
+    """Find the StickS3 among the USB serial ports and make sure it runs the repo's voice script."""
     ports = sorted(glob.glob("/dev/cu.usbmodem*"))
     if not ports:
         return [warn("StickS3", "no hay /dev/cu.usbmodem*", "Conecta el Stick con un cable USB-C de datos.")]
     if STICK_LOCK.exists():
         return [ok("StickS3", f"{', '.join(ports)}; el puente de voz tiene el puerto ({STICK_LOCK})")]
     expected = hashlib.sha256(STICK_SCRIPT.read_bytes()).hexdigest()
-    found = []
-    for port in ports:
-        code, output = await run("uv", "run", "--with", "mpremote==1.27.0", "mpremote", "connect", port, "resume",
-                                 "sha256sum", ":/flash/physicalos_voice.py", timeout=12)
-        if code == 0:
-            found.append((port, expected in output))
-    if not found:
-        return [warn("StickS3", f"{', '.join(ports)} sin el script de voz o sin respuesta",
-                     f"Copia el script: `uv run --with mpremote mpremote connect {ports[0]} resume cp "
-                     "firmware/m5_stick_s3/src/physicalos_voice.py :/flash/physicalos_voice.py`")]
-    port, current = found[0]
-    if not current:
-        return [fail("StickS3", f"{port}: physicalos_voice.py no coincide con el del repo",
-                     f"`uv run --with mpremote mpremote connect {port} resume cp "
-                     "firmware/m5_stick_s3/src/physicalos_voice.py :/flash/physicalos_voice.py`")]
-    return [ok("StickS3", f"{port} con physicalos_voice.py actualizado; usa `--usb {port}`")]
+    command = (f"`uv run --with mpremote mpremote connect <puerto> resume cp "
+               f"{STICK_SCRIPT.relative_to(ROOT)} :/flash/physicalos_voice.py`")
+    try:
+        STICK_LOCK.mkdir()  # the voice bridge uses the same lock for the serial port
+    except FileExistsError:
+        return [ok("StickS3", f"{', '.join(ports)}; el puente de voz tiene el puerto ({STICK_LOCK})")]
+    try:
+        for port in ports:
+            # Only a MicroPython board answers; other serial devices are left untouched.
+            code, output = await mpremote(port, "exec", "import os; print('MPY', os.uname().sysname)", timeout=10)
+            if code != 0 or "MPY" not in output:
+                continue
+            code, output = await mpremote(port, "sha256sum", ":/flash/physicalos_voice.py")
+            if code == 0 and expected in output:
+                return [ok("StickS3", f"{port} con physicalos_voice.py actualizado; usa `--usb {port}`")]
+            if not copy:
+                return [fail("StickS3", f"{port}: physicalos_voice.py falta o no coincide con el del repo", command)]
+            code, output = await mpremote(port, "cp", str(STICK_SCRIPT), ":/flash/physicalos_voice.py", timeout=30)
+            verify, digest = await mpremote(port, "sha256sum", ":/flash/physicalos_voice.py")
+            if code == 0 and verify == 0 and expected in digest:
+                return [ok("StickS3", f"{port}: physicalos_voice.py copiado y verificado; usa `--usb {port}`")]
+            return [fail("StickS3", f"{port}: no se pudo copiar physicalos_voice.py ({output.strip()[-100:]})",
+                         command + " con el puente de voz parado.")]
+    finally:
+        STICK_LOCK.rmdir()
+    return [warn("StickS3", f"{', '.join(ports)}: ningún puerto responde como MicroPython",
+                 "Reconecta el Stick; si sigue, cierra cualquier programa que use el puerto serie.")]
 
 
 async def check_hardware():
@@ -434,7 +451,7 @@ async def preflight(args):
     side = await asyncio.gather(
         check_port(port), check_openclaw(env), check_modelbest(env.get("MODELBEST_API_KEY") or secrets.get("MODELBEST_API_KEY")),
         check_fallback({**secrets, **env}), check_audio(), check_hardware(), check_processes(port),
-        *([] if args.skip_stick else [check_stick()]),
+        *([] if args.skip_stick else [check_stick(copy=not args.no_stick_copy)]),
     )
     server_results, session = await server_task
     results.append(side[0])
