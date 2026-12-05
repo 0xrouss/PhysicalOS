@@ -58,9 +58,18 @@ def test_openclaw_inventory_requires_a_successful_mcp_read(monkeypatch):
         events.append((stage, text, details))
 
     monkeypatch.setattr(agent, "openclaw", openclaw)
-    with pytest.raises(agent.ToolError, match="live inventory read"):
-        asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish))
+    with pytest.raises(agent.NoAction, match="live inventory read"):
+        asyncio.run(bridge.decide("¿Qué hardware tengo?", "es", turn_id, publish))
     assert not events
+
+    # Without that read, the bridge answers from the live inventory instead.
+    async def inventory():
+        return [{"label": "SIMULATED pinecone-01", "capabilities": [{"name": "vision.capture.v1", "health": "ready"}]}]
+
+    monkeypatch.setattr(bridge, "inventory", inventory)
+    assert asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish)) == "pinecone-01 puede hacer fotos."
+    assert events[-1] == ("decision", "physical_list", {"backend": "inventory"})
+    events.clear()
     tool_names.append("physical_os__physical_list")
     assert asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish)) == "Tienes una cámara."
     assert events == [("decision", "physical_list", {"backend": "openclaw"})]
@@ -237,3 +246,62 @@ def test_bridge_reopens_the_mcp_session_after_a_server_restart(monkeypatch):
     with pytest.raises(agent.PhysicalError):
         asyncio.run(bridge.call("physical_execute", refuse=True))
     assert link.resets == ["old"]
+
+
+def test_voice_reaches_declared_arm_functions_and_stops_without_a_model(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+
+    names = ["arm.stop.v1", "arm.gripper.v1", "arm.home.v1", "arm.tool_state.v1", "arm.nudge.v1",
+             "arm.wrist_rotate.v1", "arm.record.v1", "vision.capture.v1"]
+    arm = {"device_id": "rebot-arm-01", "connection_epoch": 3, "capabilities": [
+        {"name": name, "health": "ready", "declared_by_device": True, "input_schema": {"type": "object"}}
+        for name in names]}
+    choice = lambda text: (agent.offline_choice(text, [arm]) or {}).get("capability")
+    assert agent.is_stop("¡Para el brazo!") and agent.is_stop("Stop.")
+    assert not agent.is_stop("Haz una foto para mí") and choice("Haz una foto para mí") == "vision.capture.v1"
+    assert agent.offline_choice("Cierra la pinza", [arm])["arguments"] == {"action": "close"}
+    assert choice("Vuelve a la posición inicial") == "arm.home.v1"
+    assert agent.offline_choice("Sube el brazo", [arm])["arguments"] == {"direction": "up", "cm": 1}
+    declared = {option["capability"] for option in agent.declared_options([arm])}
+    assert "arm.wrist_rotate.v1" in declared and "arm.record.v1" not in declared
+    prompt = agent.warm_prompt("Cierra la pinza", "es", [arm], "t", "mission_1")
+    assert '"close the gripper (cierra la pinza)"' in prompt and "never answer NO_REPLY" in prompt
+    assert '"arguments":{"action":"close"},"connection_epoch":3' in prompt
+
+
+def test_a_clear_command_openclaw_left_undone_runs_the_catalog_call(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    bridge = Bridge(SimpleNamespace(profile="simulation", agent="openclaw", fallback="auto", openclaw_timeout=None),
+                    None, None)
+    calls, failed = [], []
+    arm = {"device_id": "arm", "connection_epoch": 1, "capabilities": [
+        {"name": "arm.gripper.v1", "health": "ready", "input_schema": {"type": "object"}}]}
+
+    async def decide(text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None,
+                     backend=None, key=None):
+        calls.append((backend, key))
+        if backend is None:
+            raise agent.NoAction("NO_REPLY")
+        return "Simulación: Acción de la pinza completada."
+
+    async def inventory():
+        return [arm]
+
+    async def reachable():
+        return True
+
+    monkeypatch.setattr(bridge, "decide", decide)
+    monkeypatch.setattr(bridge, "inventory", inventory)
+    monkeypatch.setattr(agent, "model_reachable", reachable)
+    monkeypatch.setattr(agent, "model_failed", lambda: failed.append(True))
+    metrics = {}
+    assert asyncio.run(bridge.choose("Cierra la pinza", "es", "t", None, metrics)).startswith("Simulación")
+    assert calls == [(None, None), ("catalog", "voice:t:catalog")] and metrics["fallback"] == "openclaw_no_action"
+    assert not failed  # the model answered; it is not treated as unavailable
+    calls.clear()
+    assert asyncio.run(bridge.choose("Cuéntame un chiste", "es", "u", None, {})).startswith("No pude confirmar")
+    assert calls == [(None, None)]

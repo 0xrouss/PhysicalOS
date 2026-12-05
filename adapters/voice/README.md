@@ -41,6 +41,22 @@ El perfil aísla el estado de la demo y carga un prompt dedicado al equipo. Open
 
 El perfil sube `maxTokens` a 2048: con 1024, MiniCPM5 a veces gastaba la salida en razonamiento y el turno terminaba sin respuesta. Apagar el razonamiento empeora la voz: el modelo dejó de llamar a la herramienta en inventario, foto y «¿qué ves?». Las intenciones del prompt caliente llevan frases de ejemplo; sin ellas «¿qué ves?» hacía una foto en lugar de `vision.detect.v1`. Ensayo de la madrugada del 5 de diciembre, dos rondas de las cinco órdenes del guion con el Gateway caliente: 10 de 10 acciones correctas, acuse a los 0,65–0,69 s y respuesta útil a los 5,5–11,8 s. ModelBest respondió más lento que en la primera medición.
 
+### Cualquier capacidad declarada
+
+El prompt caliente ofrece las llamadas de ejemplo (foto, escena, mover, abrir y cerrar la pinza, posición inicial, posición de la herramienta, STOP), cada gesto de `arm.gesture.v1` con sus frases y el resto de capacidades que declaran los dispositivos con su descripción y `input_schema`. Quedan fuera `arm.record.v1`, `arm.replay.v1`, `arm.gesture_calibrate.v1` y los movimientos a destinos absolutos. Cuando la frase coincide con el catálogo, el prompt lo indica y OpenClaw sigue decidiendo la llamada. Sin esa pista, MiniCPM5 abrió la pinza al oír «cierra la pinza» y no actuó ante «vuelve a la posición inicial».
+
+MiniCPM5 respondía a órdenes cortas como «sube el brazo» o «¿qué hardware tengo?» con el token silencioso `NO_REPLY`: OpenClaw añade al turno un bloque de webchat que permite callar cuando el mensaje parece dirigido a otra persona. El prompt de sistema del plugin y el del turno lo prohíben. Si aun así OpenClaw termina un turno de acción sin llamar a ninguna herramienta y la frase coincide claramente con el catálogo, el puente ejecuta esa llamada, con `backend: catalog` en el feed y `details.fallback: openclaw_no_action`. Para el inventario responde con el inventario vivo. Esto no cuenta como caída del modelo. Una frase sin coincidencia sigue respondiendo «No pude confirmar una acción del dispositivo». «Para» y «para el brazo» ejecutan `arm.stop.v1` directamente, sin modelo, y la respuesta está lista en 0,8 s.
+
+Ensayo del 5 de diciembre con el brazo DM simulado y el Gateway caliente. Las 16 órdenes ejecutaron la capacidad y los argumentos correctos, con la respuesta lista en 0,8–8,2 s:
+
+- «¿Qué hardware tengo?», «¿qué ves?» y «haz una foto».
+- «Mueve el brazo a la izquierda», «sube el brazo» y «baja el brazo».
+- «Abre la pinza» y «cierra la pinza».
+- «Vuelve a la posición inicial», «¿dónde está la herramienta?» y «para el brazo».
+- Los gestos «asiente», «niega con la cabeza», «saluda», «señala la cámara» y «coge la pieza».
+
+OpenClaw eligió 13 llamadas; la red del catálogo completó 2 («abre la pinza» y «sube el brazo») y el STOP fue directo.
+
 ### Plan B sin modelo
 
 Con `--agent openclaw`, el puente cambia solo a un agente local cuando OpenClaw no puede responder. Antes de cada turno comprueba por TCP el `baseUrl` del proveedor del perfil de OpenClaw (1,5 s). Si no responde, si el Gateway no arranca o no tiene `MODELBEST_API_KEY`, o si no hay una acción en 15 s con `--openclaw-warm` (35 s por turno local), cancela la misión del turno y repite la orden con el plan B. Después de un fallo, omite OpenClaw durante 30 s.

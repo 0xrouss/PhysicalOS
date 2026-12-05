@@ -52,3 +52,40 @@ def test_preflight_flags_an_open_mission_and_a_stopped_arm():
         {"name": "arm.nudge.v1", "health": "unavailable"}, {"name": "vision.capture.v1", "health": "ready"}]}
     levels = {(r.area, r.level) for r in preflight.check_devices([arm], "simulation")}
     assert ("Brazo", "AVISO") in levels and ("Cámara", "FALLO") not in levels
+
+
+def test_preflight_copies_the_voice_script_only_to_the_micropython_stick(tmp_path, monkeypatch):
+    import hashlib
+
+    lock = tmp_path / "lock"
+    monkeypatch.setattr(preflight, "STICK_LOCK", lock)
+    monkeypatch.setattr(preflight.glob, "glob", lambda pattern: ["/dev/cu.usbmodemA", "/dev/cu.usbmodemB"])
+    expected = hashlib.sha256(preflight.STICK_SCRIPT.read_bytes()).hexdigest()
+    flash = {"/dev/cu.usbmodemB": "old"}
+    calls = []
+
+    async def mpremote(port, *command, timeout=15):
+        calls.append((port, command[0]))
+        assert lock.is_dir()
+        if port == "/dev/cu.usbmodemA":
+            return 1, "could not enter raw repl"  # another serial device
+        if command[0] == "exec":
+            return 0, "MPY esp32"
+        if command[0] == "sha256sum":
+            return 0, flash[port]
+        flash[port] = expected
+        return 0, ""
+
+    monkeypatch.setattr(preflight, "mpremote", mpremote)
+    result, = asyncio.run(preflight.check_stick())
+    assert result.level == "OK" and "copiado y verificado" in result.detail
+    assert ("/dev/cu.usbmodemB", "cp") in calls and ("/dev/cu.usbmodemA", "cp") not in calls
+    assert not lock.exists()
+    result, = asyncio.run(preflight.check_stick())
+    assert "actualizado" in result.detail and calls.count(("/dev/cu.usbmodemB", "cp")) == 1
+    flash["/dev/cu.usbmodemB"] = "old"
+    result, = asyncio.run(preflight.check_stick(copy=False))
+    assert result.level == "FALLO"
+    lock.mkdir()
+    result, = asyncio.run(preflight.check_stick())
+    assert "puente de voz" in result.detail
