@@ -78,7 +78,9 @@ def test_ble_transport_with_simulated_radio(firmware, monkeypatch, mtu, same_tok
             def irq(self, callback):
                 self.event = callback
 
-            def gap_advertise(self, interval, adv_data, resp_data):
+            def gap_advertise(self, interval, adv_data=None, resp_data=None):
+                if interval is None:
+                    return
                 assert adv_data == b"\x02\x01\x06\x11\x07" + UUID(stick_ble.SERVICE).bytes_le
                 assert resp_data == b"\x0b\x09Demo Stick"
                 loop.call_soon_threadsafe(advertising.set)

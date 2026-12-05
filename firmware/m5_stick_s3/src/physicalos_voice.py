@@ -154,10 +154,15 @@ class BleTransport:
         self.scan_response = bytes((len(name) + 1, 0x09)) + name
         self.radio = bluetooth.BLE()
         self.radio.active(True)
-        self.radio.config(mtu=247, gap_name=config["name"])
-        ((self.channel,),) = self.radio.gatts_register_services(((address, (characteristic,)),))
-        self.radio.gatts_set_buffer(self.channel, 4096, True)
-        self.radio.irq(self.irq)
+        try:
+            self.radio.gap_advertise(None)
+            self.radio.config(mtu=247, gap_name=config["name"])
+            ((self.channel,),) = self.radio.gatts_register_services(((address, (characteristic,)),))
+            self.radio.gatts_set_buffer(self.channel, 4096, True)
+            self.radio.irq(self.irq)
+        except (OSError, ValueError):
+            self.radio.active(False)
+            raise
 
     def irq(self, event, data):
         if event == 1:  # _IRQ_CENTRAL_CONNECT
@@ -177,8 +182,9 @@ class BleTransport:
             sleep_ms(20)
 
     def disconnect(self):
-        if self.connection is not None:
-            if self.radio.gap_disconnect(self.connection):
+        connection = self.connection
+        if connection is not None:
+            if self.radio.gap_disconnect(connection):
                 while self.connection is not None:
                     M5.update()
                     sleep_ms(20)
@@ -192,11 +198,12 @@ class BleTransport:
         offset = 0
         deadline = ticks_add(ticks_ms(), 1500)
         while offset < len(frame):
-            if self.connection is None:
+            connection = self.connection
+            if connection is None:
                 raise Disconnected()
             chunk = frame[offset:offset + self.payload_size]
             try:
-                self.radio.gatts_notify(self.connection, self.channel, chunk)
+                self.radio.gatts_notify(connection, self.channel, chunk)
                 offset += len(chunk)
             except OSError as error:
                 if (error.args[0] not in (errno.EAGAIN, errno.ENOMEM, getattr(errno, "ENOBUFS", 105))
@@ -538,17 +545,20 @@ def ble(config):
     except (ImportError, OSError, ValueError):
         screen("BLE", "Bluetooth LE unavailable")
         return
-    while True:
-        screen("BLE", "Waiting for " + config["name"])
-        transport.wait_for_central()
-        try:
-            transport.authenticate()
-            screen("BLE", "Connected to PhysicalOS", "Hold A to speak")
-            turns(transport)
-        except Disconnected:
-            pass
-        finally:
-            transport.disconnect()
+    try:
+        while True:
+            screen("BLE", "Waiting for " + config["name"])
+            transport.wait_for_central()
+            try:
+                transport.authenticate()
+                screen("BLE", "Connected to PhysicalOS", "Hold A to speak")
+                turns(transport)
+            except Disconnected:
+                pass
+            finally:
+                transport.disconnect()
+    finally:
+        transport.radio.active(False)
 
 
 def main():

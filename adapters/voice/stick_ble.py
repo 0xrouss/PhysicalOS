@@ -154,7 +154,8 @@ async def connect_ble(config, bleak):
         # must exit the current session instead of reopening a context manager that already yielded.
         async with AsyncExitStack() as session:
             try:
-                link = await session.enter_async_context(connect_device(client_factory, device, config.token))
+                async with asyncio.timeout(2 * AUTH_TIMEOUT):
+                    link = await session.enter_async_context(connect_device(client_factory, device, config.token))
             except (ble_error, OSError) as error:
                 last_error = error
                 continue
