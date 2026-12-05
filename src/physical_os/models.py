@@ -106,7 +106,15 @@ class Choice(Contract):
 
 
 class CaptureArgs(Contract):
-    target_view: View
+    """A plain photo by default. ``verify_view`` asks the server to check ``target_view`` against the mission fixture."""
+    target_view: View | None = None
+    verify_view: bool = False
+
+    @model_validator(mode="after")
+    def view_to_verify(self) -> Self:
+        if self.verify_view and self.target_view is None:
+            raise ValueError("verify_view requires target_view")
+        return self
 
 
 class FrameArgs(Contract):
@@ -378,7 +386,7 @@ class Evidence(ImageMetadata):
     sha256: str
     storage_path: str
     detected_markers: list[int]
-    target_view: View
+    target_view: View | Literal["any"]
     validation: ViewValidation
     simulated: bool
 

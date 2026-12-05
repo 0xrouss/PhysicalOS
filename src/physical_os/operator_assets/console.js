@@ -472,7 +472,15 @@
                 const marker = evidence?.validation?.matched_marker;
                 box.append(el('span', { class: 'marker' }, [marker !== undefined && marker !== null ? `Marker ${marker}` : '', evidence ? deviceShort(evidence.device_id) : ''].filter(Boolean).join(' · ')));
             } else {
-                box.append(el('span', { class: 'pending' }, mission ? 'Not verified yet' : 'No mission'));
+                box.append(el('span', { class: 'pending' }, mission ? 'Not verified yet · click to verify' : 'No mission'));
+                // The three-view challenge: a click asks a camera for this view with an explicit marker check.
+                box.style.cursor = 'pointer';
+                box.title = `Capture and verify the ${view} view`;
+                box.addEventListener('click', () => {
+                    const camera = S.devices.find(d => d.status === 'online' && d.capabilities.some(c => c.name === 'vision.capture.v1' && c.health === 'ready'));
+                    if (!camera) return toast('No camera is online to verify this view.');
+                    openAction(camera, camera.capabilities.find(c => c.name === 'vision.capture.v1'), { target_view: view });
+                });
             }
             return box;
         }));
@@ -506,9 +514,11 @@
             default: return '';
         }
     }
+    // Only a capture that asked for a view check (verify_view) carries a verdict; a plain photo is simply done.
+    const viewChecked = op => op.capability === 'vision.capture.v1' && !!op.validation && op.validation.reason !== 'not_requested';
     // A capture the server refused is a failure for the audience even though the operation itself succeeded.
     function opState(op) {
-        if (op.capability === 'vision.capture.v1' && op.state === 'succeeded' && op.validation && !op.validation.accepted) return ['failed', 'Rejected'];
+        if (viewChecked(op) && op.state === 'succeeded' && !op.validation.accepted) return ['failed', 'Rejected'];
         return [op.state, STATE_TEXT[op.state] || words(op.state)];
     }
     function summary(op) {
@@ -518,6 +528,7 @@
         const r = inner(op) || {};
         switch (op.capability) {
             case 'vision.capture.v1': {
+                if (!args.verify_view) return op.evidence_id ? `Photo ${op.width}×${op.height}` : 'Photo';
                 if (!op.evidence_id) return `${args.target_view} view`;
                 const v = op.validation || {};
                 return v.accepted ? `${args.target_view} view verified · marker ${v.matched_marker}` : `${args.target_view} · not accepted (${(v.reason || 'unverified').replace(/_/g, ' ')})`;
@@ -846,7 +857,10 @@
             const text = summary(op);
             frame.append(el('div', { class: 'outcome' }, ['running', 'accepted'].includes(op.state) ? 'Working…' : (text && !text.startsWith('{') ? text : 'Done')));
         }
-        if (op.capability === 'vision.capture.v1' && op.validation && !op.error) {
+        if (op.capability === 'vision.capture.v1' && op.validation && !op.error && !viewChecked(op)) {
+            foot.append(el('div', { class: 'kv tech' }, el('span', {}, `${op.width}×${op.height}`), el('span', {}, op.evidence_id)));
+        }
+        if (viewChecked(op) && !op.error) {
             const v = op.validation;
             foot.append(el('div', { class: `verdict ${v.accepted ? 'ok' : 'no'}` }, v.accepted
                 ? `✓ ${words(op.target_view)} view verified with marker ${v.matched_marker}`
@@ -912,7 +926,7 @@
             const left = Math.min(...l.box.map(([x]) => x)), bottom = Math.max(...l.box.map(([, y]) => y));
             label(l.text, left * sx, bottom * sy + stroke * 1.5 + font * 1.35, '#6bf0a8');
         });
-        if (op.capability === 'vision.capture.v1' && op.validation) {
+        if (viewChecked(op)) {
             label(op.validation.accepted ? `✓ ${words(op.target_view)} · marker ${op.validation.matched_marker}` : `✗ ${(op.validation.reason || '').replace(/_/g, ' ')}`,
                 font * 0.6, font * 2, op.validation.accepted ? '#6bf0a8' : '#ff6f61', op.validation.accepted ? '#04140c' : '#1a0402');
         }
@@ -1150,11 +1164,16 @@
         return { node: el('label', { for: id }, words(name), input, help ? el('span', { class: 'help' }, help) : null), read: () => [name, read()] };
     }
 
-    function builtinFields(device, cap) {
+    function builtinFields(device, cap, preset = {}) {
         const captures = S.operations.filter(op => op.evidence_id && op.mission_id === S.mission?.mission_id && op.state === 'succeeded');
         switch (cap.name) {
-            case 'vision.capture.v1':
-                return [fieldFor('target_view', { enum: VIEWS, default: S.mission?.missing_views?.[0] || 'front', description: 'The mission view to check' }, true)];
+            case 'vision.capture.v1': {
+                // A plain photo by default; picking a view asks the server to verify its marker (three-view challenge).
+                const options = [['', 'No check: plain photo'], ...VIEWS.map(v => [v, `Verify the ${v} view (marker)`])];
+                const select = el('select', { id: 'f-view' }, options.map(([value, label]) => el('option', { value, selected: value === (preset.target_view || '') }, label)));
+                return [{ node: el('label', { for: 'f-view' }, 'Mission view', select, el('span', { class: 'help' }, 'Only the three-view challenge needs a marker check')),
+                    read: () => ['__view', select.value] }];
+            }
             case 'ui.display.v1':
                 return [fieldFor('text', { type: 'string', maxLength: 500, default: 'Hello from PhysicalOS' }, true)];
             case 'ui.prompt.v1': {
@@ -1184,7 +1203,7 @@
         $('#action-name').textContent = cap.name;
         $('#action-error').textContent = '';
         $('#action-about').textContent = cap.properties?.description || cap.input_schema?.description || '';
-        let fields = builtinFields(device, cap);
+        let fields = builtinFields(device, cap, preset);
         const schema = cap.input_schema;
         if (!fields) {
             if (schema && typeof schema === 'object' && schema.type === 'object' && !schema.oneOf && !schema.anyOf) {
@@ -1205,6 +1224,7 @@
         for (const field of current.fields) {
             const [name, value] = field.read();
             if (name === '__raw') args = value;
+            else if (name === '__view') { if (value) Object.assign(args, { target_view: value, verify_view: true }); }
             else if (name === '__source') args = value === 'frame' ? { source: 'frame' } : { source: 'evidence', evidence_id: value };
             else if (value !== undefined) args[name] = value;
         }

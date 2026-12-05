@@ -251,7 +251,7 @@ async def run(client, read, role, device_id, label, simulated=False, actuator=No
                     await stop_operation(command, interrupted=False)
                     next_heartbeat = 0
                     continue
-                view = CaptureArgs.model_validate(command.arguments).target_view if name == CAMERA else None
+                view = (CaptureArgs.model_validate(command.arguments).target_view or "front") if name == CAMERA else None
                 if command.capability == STATE and command.arguments:
                     raise ValueError("arm.state.v1 expects empty arguments")
                 operation = f"{path}/operations/{command.operation_id}"

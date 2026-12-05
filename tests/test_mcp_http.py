@@ -59,7 +59,7 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                                   device_id=provider["device_id"], connection_epoch=provider["connection_epoch"],
                                   capability=CAMERA, arguments={"target_view": "front"})
                     # OpenClaw can send odd arguments; each one is a 422 INVALID_ARGUMENT naming the field, never a crash.
-                    for arguments, expected in (({}, "arguments.target_view is required"),
+                    for arguments, expected in (({"verify_view": True}, "verify_view requires target_view"),
                                                 ({"target_view": "top"}, "arguments.target_view has an invalid value"),
                                                 ({"target_view": "front", "zoom": 2}, "arguments.zoom is not allowed"),
                                                 ("front", "arguments has an invalid value")):
@@ -234,7 +234,7 @@ def test_device_declared_temperature_and_pineacam_inference_over_mcp(tmp_path):
                     await camera.execute(command, camera.session)
                     return (await mcp("physical_status", {"operation_id": operation["operation_id"]}))["snapshot"]
 
-                evidence = await camera_operation(CAMERA, {"target_view": "front"})
+                evidence = await camera_operation(CAMERA, {"target_view": "front", "verify_view": True})
                 await mcp("physical_execute", invoke(OCR, {"source": "frame", "evidence_id": "unexpected"},
                                                      camera.name, camera.session["connection_epoch"]), error="INVALID_ARGUMENT")
                 await mcp("physical_execute", invoke(OCR, {"source": "evidence", "evidence_id": "missing"},

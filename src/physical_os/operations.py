@@ -23,9 +23,11 @@ if TYPE_CHECKING:
 
 
 REBOT_STOP = "arm.stop.v1"
+# A plain photo: the caller did not ask to check a mission view, so nothing was rejected.
+NOT_REQUESTED = "not_requested"
 
 
-def inspect_image(data: bytes, metadata: ImageMetadata, target_view: View) -> Observation:
+def inspect_image(data: bytes, metadata: ImageMetadata, target_view: View | None) -> Observation:
     from .missions import fixture_for
     fixture = fixture_for("three_faces_v1")
     from .verification import Observation, Reason
@@ -328,7 +330,10 @@ class Operations:
                 self.delivery(device_id, op_id, metadata)
                 self.registry.touch(device_id)
             return previous
-        inspection = await asyncio.to_thread(self.inspect, data, metadata, op["arguments"]["target_view"])
+        arguments = op["arguments"]
+        # Only an explicit verify_view checks the fixture marker; any other capture is a plain photo.
+        verify = bool(arguments.get("verify_view")) and arguments.get("target_view") is not None
+        inspection = await asyncio.to_thread(self.inspect, data, metadata, arguments["target_view"] if verify else None)
         evidence_id = new_id("ev")
         writer = asyncio.create_task(asyncio.to_thread(save_file, self.store.files, f"{evidence_id}.jpg", data))
         path = self.store.files / f"{evidence_id}.jpg"
@@ -349,10 +354,10 @@ class Operations:
                 evidence = metadata.model_dump(mode="json", exclude={"schema_version"})
                 evidence.update(evidence_id=evidence_id, operation_id=op_id, mission_id=op["mission_id"], device_id=device_id,
                                 received_at=utc_now(), sha256=sha, storage_path=path.name, detected_markers=list(inspection.data.get("detected_markers", [])),
-                                target_view=op["arguments"]["target_view"], simulated=self.registry.device(device_id)["simulated"],
-                                validation={"accepted": False, "reason": "unverified"})
+                                target_view=arguments.get("target_view") or "any", simulated=self.registry.device(device_id)["simulated"],
+                                validation={"accepted": False, "reason": "unverified" if verify else NOT_REQUESTED})
                 self.store.insert("evidences", **evidence)
-                if self.validate_view:
+                if verify and self.validate_view:
                     evidence["validation"] = self.validate_view(op, evidence, inspection)
                     self.store.db.execute("UPDATE evidences SET validation=? WHERE evidence_id=?", (packed(evidence["validation"]), evidence_id))
                 response = dict(ok=True, operation_id=op_id, state="succeeded", evidence_id=evidence_id, validation=evidence["validation"])

@@ -64,20 +64,20 @@ def test_reconcile_current_epoch_and_resume_saved_mission(tmp_path, monkeypatch)
                 return execute(runtime, "capability.invoke", key, mission_id=mission, device_id=name,
                                connection_epoch=session["connection_epoch"], capability=capability, arguments=arguments)
 
-            front = invoke(pine_id, pine, "front", CAMERA, {"target_view": "front"})["operation_id"]
+            front = invoke(pine_id, pine, "front", CAMERA, {"target_view": "front", "verify_view": True})["operation_id"]
             assert (await device_post(client, pine_id, "/poll", json=pine)).json()["command"]["operation_id"] == front
             with monkeypatch.context() as clock:
                 clock.setattr("physical_os.operations.utc_now", lambda ms=0: utc_now(ms + settings.capture_ms + 1000))
                 assert (await device_post(client, pine_id, "/poll", json=pine)).json()["command"] is None
                 assert runtime.operations.get(front)["state"] == "unknown"
                 with pytest.raises(Problem) as busy:
-                    invoke(pine_id, pine, "second-key", CAMERA, {"target_view": "front"})
+                    invoke(pine_id, pine, "second-key", CAMERA, {"target_view": "front", "verify_view": True})
                 assert busy.value.detail["code"] == "DEVICE_BUSY"
             assert (await upload(client, pine_id, pine, front, 1, "front")).json()["validation"]["accepted"]
             assert runtime.operations.get(front)["state"] == "succeeded"
             assert runtime.store.one("SELECT 1 FROM events WHERE type='operation.reconciled' AND operation_id=?", (front,))
 
-            lost = invoke(pine_id, pine, "lost-camera", CAMERA, {"target_view": "side"})["operation_id"]
+            lost = invoke(pine_id, pine, "lost-camera", CAMERA, {"target_view": "side", "verify_view": True})["operation_id"]
             assert (await device_post(client, pine_id, "/poll", json=pine)).json()["command"]["operation_id"] == lost
             with monkeypatch.context() as clock:
                 expired_time = monotonic() + settings.offline_ms / 1000 + 1
@@ -91,12 +91,12 @@ def test_reconcile_current_epoch_and_resume_saved_mission(tmp_path, monkeypatch)
             assert pine["connection_epoch"] == previous["connection_epoch"] + 1
             assert (await upload(client, pine_id, previous, lost, 2, "side")).json()["error"]["code"] == "STALE_SESSION"
 
-            dispatched = invoke(pine_id, pine, "side", CAMERA, {"target_view": "side"})["operation_id"]
+            dispatched = invoke(pine_id, pine, "side", CAMERA, {"target_view": "side", "verify_view": True})["operation_id"]
             assert (await device_post(client, pine_id, "/poll", json=pine)).json()["command"]["operation_id"] == dispatched
             guide = invoke(other_id, other, "guide", "ui.prompt.v1",
                            {"prompt": "Please rotate", "choices": [{"id": "ok", "label": "OK"}]})
             assert (await device_post(client, other_id, "/poll", json=other)).json()["command"]["operation_id"] == guide["operation_id"]
-            pending = invoke(other_id, other, "back", CAMERA, {"target_view": "back"})["operation_id"]
+            pending = invoke(other_id, other, "back", CAMERA, {"target_view": "back", "verify_view": True})["operation_id"]
 
         restarted = create_app(settings)
         async with restarted.router.lifespan_context(restarted), httpx.AsyncClient(

@@ -21,7 +21,7 @@ El comando arranca el servidor real en `http://127.0.0.1:8000/mcp`, con base de 
 
 1. Usa `physical_list` y confirma `pinecone-01` y `stick-01` con `simulated: true`.
 2. Crea una misión con `physical_execute` y `action: mission.create`, `mode: simulation`, `template_id: document_three_views`, `fixture_id: three_faces_v1`, `goal_text` e `idempotency_key`.
-3. Pide `vision.capture.v1` mediante `capability.invoke` con `target_view: front` a `pinecone-01`. Incluye su `connection_epoch` y consulta `physical_status` hasta que el servidor acepte la vista.
+3. Pide `vision.capture.v1` mediante `capability.invoke` con `target_view: front` y `verify_view: true` a `pinecone-01`. Incluye su `connection_epoch` y consulta `physical_status` hasta que el servidor acepte la vista.
 4. Enchufa `pinecone-02` con `plug pinecone-02` y consulta `physical_list` para obtener su época. Captura `side` con ella. Desenchufa `pinecone-01` y espera a que deje de estar disponible. Cambia su vista a `back` en la terminal y vuelve a capturar. Usa una clave de idempotencia distinta para cada captura.
 5. Pide `mission.request_approval` a `stick-01` y responde al prompt en la terminal. Consulta el estado de la misión hasta que aparezca `completed` al aprobar o `cancelled` al rechazar.
 

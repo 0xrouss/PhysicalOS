@@ -101,10 +101,10 @@ def test_manual_capture_opens_console_mission_and_serves_evidence(tmp_path):
         camera = Device(client, settings, "cam-01")
         await camera.register([{"name": CAMERA, "health": "ready"}])
         queued = (await client.post("/api/operator/invoke", headers=operator, json=dict(
-            device_id="cam-01", capability=CAMERA, arguments={"target_view": "front"}, idempotency_key="manual-1"))).json()
+            device_id="cam-01", capability=CAMERA, arguments={"target_view": "front", "verify_view": True}, idempotency_key="manual-1"))).json()
         assert queued["ok"] and queued["mission_created"] and queued["state"] == "accepted"
         again = (await client.post("/api/operator/invoke", headers=operator, json=dict(
-            device_id="cam-01", capability=CAMERA, arguments={"target_view": "front"}, idempotency_key="manual-1"))).json()
+            device_id="cam-01", capability=CAMERA, arguments={"target_view": "front", "verify_view": True}, idempotency_key="manual-1"))).json()
         assert again["operation_id"] == queued["operation_id"]
         command = await camera.command()
         metadata = dict(camera.session, schema_version=1, frame_seq=1, width=640, height=480, mime_type="image/jpeg")
@@ -133,6 +133,34 @@ def test_manual_capture_opens_console_mission_and_serves_evidence(tmp_path):
     run(settings, exercise)
 
 
+def test_plain_photo_succeeds_without_a_marker_check(tmp_path):
+    from physical_os.markers import render_view_image
+    from physical_os.verification import load_fixture
+
+    settings = settings_for(tmp_path)
+    # A photo with no visible marker: only verify_view may turn it into a rejection.
+    jpeg = render_view_image(load_fixture("three_faces_v1"), "side")
+
+    async def exercise(app, client, operator):
+        camera = Device(client, settings, "cam-01")
+        await camera.register([{"name": CAMERA, "health": "ready"}])
+        for seq, arguments in enumerate(({}, {"target_view": "front"}), start=1):
+            queued = (await client.post("/api/operator/invoke", headers=operator, json=dict(
+                device_id="cam-01", capability=CAMERA, arguments=arguments, idempotency_key=f"plain-{seq}"))).json()
+            assert queued["ok"], queued
+            command = await camera.command()
+            metadata = dict(camera.session, schema_version=1, frame_seq=seq, width=640, height=480, mime_type="image/jpeg")
+            upload = await client.post(f"/v1/devices/cam-01/operations/{command['operation_id']}/image", headers=camera.auth, files={
+                "metadata": (None, json.dumps(metadata), "application/json"), "image": ("f.jpg", jpeg, "image/jpeg")})
+            assert upload.is_success, upload.text
+            assert upload.json()["validation"] == {"accepted": False, "reason": "not_requested"}
+        state = (await client.get("/api/operator/state", headers=operator)).json()
+        assert [op["state"] for op in state["operations"]] == ["succeeded", "succeeded"]
+        assert {op["target_view"] for op in state["operations"]} == {"any", "front"}
+        assert state["mission"]["accepted_views"] == {}
+    run(settings, exercise)
+
+
 def test_manual_invoke_with_invalid_arguments_is_a_422_not_a_500(tmp_path):
     settings = settings_for(tmp_path)
 
@@ -140,7 +168,7 @@ def test_manual_invoke_with_invalid_arguments_is_a_422_not_a_500(tmp_path):
         camera = Device(client, settings, "cam-01")
         await camera.register([{"name": CAMERA, "health": "ready"}])
         for index, (arguments, expected) in enumerate((
-                ({}, "arguments.target_view is required"),
+                ({"verify_view": True}, "verify_view requires target_view"),
                 ({"target_view": "top"}, "arguments.target_view has an invalid value"),
                 ({"target_view": "front", "zoom": 2}, "arguments.zoom is not allowed"))):
             reply = await client.post("/api/operator/invoke", headers=operator, json=dict(
@@ -178,7 +206,7 @@ def test_validation_message_tolerates_union_and_unknown_actions():
     assert allowed_fields(None) is None and allowed_fields(["x"]) is None and allowed_fields("nope") is None
     for payload in ({}, {"action": "nope"}, {"action": 7, "idempotency_key": "k"},
                     dict(action="capability.invoke", idempotency_key="k", mission_id="m", device_id="cam-01",
-                         connection_epoch=1, capability=CAMERA, arguments={})):
+                         connection_epoch=1, capability=CAMERA, arguments={"target_view": "top"})):
         with pytest.raises(ValidationError) as caught:
             execute_input.validate_python(payload)
         for action in (None, payload.get("action")):
