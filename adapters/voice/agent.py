@@ -319,10 +319,19 @@ def is_stop(text):
                 or re.search(r"\bpara el brazo\b|\bdetente\b|\bstop the arm\b", words))
 
 
+def stops_watching(text):
+    words = normalized(text).strip(" .!?¿¡")
+    words = re.sub(r"^(?:por favor|please)[, ]+|[, ]+(?:por favor|please)$", "", words)
+    # Whisper can join «de vigilar» and write the initial sound as b or the soft g as s.
+    return bool(re.fullmatch(r"(?:para|deja|deten) de ?[vb]i[gjs]ilar|stop watching|停止监视|取消规则", words))
+
+
 def rule_intent(text):
     words = normalized(text)
-    if re.search(r"\b(?:para|deja|dejar|deten) de vigilar\b|\b(?:cancela|desactiva) (?:la |las |todas las )?reglas?\b|"
-                 r"\bstop watching\b|\bcancel (?:the |all )?rules?\b|停止监视|取消规则", words):
+    if stops_watching(text) or re.search(
+        r"\b(?:para|deja|dejar|deten) de vigilar\b|\b(?:cancela|desactiva) (?:la |las |todas las )?reglas?\b|"
+        r"\bstop watching\b|\bcancel (?:the |all )?rules?\b|停止监视|取消规则", words,
+    ):
         return "cancel"
     if re.search(r"\b(?:que|cuales|cuantas|lista|muestra) (?:las )?reglas\b|\b(?:list|show|what) (?:the |active )?rules\b|"
                  r"有哪些规则|列出规则", words):
@@ -333,6 +342,11 @@ def rule_intent(text):
     ):
         return "create"
     return None
+
+
+def requests_rule_alert(text):
+    return bool(re.search(r"\b(?:avisa(?:me)?|notifica(?:me)?|alerta(?:me)?|alert me|notify me|let me know)\b|"
+                          r"提醒我|通知我", normalized(text)))
 
 
 def rule_prompt(text, language, devices, key):
@@ -352,15 +366,23 @@ def rule_prompt(text, language, devices, key):
         providers[device["device_id"]] = calls
     camera = next((device_id for device_id, calls in providers.items() if DETECT in calls), "camera-id")
 
-    example = json.dumps({
+    alert = requests_rule_alert(text)
+    sample = {
         "action": "create", "idempotency_key": key, "language": language,
         "when": {"device_id": camera, "capability": DETECT,
                  "predicate": {"type": "object_appears", "label": "person"}},
         "then": [{"device_id": camera, "capability": "vision.capture.v1"}],
-    }, separators=(",", ":"))
+    }
+    phrase = "Cuando aparezca una persona, haz una foto"
+    if alert:
+        phrase = "Si alguien coge la botella, avísame"
+        sample["when"]["predicate"] = {"type": "object_disappears", "label": "bottle"}
+        sample["then"] = [{"say": localized(language, "Alguien ha cogido la botella.", "Someone picked up the bottle.",
+                                            "有人拿走了瓶子。")}]
+    example = json.dumps(sample, ensure_ascii=False, separators=(",", ":"))
     instructions = (
         "Translate the operator's conditional request into one rule for physical_os__physical_when. "
-        "Use these exact field names. Here is the payload for «Cuando aparezca una persona, haz una foto»:\n"
+        f"Use these exact field names. Here is the payload for «{phrase}»:\n"
         f"{example}\n"
         "Adapt that payload to the transcript. Keep the idempotency_key and language as shown. "
         "The server assigns the mission. Put type inside when.predicate. Use vision.detect.v1 for object "
@@ -371,8 +393,9 @@ def rule_prompt(text, language, devices, key):
         "Once the tool succeeds, acknowledge it without calling another tool.\n"
         "Ready devices and capabilities: " + json.dumps(providers, separators=(",", ":"))
     )
-    return (f"{instructions}\nAcknowledge confirmed results briefly. "
-            f"{reply_language(language)}\nVoice transcript: {json.dumps(text, ensure_ascii=False)}")
+    alert_hint = "\nThe operator asked to be notified. Include a say action in then. The camera photo is automatic." if alert else ""
+    return (f"{instructions}\nAcknowledge confirmed results briefly. {reply_language(language)}\n"
+            f"Voice transcript: {json.dumps(text, ensure_ascii=False)}{alert_hint}")
 
 
 def sees(words):

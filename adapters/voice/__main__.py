@@ -276,9 +276,7 @@ class Bridge:
             words = agent.normalized(text).strip(" .!?¿¡")
             words = re.sub(r"^(?:por favor|please)[, ]+|[, ]+(?:por favor|please)$", "", words)
             arguments = {}
-            if not re.fullmatch(r"(?:para|deja|deten) de vigilar|stop watching|停止监视|取消规则", words) and not re.search(
-                r"\b(?:todas|all)\b", words
-            ):
+            if not agent.stops_watching(text) and not re.search(r"\b(?:todas|all)\b", words):
                 state = await self.call("physical_when", action="list")
                 rules = state["rules"]
                 if not rules:
@@ -311,8 +309,13 @@ class Bridge:
                 pass
         state = await self.call("physical_when", action="list", idempotency_key=key)
         if rule := (state.get("receipt") or {}).get("rule"):
+            has_alert = any("say" in item for item in rule["then"])
+            if agent.requests_rule_alert(text) and not has_alert:
+                await self.call("physical_when", action="cancel", rule_id=rule["rule_id"], idempotency_key=f"{key}:cancel")
+                return agent.localized(language, "No pude configurar el aviso y cancelé la regla.",
+                                       "I couldn't set up the alert, so I cancelled the rule.", "未能设置语音提醒，已取消该规则。")
             await publish("decision", "physical_when", backend="openclaw", rule_id=rule["rule_id"], arguments=rule)
-            if any("say" in item for item in rule["then"]):
+            if has_alert:
                 return agent.localized(language, "Regla creada. Te avisaré cuando se cumpla.",
                                        "Rule created. I'll let you know when it triggers.", "规则已创建，触发时我会提醒你。")
             return agent.localized(language, "Regla creada.", "Rule created.", "规则已创建。")
@@ -596,7 +599,8 @@ class Bridge:
                               **metrics)
                 if send:
                     await send("thinking")
-                if self.warm and not agent.small_talk(text) and not agent.discovery(text) and not agent.recall(text):
+                if (self.warm and agent.rule_intent(text) not in {"list", "cancel"} and not agent.is_stop(text)
+                        and not agent.small_talk(text) and not agent.discovery(text) and not agent.recall(text)):
                     queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment.", "好的，请稍等。"))
                 recognized = monotonic()
                 reply = await self.choose(text, language, turn_id, publish, metrics, stream_text, speak_confirmed)
