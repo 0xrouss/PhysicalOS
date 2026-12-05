@@ -66,7 +66,7 @@ uv run --env-file .env openclaw gateway run --allow-unconfigured --bind loopback
 **3 · Puente de voz**, con las mismas variables `OPENCLAW_*` y `PHYSICAL_OS_MCP_URL` exportadas:
 
 ```sh
-uv run --env-file .env python -m adapters.voice --profile physical --openclaw-warm --language es --usb "$PORT"
+uv run --env-file .env python -m adapters.voice --profile physical --openclaw-warm --usb "$PORT"
 ```
 
 Con `--usb` el puente atiende también la caja *Talk to the body* del panel Voice de la consola. Sin StickS3, cambiad `--usb "$PORT"` por `--console`.
