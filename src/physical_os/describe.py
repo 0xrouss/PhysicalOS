@@ -36,6 +36,7 @@ DEFAULT_MODEL = "MiniCPM-V-4.7-35B-A3B"
 DEFAULT_BASE_URL = "https://api.modelbest.cn/v1"
 MAX_SIDE = 640
 JPEG_QUALITY = 80
+MIN_YES_NO_DETAIL = 8
 TERMINAL = {"succeeded", "failed", "unknown", "cancelled"}
 SYSTEM_PROMPT = (
     "You are the eyes of a robot assistant looking through its camera. Answer the user's question about the photo "
@@ -46,6 +47,16 @@ COMPARE_PROMPT = (
     "The first image is what the camera saw before; the second is what it sees now. Answer the question by "
     "saying what changed between them, in one or two short sentences, in the same language as the question."
 )
+YES_NO_PROMPT = (
+    "First check that the part of the scene named in the question is visible and clear. If it is out of frame, "
+    "obscured, too blurry to inspect, or otherwise ambiguous, reply UNKNOWN. Use NO only if you can clearly "
+    "inspect that area and verify the condition is false. Use YES if it is true. "
+    "Use these English tokens regardless of the question's language. Do not add explanation."
+)
+
+
+def yes_no_answer(answer: str) -> bool | None:
+    return {"YES": True, "SI": True, "SÍ": True, "NO": False}.get(answer.strip().upper().rstrip(".。"))
 
 
 @dataclass(frozen=True)
@@ -75,7 +86,7 @@ def language(text: str) -> str:
     return "en"
 
 
-def shrink(jpeg: bytes) -> bytes:
+def shrink(jpeg: bytes, *, require_detail: bool = False) -> bytes:
     """At most MAX_SIDE pixels on the long side, JPEG quality 80: fewer tokens and a faster upload."""
     import cv2
     import numpy as np
@@ -86,6 +97,10 @@ def shrink(jpeg: bytes) -> bytes:
     scale = MAX_SIDE / max(height, width)
     if scale < 1:
         image = cv2.resize(image, (round(width * scale), round(height * scale)), interpolation=cv2.INTER_AREA)
+    if require_detail:
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if cv2.Laplacian(gray, cv2.CV_32F).var() < MIN_YES_NO_DETAIL:
+            raise Problem("NO_VALID_EVIDENCE", "The camera image lacks enough detail for a yes/no reading", True)
     ok, buffer = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
     if not ok:
         raise Problem("NO_VALID_EVIDENCE", "The photo could not be re-encoded", status=422)
@@ -102,13 +117,13 @@ class MiniCPMV:
     def model(self) -> str:
         return self.config.model
 
-    async def ask(self, question: str, images: list[bytes]) -> str:
+    async def ask(self, question: str, images: list[bytes], *, yes_no: bool = False) -> str:
         if not self.config.api_key:
             raise VlmUnavailable("MODELBEST_API_KEY is not configured")
         parts = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(image).decode()}}
                  for image in images]
-        system = SYSTEM_PROMPT + (" " + COMPARE_PROMPT if len(images) > 1 else "")
-        body = {"model": self.config.model, "max_tokens": 160, "temperature": 0.2, "messages": [
+        system = YES_NO_PROMPT if yes_no else SYSTEM_PROMPT + (" " + COMPARE_PROMPT if len(images) > 1 else "")
+        body = {"model": self.config.model, "max_tokens": 12 if yes_no else 160, "temperature": 0 if yes_no else 0.2, "messages": [
             {"role": "system", "content": system}, {"role": "user", "content": [*parts, {"type": "text", "text": question}]}]}
         try:
             async with httpx.AsyncClient(timeout=self.config.timeout_s) as client:
@@ -149,7 +164,7 @@ class Describer:
     def __init__(self, operations: Operations, model: MiniCPMV | None = None):
         self.operations = operations
         self.model = model or MiniCPMV()
-        self.tasks: set[asyncio.Task] = set()
+        self.tasks: dict[str, asyncio.Task] = {}
 
     def queue(self, mission: dict, device: dict, arguments: dict, key: str) -> dict:
         """Inside the mutation transaction: a running describe operation plus, for a new photo, a capture."""
@@ -159,6 +174,10 @@ class Describer:
             ops.evidence_path(arguments["evidence_id"], mission["mode"])
         if arguments.get("compare_evidence_id"):
             ops.evidence_path(arguments["compare_evidence_id"], mission["mode"])
+        if arguments.get("source", "camera") == "camera" and "camera" in ops.registry.busy(
+            device["device_id"], device["connection_epoch"],
+        ):
+            raise Problem("DEVICE_BUSY", "Device resource is reserved", True)
         op_id = new_id("op")
         timeout_ms = ops.settings.capture_ms + int(self.model.config.timeout_s * 1000) + 25_000
         store.insert("operations", operation_id=op_id, mission_id=mission["mission_id"], device_id=device["device_id"],
@@ -188,8 +207,21 @@ class Describer:
             return
         # Run after the caller's transaction commits.
         task = loop.create_task(self.run(op_id, capture))
-        self.tasks.add(task)
-        task.add_done_callback(self.tasks.discard)
+        self.tasks[op_id] = task
+        task.add_done_callback(lambda _: self.tasks.pop(op_id, None))
+
+    def cancel(self, op_id: str) -> None:
+        op = self.operations.get(op_id)
+        if op["state"] == "running":
+            self.operations.transition(op, "cancelled")
+        if task := self.tasks.get(op_id):
+            task.cancel()
+
+    async def shutdown(self) -> None:
+        tasks = list(self.tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def wait(self, op_id: str, timeout_s: float) -> dict:
         deadline = time.monotonic() + timeout_s
@@ -242,14 +274,20 @@ class Describer:
                 evidence_id = arguments["evidence_id"]
             earlier = arguments.get("compare_evidence_id")
             paths = [self.photo(e) for e in (earlier, evidence_id) if e]
-            images = await asyncio.to_thread(lambda: [shrink(path.read_bytes()) for path in paths])
+            yes_no = arguments.get("answer_format") == "yes_no"
+            images = await asyncio.to_thread(lambda: [shrink(path.read_bytes(), require_detail=yes_no) for path in paths])
             result = {"evidence_id": evidence_id, "model": self.model.model, "fallback": False}
             if earlier:
                 result["compare_evidence_id"] = earlier
             try:
-                result["answer"] = await self.model.ask(question, images)
+                if yes_no:
+                    result["answer"] = await self.model.ask(question, images, yes_no=True)
+                else:
+                    result["answer"] = await self.model.ask(question, images)
             except VlmUnavailable as error:
                 log.warning("MiniCPM-V unavailable for %s: %s", op_id, error)
+                if yes_no:
+                    raise Problem("CAPABILITY_UNAVAILABLE", "MiniCPM-V could not answer the yes/no question", True) from error
                 labels = await self.detect(op, evidence_id)
                 result.update(answer=fallback_answer(question, labels), fallback=True, labels=labels,
                               model="local-detection")

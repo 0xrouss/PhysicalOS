@@ -68,6 +68,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await rules.shutdown()
+            await operations.describer.shutdown()
             store.db.close()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

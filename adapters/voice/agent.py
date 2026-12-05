@@ -396,13 +396,25 @@ def rule_prompt(text, language, devices, key):
         sample["then"] = [{"say": localized(language, "Alguien ha cogido la botella.", "Someone picked up the bottle.",
                                             "有人拿走了瓶子。")}]
     example = json.dumps(sample, ensure_ascii=False, separators=(",", ":"))
+    describe_camera = next((device_id for device_id, calls in providers.items() if DESCRIBE in calls), "camera-id")
+    open_vocabulary = json.dumps({
+        **sample,
+        "when": {"device_id": describe_camera, "capability": DESCRIBE, "predicate": {
+            "type": "yes_no", "question": "¿Hay un móvil sobre la mesa?", "transition": "yes_to_no",
+        }},
+        "then": [{"say": localized(language, "Han cogido el móvil.", "Someone picked up the phone.", "有人拿走了手机。")}],
+    }, ensure_ascii=False, separators=(",", ":"))
     instructions = (
         "Translate the operator's conditional request into one rule for physical_os__physical_when. "
         f"Use these exact field names. Here is the payload for «{phrase}»:\n"
         f"{example}\n"
         "Adapt that payload to the transcript. Keep the idempotency_key and language as shown. "
-        "The server assigns the mission. Put type inside when.predicate. Use vision.detect.v1 for object "
-        "observations and English labels. 'Si alguien coge la botella' means object_disappears, label bottle. "
+        "The server assigns the mission. Put type inside when.predicate. Use fast vision.detect.v1 for clear "
+        "COCO objects such as person, bottle or cup, with English labels. For a phone, objects outside COCO, "
+        "a free-form question about the scene, or an explicit request to use MiniCPM-V, use vision.describe.v1 and a yes_no "
+        "predicate. Ask whether the object is present or the condition is true. Use yes_to_no for removal, "
+        "and no_to_yes for appearance. Example for «Si alguien coge el móvil, avísame»:\n"
+        f"{open_vocabulary}\n"
         "For a threshold use a capability marked effect=read, its result field, and threshold as a number. "
         "For an alert, use then=[{say: 'alert text in the speaker’s language'}]. The server adds a photo to "
         "camera alerts. If a required device or condition is missing, ask a short question. "
@@ -871,7 +883,14 @@ def rules_reply(rules, language):
         label = predicate.get("label")
         field = predicate.get("field", "objects").replace("_", " ")
         item = seen_objects([{"label": label}], language) if label else field
-        if kind == "object_appears":
+        if kind == "yes_no":
+            direction = predicate["transition"]
+            previous, upcoming = ("sí", "no") if direction == "yes_to_no" else ("no", "sí")
+            before, after = ("yes", "no") if direction == "yes_to_no" else ("no", "yes")
+            condition = localized(language, f"la respuesta a «{predicate['question']}» pase de {previous} a {upcoming}",
+                                  f'the answer to “{predicate["question"]}” changes from {before} to {after}',
+                                  f"「{predicate['question']}」的答案从{before}变为{after}")
+        elif kind == "object_appears":
             condition = localized(language, f"aparezca {item}", f"{item} appears", f"出现{item}")
         elif kind == "object_disappears":
             condition = localized(language, f"desaparezca {item}", f"{item} disappears", f"{item}消失")

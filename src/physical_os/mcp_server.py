@@ -188,10 +188,15 @@ def build_mcp(runtime):
         "physical_when": Tool(
             name="physical_when",
             description=(
-                "When an observation changes, run actions locally. Use action=create for 'when', 'watch', 'vigila', "
+                "Run actions when an observation changes. Use action=create for 'when', 'watch', 'vigila', "
                 "'cuando' or 'avísame si'; action=list to see active rules; action=cancel to stop watching "
                 "(omit rule_id to stop all). Choose device IDs from physical_list. Use English labels such as bottle "
-                "or person. Use live vision.detect.v1 (frame is the default), or a device-declared read-only "
+                "or person. Use live vision.detect.v1 for clear COCO classes like person, bottle or cup. "
+                "For an open-vocabulary condition, a phone, or an explicit request to use natural-language vision, "
+                'use vision.describe.v1 with predicate {"type":"yes_no","question":"¿Hay un móvil sobre la mesa?",'
+                '"transition":"yes_to_no"}. Use "no_to_yes" for appearance. This asks MiniCPM-V about fresh camera '
+                "images about every 3 s and confirms changes on two consecutive answers. "
+                "Use a device-declared read-only "
                 "capability for numeric or list results. The first object reading sets a baseline. Example: "
                 '{"action":"create","when":{"device_id":"pinecone-01","capability":"vision.detect.v1",'
                 '"predicate":{"type":"object_disappears","label":"bottle"}},'

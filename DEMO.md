@@ -137,6 +137,8 @@ La voz entiende inventario, foto («haz una foto»), escena («¿qué ves?»), d
 2. El juez coge la botella. En simulación, escribe `object pinecone-01 bottle absent` en el terminal de `physical-os demo`.
 3. El Mac dice el aviso y *Rules* muestra la alerta con una foto de la mesa. Para cortar la vigilancia antes de que se cumpla, di «Para de vigilar».
 
+Si YOLO falla con la cámara a ras de mesa, di «Vigila la mesa. Si alguien coge el móvil, avísame» o «Usa MiniCPM-V y avísame si alguien coge la botella». MiniCPM-V comprueba una imagen cada 3 s aproximadamente. Espera a *Watching* antes de retirar el objeto y deja pasar dos lecturas para el aviso.
+
 ## Momento estrella: hardware desconocido
 
 Se enchufa un dispositivo para el que PhysicalOS no tiene ni una línea de código y el agente aprende a usarlo en directo. Es el Tindra Labs AN-2 `SIMULATED`, un nodo ambiental ficticio con temperatura, luz y un anillo RGB. Va por puerto serie (USB `1209:0010`). Su [datasheet](fixtures/tindra-an2/DATASHEET.md) tiene diez líneas, como el de un fabricante. El emulador publica el puerto en el bus virtual de discovery. No hay manifiesto, adaptador ni identidad para él: el comando borra `discovery/.state/learned/` al arrancar.
