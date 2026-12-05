@@ -144,19 +144,16 @@ uv run --env-file .env python -m adapters.voice --console --openclaw-warm --lang
 uv run --env-file .env python -m adapters.voice --openclaw-warm --language es --usb "$PORT"  # Stick y consola
 ```
 
-Si ningún puente escucha, el servidor responde `503 VOICE_BRIDGE_OFFLINE` y la consola lo indica, en lugar de ejecutar la orden más tarde. Una orden que nadie recoge en 20 s se descarta. `physical-os demo` arranca este puente con `--console --openclaw-local` (o `--agent offline` sin OpenClaw o sin `MODELBEST_API_KEY`); su log está en `discovery/.state/console-voice.log` y `--no-console-voice` lo desactiva. El navegador sólo deja grabar en `localhost` o HTTPS; en otro origen la consola oculta el micro y deja el texto.
+Si ningún puente escucha, el servidor responde `503 VOICE_BRIDGE_OFFLINE` y la consola lo indica, en lugar de ejecutar la orden más tarde. Una orden que nadie recoge en 20 s se descarta. `physical-os demo` arranca su propio Gateway de OpenClaw (puerto libre, estado en `~/.cache/physicalos-openclaw-console-gateway`, log en `discovery/.state/console-gateway.log`) y este puente con `--console --openclaw-warm`. Un Gateway arrancado antes de la demo conoce un token MCP viejo, porque cambia en cada arranque; por eso la demo no lo reutiliza. Si el Gateway no arranca en 40 s, el puente usa OpenClaw por turno (`--openclaw-local`), y sin OpenClaw o sin `MODELBEST_API_KEY`, `--agent offline`. La consola acepta órdenes ~7 s después de lanzar la demo. Su log está en `discovery/.state/console-voice.log` y `--no-console-voice` lo desactiva. Con `--openclaw-warm`, el puente hace un turno de calentamiento antes de aceptar órdenes: sin él, el primer turno tardaba ~5 s más. El navegador sólo deja grabar en `localhost` o HTTPS; en otro origen la consola oculta el micro y deja el texto.
 
-Ensayo del 5 de diciembre con `physical-os demo` (brazo DM simulado, OpenClaw por turno con MiniCPM5, sin Gateway caliente):
+Ensayo del 5 de diciembre con `physical-os demo`, el brazo DM simulado, el Gateway caliente de la demo y la consola en Chrome (micro: MediaRecorder con un audio de prueba). Cinco turnos de cada tipo, todos decididos por OpenClaw (`arm.gesture.v1` `wave`):
 
-| Entrada | Whisper | Decisión | Respuesta lista | Reproducción terminada |
-| --- | ---: | --- | ---: | ---: |
-| «wave at the judges» escrito | — | `arm.gesture.v1` `wave`, OpenClaw | 15,9 s | 19,1 s |
-| «Wave at the judges» en WebM/Opus | 421 ms | `arm.gesture.v1` `wave`, OpenClaw | 15,0 s | 18,2 s |
-| Micro del navegador (MediaRecorder) | 312 ms | `arm.gesture.v1` `wave`, catálogo tras `NO_REPLY` | 12,4 s | 15,5 s |
-| «wave at the judges» sin proveedor alcanzable | — | `arm.gesture.v1`, plan B `offline` | 4,4 s | — |
-| «stop» | — | `arm.stop.v1`, sin modelo | 0,13 s | — |
+| Entrada | En la consola («Typed»/«Heard») | Whisper | OpenClaw hasta la llamada | Gesto | Respuesta en la consola |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| «wave at the judges» escrito | 0,10–0,16 s | — | 2,1–2,7 s | 4,3–4,5 s | 6,8–7,3 s |
+| «Wave at the judges» por el micro | 0,51–0,56 s | 311–365 ms | 2,2–2,3 s | 4,3–4,4 s | 7,1–7,3 s |
 
-El gesto tarda ~4,4 s en completarse; el resto es OpenClaw local por turno. Con el Gateway caliente del puente físico el modelo tarda menos (ver arriba).
+Antes, con OpenClaw por turno, la respuesta llegaba a los 12–16 s. MiniCPM5 a veces añadía campos a la llamada (`"mode": "physical"`), PhysicalOS la rechazaba y el modelo la repetía, lo que sumaba ~3 s. Ahora, cuando la frase coincide con el catálogo, el prompt le da la llamada completa para copiarla tal cual. OpenClaw sigue decidiendo si la usa. Con el sonido activado, la respuesta escrita aparece cuando termina de sonar, unos 2 s después.
 
 ## Prueba con el StickS3
 

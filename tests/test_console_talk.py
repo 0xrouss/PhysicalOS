@@ -185,3 +185,61 @@ def test_stick_and_console_turns_never_overlap(monkeypatch):
 
     asyncio.run(both())
     assert overlaps == []
+
+
+def test_a_catalog_phrase_gives_openclaw_the_complete_call(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    import json
+    from adapters.voice import agent
+
+    arm = {"device_id": "rebot-arm-01", "connection_epoch": 2, "capabilities": [{
+        "name": agent.GESTURE, "health": "ready", "input_schema": {"type": "object"},
+        "properties": {"gestures": [{"name": "wave", "phrases": {"en": ["wave"]}}]}}]}
+    prompt = agent.warm_prompt("wave at the judges", "en", [arm], "t1", "mission_1")
+    line = next(line for line in prompt.splitlines() if "exactly these fields and no others" in line)
+    assert json.loads(line[line.index("{"):]) == {
+        "action": "capability.invoke", "mission_id": "mission_1", "idempotency_key": "voice:t1:invoke",
+        "capability": agent.GESTURE, "device_id": "rebot-arm-01", "arguments": {"name": "wave"}, "connection_epoch": 2,
+    }
+
+
+def test_the_bridge_warms_the_gateway_before_taking_orders(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import __main__ as voice, agent
+
+    prompts = []
+
+    class Warm:
+        async def turn(self, prompt, metrics, on_text=None):
+            prompts.append(prompt)
+            metrics["tool_names"] = []
+            return "OK"
+
+    asyncio.run(voice.warm_up(Warm()))
+    assert prompts and "Do not call any tool" in prompts[0]
+
+    class Down:
+        async def turn(self, prompt, metrics, on_text=None):
+            raise agent.ToolError("Gateway gone")
+
+    asyncio.run(voice.warm_up(Down()))  # a failed warm-up only costs speed
+
+
+def test_the_demo_bridge_uses_its_gateway_and_falls_back_to_openclaw_per_turn(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.sim import console_voice
+
+    settings = SimpleNamespace(data_dir=tmp_path, host="127.0.0.1", port=8000, mcp_token="m")
+    command, env, mode = console_voice.bridge_command(settings, {"OPENCLAW_GATEWAY_PORT": "1234"})
+    assert "--openclaw-warm" in command and "--console" in command and env["OPENCLAW_GATEWAY_PORT"] == "1234"
+    assert mode.startswith("OpenClaw Gateway")
+
+    monkeypatch.setattr(console_voice, "voice_environment", lambda settings: {"MODELBEST_API_KEY": "k"})
+    command, _, mode = console_voice.bridge_command(settings)
+    assert "--openclaw-local" in command and mode.startswith("OpenClaw per turn")
+
+    monkeypatch.setattr(console_voice, "voice_environment", lambda settings: {})
+    command, _, mode = console_voice.bridge_command(settings)
+    assert command[-2:] == ["--agent", "offline"] and "plan B" in mode
+    # Without a key there is no Gateway to start.
+    assert asyncio.run(console_voice.start_gateway(settings, None)) == (None, None)

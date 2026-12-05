@@ -419,8 +419,12 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
         match = offline_choice(text, devices)
         if match:
             device = next(d for d in devices if d["device_id"] == match["device_id"])
-            goal += ("\nThe phrase matches this catalog call; use it unless the transcript asks for something else: "
-                     + json.dumps(dict(match, connection_epoch=device["connection_epoch"]), separators=(",", ":")))
+            # The complete call, to copy as is: MiniCPM5 otherwise added fields such as "mode" and had to retry.
+            call = {"action": "capability.invoke", "mission_id": mission_id, "idempotency_key": f"voice:{turn_id}:invoke",
+                    **dict(match, connection_epoch=device["connection_epoch"])}
+            goal += ("\nThe phrase matches this catalog call; unless the transcript asks for something else, call "
+                     "physical_os__physical_execute with exactly these fields and no others: "
+                     + json.dumps(call, separators=(",", ":")))
     # MiniCPM5 answered short commands such as "Sube el brazo" with OpenClaw's silent NO_REPLY token.
     return (f"{goal}\nThe speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
             f"Reply in {language}.\nVoice transcript: " + json.dumps(text, ensure_ascii=False))
