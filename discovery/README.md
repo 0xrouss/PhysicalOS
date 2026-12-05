@@ -24,6 +24,8 @@ Guarda la MAC Linux de `eth0` para cada ID. El sondeo verifica la clave SSH prev
 
 El proceso llama a `adapters/pinecone/deploy.py --interface enX`, con la MAC y el hostname esperados. El adaptador envía el registro a la IPv4 del Mac en ese enlace USB. Su autoprueba captura y decodifica un JPEG. El demonio reutiliza el bloqueo del adaptador y conserva un proceso por identidad activa.
 
+Si discovery se reinicia mientras el adaptador sigue en la cámara, `deploy.py` sale con 73 porque el bloqueo está ocupado. Discovery consulta `GET /api/discovery/devices/<id>` en el servidor local, solo por loopback. Con un heartbeat reciente adopta el adaptador como desplegado y no reintenta. Sin heartbeat, despliega con `--replace`, que detiene el adaptador colgado y arranca uno nuevo. Mientras el adaptador está adoptado, discovery revisa el heartbeat cada 10 s y lo reemplaza si deja de llegar.
+
 ### PineaCam por Wi-Fi
 
 El mismo demonio busca por Wi-Fi las PineaCam con `WIFI_HOST` definido en su perfil. Conecta el Mac y las cámaras a la misma LAN IPv4 con comunicación directa entre clientes. Para cada cámara provisionada, conserva su token y la MAC de `eth0` y añade estos campos a `discovery/.env`.

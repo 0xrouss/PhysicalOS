@@ -109,24 +109,38 @@ async def status(runtime, request: StatusInput):
 
 def allowed_fields(action):
     """Fields of one physical_execute action, for models that copy fields from other actions."""
+    if not isinstance(action, str):
+        return None
     for variant in execute_input.json_schema()["$defs"].values():
-        if variant.get("properties", {}).get("action", {}).get("const") == action:
-            return list(variant["properties"])
+        properties = variant.get("properties")
+        if isinstance(properties, dict) and properties.get("action", {}).get("const") == action:
+            return list(properties)
     return None
 
 
 def validation_message(error, action=None):
+    """Turn a pydantic error into one actionable line; never raises on unusual error shapes."""
     messages = []
-    for detail in error.errors(include_url=False, include_input=False, include_context=False)[:4]:
-        path = ".".join(str(part) for part in detail["loc"])
-        if detail["type"] == "missing":
-            messages.append(f"{path} is required")
-        elif detail["type"] == "extra_forbidden":
-            messages.append(f"{path} is not allowed for this action")
+    top_level = False
+    details = error.errors(include_url=False, include_input=False, include_context=False)
+    for detail in details[:4]:
+        loc = [str(part) for part in detail.get("loc", ())]
+        # A discriminated union prefixes every location with the action tag; it is noise to the caller.
+        if loc and isinstance(action, str) and loc[0] == action:
+            loc = loc[1:]
+        path = ".".join(loc)
+        kind = detail.get("type", "")
+        if kind in {"missing", "extra_forbidden"} and len(loc) == 1:
+            top_level = True
+        if kind == "missing":
+            messages.append(f"{path} is required" if path else "a required field is missing")
+        elif kind == "extra_forbidden":
+            messages.append(f"{path} is not allowed" + ("" if "arguments." in path else " for this action"))
         else:
-            messages.append(f"{path} has an invalid value. {detail['msg']}" if path else detail["msg"])
-    text = ". ".join(messages)
-    fields = allowed_fields(action) if any(d["type"] in {"extra_forbidden", "missing"} for d in error.errors()) else None
+            text = str(detail.get("msg", "invalid value"))
+            messages.append(f"{path} has an invalid value. {text}" if path else text)
+    text = ". ".join(messages) or "Invalid arguments"
+    fields = allowed_fields(action) if top_level else None
     if fields:
         text = f"{action} accepts exactly these fields: {', '.join(fields)}. {text}"
     return text[:500]

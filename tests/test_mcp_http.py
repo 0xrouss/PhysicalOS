@@ -58,6 +58,17 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                     action = dict(action="capability.invoke", idempotency_key="capture", mission_id=mission,
                                   device_id=provider["device_id"], connection_epoch=provider["connection_epoch"],
                                   capability=CAMERA, arguments={"target_view": "front"})
+                    # OpenClaw can send odd arguments; each one is a 422 INVALID_ARGUMENT naming the field, never a crash.
+                    for arguments, expected in (({}, "arguments.target_view is required"),
+                                                ({"target_view": "top"}, "arguments.target_view has an invalid value"),
+                                                ({"target_view": "front", "zoom": 2}, "arguments.zoom is not allowed"),
+                                                ("front", "arguments has an invalid value")):
+                        odd = await session.call_tool("physical_execute", {**action, "arguments": arguments})
+                        assert odd.is_error and odd.structured_content["error"]["code"] == "INVALID_ARGUMENT"
+                        assert expected in odd.structured_content["error"]["message"], odd.structured_content
+                    for payload in ({}, {"action": ["capability.invoke"], "idempotency_key": "odd"}, {"action": "nope"}):
+                        odd = await session.call_tool("physical_execute", payload)
+                        assert odd.is_error and odd.structured_content["error"]["code"] == "INVALID_ARGUMENT"
                     capture = (await session.call_tool("physical_execute", action)).structured_content
                     op_id = capture["operation_id"]
                     conflict = await session.call_tool("physical_execute", {**action, "arguments": {"target_view": "back"}})

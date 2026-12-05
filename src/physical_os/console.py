@@ -14,7 +14,7 @@ from time import monotonic
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Path, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import Field, JsonValue, ValidationError
 
@@ -280,7 +280,7 @@ def _execute(runtime, payload: dict) -> dict:
         request = execute_input.validate_python(payload)
     except ValidationError as error:
         from .mcp_server import validation_message
-        raise Problem("INVALID_ARGUMENT", validation_message(error), status=422) from error
+        raise Problem("INVALID_ARGUMENT", validation_message(error, payload.get("action")), status=422) from error
     return runtime.missions.execute(request, client="operator")
 
 
@@ -335,6 +335,12 @@ async def invoke(body: InvokeRequest, request: Request):
                                     connection_epoch=device["connection_epoch"], capability=body.capability,
                                     arguments=body.arguments))
     return {**result, "mission_created": created is not None}
+
+
+@router.get("/api/discovery/devices/{device_id}")
+async def discovery_liveness(device_id: Annotated[str, Path(min_length=1, max_length=128)], request: Request):
+    """Let the discovery daemon adopt an adapter that survived its restart (loopback by middleware)."""
+    return {"ok": True, **request.app.state.runtime.registry.liveness(device_id)}
 
 
 @router.post("/api/discovery/report")

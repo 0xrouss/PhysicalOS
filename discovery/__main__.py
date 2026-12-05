@@ -15,6 +15,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+import urllib.parse
 import urllib.request
 from time import monotonic
 
@@ -24,6 +25,7 @@ from .macos import Interface, SERIAL_LOCK, usb_snapshot, virtual_snapshot
 
 STATE = HERE / ".state"
 RETRY_SECONDS = 10
+BUSY = 73  # deploy.py: the device already runs an adapter that holds its lock.
 
 
 def log(interface, message):
@@ -51,6 +53,17 @@ class Reporter:
 
 
 REPORTER = None
+
+
+def device_online(port, device_id):
+    """True when the local server heard a recent heartbeat; None when it cannot say."""
+    url = f"http://127.0.0.1:{port}/api/discovery/devices/{urllib.parse.quote(device_id, safe='')}"
+    try:
+        with urllib.request.urlopen(url, timeout=2) as reply:
+            body = json.loads(reply.read(4096))
+    except (OSError, ValueError):
+        return None
+    return body.get("online") is True if isinstance(body, dict) else None
 
 
 def stage(interface, name, probe=None, detail="", capabilities=()):
@@ -101,6 +114,10 @@ class Attachment:
     lines: SimpleQueue = None
     deployed: bool = False
     serial_locked: bool = False
+    busy: bool = False
+    adopted: bool = False
+    replace: bool = False
+    replacing: bool = False
 
     def drain(self, adapters):
         if self.lines is None:
@@ -133,6 +150,7 @@ class Attachment:
             if camera_test:
                 log(name, f"{device_id} → autoprueba JPEG superada")
             if "already has a running adapter" in line:
+                self.busy = True
                 log(name, f"{device_id} → sesión de despliegue previa activa")
             if line.startswith("self-test unavailable: "):
                 log(name, f"{device_id} → {line}")
@@ -181,19 +199,58 @@ class Attachment:
             SERIAL_LOCK.rmdir()
             self.serial_locked = False
         self.process = self.stage = self.lines = None
-        self.deployed = False
+        self.deployed = self.busy = self.adopted = self.replacing = False
 
 
 def identity_running(active, device_id):
-    return any(item.process and item.probe.device_id == device_id for item in active.values())
+    return any((item.process or item.adopted) and item.probe.device_id == device_id for item in active.values())
+
+
+def adopt(attachment, adapters):
+    """Treat an adapter that outlived a discovery restart as this attachment's deployment."""
+    interface, probe = attachment.interface, attachment.probe
+    attachment.adopted = attachment.deployed = True
+    attachment.retry_at = monotonic() + RETRY_SECONDS
+    log(interface.name, f"{probe.device_id} → adaptador ya en ejecución con heartbeat; se adopta")
+    stage(interface, "deployed", probe, "adopted running adapter")
+    stage(interface, "capabilities", probe, capabilities=adapters.capabilities(probe.manifest))
+
+
+def check_adopted(attachment, adapters):
+    """Keep an adopted adapter while it heartbeats; redeploy over it once it goes quiet."""
+    if monotonic() < attachment.retry_at:
+        return True
+    if device_online(adapters.port, attachment.probe.device_id) is not False:
+        attachment.retry_at = monotonic() + RETRY_SECONDS
+        return True
+    log(attachment.interface.name, f"{attachment.probe.device_id} → adaptador adoptado sin heartbeat; se redespliega")
+    attachment.adopted = attachment.deployed = False
+    attachment.replace = True
+    attachment.retry_at = 0
+    return False
 
 
 def advance(attachment, adapters, executor, state, active, observe):
     interface = attachment.interface
     wifi = interface.transport == "wifi"
+    if attachment.adopted and check_adopted(attachment, adapters):
+        return
     if attachment.process:
         attachment.drain(adapters)
         if (status := attachment.process.poll()) is None:
+            return
+        busy = status == BUSY or attachment.busy
+        if busy and not attachment.replacing:
+            device_id = attachment.probe.device_id
+            online = device_online(adapters.port, device_id)
+            attachment.stop()
+            if online is False:
+                log(interface.name, f"{device_id} → adaptador previo sin heartbeat; se detiene y se redespliega")
+                stage(interface, "deploying", attachment.probe, "replacing adapter without heartbeat")
+                attachment.replace = True
+                return
+            # A live adapter holds the lock; without a server verdict, keep it rather than kill it.
+            adopt(attachment, adapters)
             return
         log(interface.name, f"{attachment.probe.device_id} → adaptador detenido ({status}); reintento programado")
         stage(interface, "error", attachment.probe, f"adapter exited ({status}); retrying")
@@ -252,7 +309,8 @@ def advance(attachment, adapters, executor, state, active, observe):
                 return
             attachment.serial_locked = True
         attachment.stage = TemporaryDirectory(prefix="deploy-", dir=state)
-        argv, env = adapters.launch(interface, probe, Path(attachment.stage.name))
+        argv, env = adapters.launch(interface, probe, Path(attachment.stage.name), replace=attachment.replace)
+        attachment.replacing, attachment.replace = attachment.replace, False
         attachment.process = subprocess.Popen(
             argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             cwd=ROOT, start_new_session=True, text=True, errors="replace",
