@@ -29,6 +29,11 @@
         'arm.gesture.v1': 'Gesture', 'arm.record.v1': 'Record gesture', 'arm.replay.v1': 'Replay gesture',
         'arm.gesture_calibrate.v1': 'Calibrate spots',
     };
+    // The arm library titles its gestures in Spanish for the voice bridge; the projected screen stays in English.
+    const GESTURE_TEXT = {
+        home: 'Rest', wave: 'Wave', nod: 'Nod yes', shake: 'Shake no', stretch: 'Stretch', look_down: 'Look at the table',
+        point_camera: 'Point at the camera', pick_front: 'Pick up the piece', place_box: 'Drop in the box', pick_and_place: 'Pick and store',
+    };
     const KINDS = {
         pinecone: 'PineaCam', seeed_b601_dm: 'reBot Arm B601-DM', seeed_rebot_102: 'reBot Arm 102 (leader)',
         seeed_rebot_wrist: 'reBot wrist camera', m5_stick_s3: 'M5StickS3', operator_ui: 'Operator screen',
@@ -481,7 +486,7 @@
     function gestureName(op) {
         const args = op.arguments || {};
         const value = args.name ?? args.gesture ?? Object.values(args).find(v => typeof v === 'string');
-        return value === undefined ? '' : words(value);
+        return value === undefined ? '' : GESTURE_TEXT[value] || words(value);
     }
     // What the arm was told, in words; raw arguments and joint readings stay in detail mode.
     function armAsked(capability, a) {
@@ -945,7 +950,7 @@
                 b.classList.add('running');
                 invoke(device, 'arm.gesture.v1', { [key]: name }).catch(() => {}).finally(() => setTimeout(() => b.classList.remove('running'), 1200));
             },
-        }, labelOf[name] || words(name))));
+        }, GESTURE_TEXT[name] || labelOf[name] || words(name))));
     }
     function lastResult(deviceId, capability) {
         const op = S.operations.find(o => o.device_id === deviceId && o.capability === capability && o.state === 'succeeded');
@@ -1016,12 +1021,12 @@
         const captures = S.operations.filter(op => op.evidence_id && op.mission_id === S.mission?.mission_id && op.state === 'succeeded');
         switch (cap.name) {
             case 'vision.capture.v1':
-                return [fieldFor('target_view', { enum: VIEWS, default: S.mission?.missing_views?.[0] || 'front', description: 'mission view to verify' }, true)];
+                return [fieldFor('target_view', { enum: VIEWS, default: S.mission?.missing_views?.[0] || 'front', description: 'The mission view to check' }, true)];
             case 'ui.display.v1':
                 return [fieldFor('text', { type: 'string', maxLength: 500, default: 'Hello from PhysicalOS' }, true)];
             case 'ui.prompt.v1': {
                 const prompt = fieldFor('prompt', { type: 'string', maxLength: 500, default: 'Please turn the object to show its side' }, true);
-                const choices = fieldFor('choices', { type: 'string', default: 'ok:OK', description: 'id:Label, comma separated (max 3)' }, true);
+                const choices = fieldFor('choices', { type: 'string', default: 'ok:OK', description: 'id:Label, separated by commas (up to 3)' }, true);
                 return [prompt, { node: choices.node, read: () => ['choices', choices.read()[1].split(',').map(s => s.trim()).filter(Boolean).slice(0, 3).map(item => {
                     const [id, label] = item.includes(':') ? item.split(':') : [item.toLowerCase().replace(/\W+/g, '_'), item];
                     return { id: id.trim(), label: (label || id).trim() };
@@ -1031,7 +1036,7 @@
             case 'vision.ocr.v1': {
                 const options = [['frame', 'Live frame on the device'], ...captures.slice(0, 8).map(op => [op.evidence_id, `Stored photo ${time(op.finished_at)} · ${op.target_view} · ${op.device_id}`])];
                 const select = el('select', { id: 'f-source' }, options.map(([value, label]) => el('option', { value }, label)));
-                return [{ node: el('label', { for: 'f-source' }, 'source', select, el('span', { class: 'help' }, 'stored photos must belong to the open mission')),
+                return [{ node: el('label', { for: 'f-source' }, 'Source', select, el('span', { class: 'help' }, 'Stored photos must belong to the open mission')),
                     read: () => ['__source', select.value] }];
             }
             default: return null;
@@ -1081,7 +1086,7 @@
         $('#action-error').textContent = '';
         $('#action-about').textContent = 'The screen shows Approve and Reject. The mission completes only on Approve.';
         const select = el('select', { id: 'f-target' }, screens.map(d => el('option', { value: d.device_id }, deviceShort(d.device_id))));
-        $('#action-fields').replaceChildren(el('label', { for: 'f-target' }, 'show it on', select));
+        $('#action-fields').replaceChildren(el('label', { for: 'f-target' }, 'Show it on', select));
         current = { approval: true, select };
         $('#action').showModal();
     }

@@ -37,7 +37,6 @@ body {
     font-size: 1rem;
     line-height: 1.35;
     -webkit-font-smoothing: antialiased;
-    font-variant-numeric: tabular-nums;
 }
 code, .mono { font-family: var(--mono); font-size: .86em; }
 button { font: inherit; color: inherit; cursor: pointer; }
@@ -83,6 +82,8 @@ body:not(.detail) .tech { display: none !important; }
 .progress span { margin-left: .35rem; }
 .mission-actions { display: flex; gap: .4rem; margin-left: auto; }
 .top-right { display: flex; align-items: center; gap: 1rem; white-space: nowrap; color: var(--text-2); }
+/* Figures that tick in place keep their width; names like B601-DM keep normal spacing. */
+#clock, .progress, .count, .when, .joint .val, .entry time { font-variant-numeric: tabular-nums; }
 #clock { font-size: 1.15rem; color: var(--text); }
 .link { display: flex; align-items: center; gap: .4rem; font-size: .9rem; }
 .link::before { content: ""; width: .55rem; height: .55rem; border-radius: 50%; background: var(--offline); }
@@ -407,6 +408,7 @@ body:not(.detail) .tech { display: none !important; }
     .attach .ident b { font-size: 1.5rem; }
     .said p, .prompt-card p { font-size: 1.5rem; }
     .views { gap: .4rem; }
-    .view .marker { display: none; }
+    .view .marker, .view .pending { display: none; }
+    .view .label { font-size: .8rem; }
     .top-right { flex-wrap: wrap; }
 }
