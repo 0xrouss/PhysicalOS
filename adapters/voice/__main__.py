@@ -1,4 +1,4 @@
-"""StickS3 voice demo over USB, with a Mac simulation input and speaker."""
+"""StickS3 voice demo over USB or Wi-Fi, with a Mac simulation input and speaker."""
 
 import argparse
 import asyncio
@@ -14,6 +14,7 @@ import sys
 import tempfile
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from functools import partial
 from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -27,6 +28,7 @@ from mcp.client.streamable_http import streamable_http_client
 from . import agent, audio
 from .memory import BRIEF_TURNS, Conversation, summary
 from .openclaw_acp import connect as connect_openclaw
+from .stick_network import IDLE_TIMEOUT, WifiConfig, wifi_listener
 
 
 MODEL = Path.home() / ".cache/whisper/ggml-small.bin"
@@ -730,72 +732,108 @@ async def serial_turns(bridge, port):
             await asyncio.sleep(0.2)
             device.reset_input_buffer()
             device.write(b"exec(open('/flash/physicalos_voice.py').read())\r\n")
-            reading, data, expected = None, bytearray(), 0
-            active = None
-            task = None
-            buffer = b""
-            deadline = monotonic() + 5
-            ready = False
+            async def read():
+                return await asyncio.to_thread(device.read, device.in_waiting or 1)
 
-            def send_for(turn):
-                async def send(phase, **fields):
-                    packet = json.dumps(dict(phase=phase, **fields), ensure_ascii=False).encode()
-                    frame = b"VOICE " + turn + b" " + base64.b64encode(packet) + b"\n"
-                    device.write(frame)
-                    await asyncio.sleep(0)
-                return send
+            async def write(frame):
+                device.write(frame)
+                await asyncio.sleep(0)
 
             try:
-                while True:
-                    if not ready and monotonic() > deadline:
-                        raise RuntimeError("Stick voice script did not start. Upload it with mpremote.")
-                    if task and task.done():
-                        await task
-                        task = None
-                    buffer += await asyncio.to_thread(device.read, device.in_waiting or 1)
-                    while b"\n" in buffer:
-                        line, buffer = buffer.split(b"\n", 1)
-                        line = line.strip()
-                        if line == b"VREADY":
-                            ready = True
-                            print(f"StickS3 ready on {port}", flush=True)
-                        elif ready and line.startswith(b"VBEGIN ") and not task:
-                            parts = line.split()
-                            if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
-                                _, reading, size = parts
-                                data.clear()
-                                expected = int(size)
-                        elif reading and line.startswith(b"VA "):
-                            try:
-                                data.extend(base64.b64decode(line[3:], validate=True))
-                                if len(data) > min(expected, audio.MAX_BYTES):
-                                    reading = None
-                            except binascii.Error:
-                                reading = None
-                        elif reading and line == b"VEND":
-                            if len(data) == expected:
-                                active = reading
-                                task = asyncio.create_task(bridge.turn(pcm=bytes(data), send=send_for(active)))
-                            reading = None
-                        elif line.startswith(b"VCANCEL "):
-                            canceled = line.split()[-1]
-                            if canceled == reading:
-                                reading = None
-                            if task and canceled == active:
-                                task.cancel()
-                                with suppress(asyncio.CancelledError):
-                                    await task
-                                task = None
-                    if len(buffer) > 4096:
-                        buffer = b""
+                await stick_turns(bridge, read, write, port)
             finally:
-                if task:
-                    task.cancel()
-                    with suppress(asyncio.CancelledError):
-                        await task
                 device.write(b"\x03")
     finally:
         LOCK.rmdir()
+
+
+async def stick_turns(bridge, read, write, address, *, wifi=False):
+    """Run the same Stick framing and voice turns on either byte stream."""
+    reading, data, expected = None, bytearray(), 0
+    active = None
+    task = None
+    buffer = b""
+    deadline = monotonic() + 5
+    ready = False
+
+    def send_for(turn):
+        async def send(phase, **fields):
+            packet = json.dumps(dict(phase=phase, **fields), ensure_ascii=False).encode()
+            await write(b"VOICE " + turn + b" " + base64.b64encode(packet) + b"\n")
+        return send
+
+    try:
+        while True:
+            if not ready and monotonic() > deadline:
+                if wifi:
+                    return
+                raise RuntimeError("Stick voice script did not start. Upload it with mpremote.")
+            chunk = await read()
+            if wifi and not chunk:
+                return
+            if task and task.done():
+                await task
+                task = None
+            buffer += chunk
+            while b"\n" in buffer:
+                line, buffer = buffer.split(b"\n", 1)
+                line = line.strip()
+                if line == b"VREADY":
+                    ready = True
+                    print(f"StickS3 ready on {address}", flush=True)
+                elif ready and wifi and line == b"VPING":
+                    await write(b"VPONG\n")
+                elif ready and line.startswith(b"VBEGIN ") and not task:
+                    parts = line.split()
+                    if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+                        _, reading, size = parts
+                        data.clear()
+                        expected = int(size)
+                elif reading and line.startswith(b"VA "):
+                    try:
+                        data.extend(base64.b64decode(line[3:], validate=True))
+                        if len(data) > min(expected, audio.MAX_BYTES):
+                            reading = None
+                    except binascii.Error:
+                        reading = None
+                elif reading and line == b"VEND":
+                    if len(data) == expected:
+                        active = reading
+                        task = asyncio.create_task(bridge.turn(pcm=bytes(data), send=send_for(active)))
+                    reading = None
+                elif line.startswith(b"VCANCEL "):
+                    canceled = line.split()[-1]
+                    if canceled == reading:
+                        reading = None
+                    if task and canceled == active:
+                        task.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await task
+                        task = None
+            if len(buffer) > 4096:
+                buffer = b""
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+async def wifi_session(bridge, reader, writer):
+    async def read():
+        return await asyncio.wait_for(reader.read(4096), IDLE_TIMEOUT)
+
+    async def write(frame):
+        writer.write(frame)
+        await asyncio.wait_for(writer.drain(), IDLE_TIMEOUT)
+
+    await stick_turns(bridge, read, write, "Wi-Fi", wifi=True)
+
+
+async def wifi_turns(bridge, config):
+    async with wifi_listener(config.host, config.port, config.token, partial(wifi_session, bridge)) as server:
+        print(f"StickS3 Wi-Fi listening on {config.host}:{config.port}", flush=True)
+        await server.serve_forever()
 
 
 async def console_turns(bridge):
@@ -862,28 +900,31 @@ async def run(args):
                 await bridge.turn(pcm=audio.wav_input(source), reply_path=target)
         elif args.mic:
             await bridge.turn(pcm=capture_microphone(args), reply_path=args.reply_wav)
-        elif args.console:
-            await console_turns(bridge)
         else:
             # The console stays usable next to the Stick: whoever speaks or types first goes first.
-            console = asyncio.create_task(console_turns(bridge))
+            tasks = [asyncio.create_task(console_turns(bridge))]
+            if args.usb:
+                tasks.append(asyncio.create_task(serial_turns(bridge, args.usb)))
+            if args.wifi:
+                tasks.append(asyncio.create_task(wifi_turns(bridge, args.wifi_config)))
             try:
-                await serial_turns(bridge, args.usb)
+                await asyncio.gather(*tasks)
             finally:
-                console.cancel()
-                await asyncio.gather(console, return_exceptions=True)
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def main():
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
-    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument("--text")
     inputs.add_argument("--wav", type=Path, action="append")
     inputs.add_argument("--mic", action="store_true")
-    inputs.add_argument("--usb", metavar="PORT")
-    inputs.add_argument("--console", action="store_true",
-                        help="no StickS3: take typed text and recordings from the PhysicalOS console only")
+    parser.add_argument("--usb", metavar="PORT")
+    parser.add_argument("--wifi", action="store_true", help="listen for a StickS3 configured with stick_wifi setup")
+    parser.add_argument("--console", action="store_true", help="take text and recordings from the PhysicalOS console")
     parser.add_argument("--mic-device", default="default")
     parser.add_argument("--seconds", default=4, type=float)
     parser.add_argument("--language", default="auto", choices=("auto", "es", "en", "zh"),
@@ -908,10 +949,19 @@ def main():
                         help="play StickS3 replies on the Mac (also PHYSICAL_OS_VOICE_MAC_SPEAKER=1)")
     parser.add_argument("--reply-wav", type=Path, help="save the synthesized reply instead of playing it on the Mac")
     args = parser.parse_args()
+    one_shot = args.text is not None or args.wav or args.mic
+    live = args.usb or args.wifi or args.console
+    if not (one_shot or live) or (one_shot and live):
+        parser.error("Choose one of --text, --wav, --mic, or any combination of --usb, --wifi and --console")
+    if args.wifi:
+        try:
+            args.wifi_config = WifiConfig.load()
+        except ValueError as error:
+            parser.error(str(error))
     args.url = args.url.rstrip("/")
     if not 0.5 <= args.seconds <= 10:
         parser.error("--seconds must be between 0.5 and 10")
-    if args.reply_wav and (args.usb or args.no_speech):
+    if args.reply_wav and (args.usb or args.wifi or args.no_speech):
         parser.error("--reply-wav requires Mac input and speech synthesis")
     if args.wav and len(args.wav) > 1 and args.reply_wav and not args.reply_wav.is_dir():
         parser.error("Use a reply directory when providing more than one --wav")
@@ -930,7 +980,7 @@ def main():
         if base_url.hostname not in {"127.0.0.1", "::1", "localhost"} and not os.getenv("VOICE_LLM_API_KEY"):
             parser.error("Configure VOICE_LLM_API_KEY for a remote model")
     if args.text is None and not args.model.is_file():
-        if not args.console:
+        if not args.console or args.usb or args.wifi:
             parser.error(f"Missing Whisper model: {args.model}")
         print(f"Missing Whisper model {args.model}: the console takes typed text only", file=sys.stderr, flush=True)
     try:
