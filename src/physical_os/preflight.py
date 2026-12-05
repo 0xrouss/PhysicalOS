@@ -281,6 +281,10 @@ async def check_openclaw(env):
     code, output = await run("openclaw", "mcp", "doctor", "physical_os", "--probe", timeout=25, env=env)
     if code == 0 and "physical_os: ok" in output:
         results.append(ok("OpenClaw MCP", "`openclaw mcp doctor physical_os --probe` ok"))
+    elif "exclusive offline state ownership" in output:
+        # doctor only runs with the Gateway stopped; the token in the environment is checked against the server below.
+        results.append(warn("OpenClaw MCP", "el Gateway en marcha tiene el perfil y `mcp doctor` no puede ejecutarse",
+                            "Si reiniciasteis `physical-os demo` después del Gateway, reiniciad el Gateway con el token nuevo."))
     else:
         results.append(fail("OpenClaw MCP", f"doctor falló: {output.strip().splitlines()[-1][:120] if output.strip() else code}",
                             "Revisa PHYSICAL_OS_MCP_TOKEN (cambia en cada `physical-os demo`) y PHYSICAL_OS_MCP_URL."))
