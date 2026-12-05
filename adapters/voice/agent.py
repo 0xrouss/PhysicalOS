@@ -71,7 +71,9 @@ def text_language(text, default="en"):
     lowered = (text or "").lower()
     spanish = len(re.findall(r"[¿¡áéíóúñ]|\b(?:haz|hola|gracias|foto|mueve|pinza|puedes|puedo|quiero|dispositivos|"
                              r"brazo|que|me|oyes|escuchas|eres|estas|buenos|buenas|vale|ahora|mismo|para|abre|"
-                             r"cierra|una|el|la|los|las|de|y|muchas|dime|ves)\b", lowered))
+                             r"cierra|una|el|la|los|las|de|y|muchas|dime|ves|otra|vez|repite|esa|esta|con|"
+                             r"camara|ultima|dicho|hazlo|lee|texto|detecta|antes|visto|saluda|asiente|niega|senala|estirate|"
+                             r"pinza|sube|baja|izquierda|derecha)\b", lowered))
     english = len(re.findall(r"\b(?:the|you|what|can|hello|hi|hey|thanks|thank|please|take|photo|hear|are|is|do|"
                              r"who|how|me|now|a|and|of|see|right)\b", lowered))
     if spanish > english:
@@ -85,7 +87,7 @@ def discovery(text):
     if re.search(r"(?:你|您)?(?:能|会|可以)(?:做|干)什么|有(?:什么|哪些)设备", text or ""):
         return True
     return bool(re.search(
-        r"que (?:puedo hacer|dispositivos|hardware|puedes? hacer|sabes hacer|hay conectado|tienes conectado)|"
+        r"que (?:cosas )?(?:puedo hacer|dispositivos|hardware|puedes? hacer|sabes hacer|hay conectado|tienes conectado)|"
         r"lista.*dispositivos|"
         r"what (?:can (?:i|you|it) do|hardware|devices|is connected)|list.*devices",
         normalized(text),
@@ -97,7 +99,8 @@ ACTION_WORDS = re.compile(
     r"\b(?:haz|hazme|toma|saca|mueve|mover|abre|cierra|sube|baja|gira|lee|leer|detecta|mira|muestra|ensena|"
     r"enciende|apaga|coge|deja|saluda|senala|asiente|niega|estirate|vuelve|para|detente|captura|fotografia|"
     r"take|move|open|close|raise|lower|turn|read|detect|look|show|switch|pick|put|wave|point|nod|stretch|"
-    r"stop|capture|go|grab|release|describe|que ves|what do you see|foto|photo|picture)\b|"
+    r"stop|capture|go|grab|release|describe|que ves|what do you see|foto|photo|picture|ejecuta\w*|repite\w*|"
+    r"run|execute|repeat)\b|"
     r"拍|移动|打开|关闭|停|看到什么|读",
 )
 SMALL_TALK = re.compile(
@@ -127,7 +130,7 @@ ABOUT = ("PhysicalOS connects physical devices such as cameras and robot arms to
          "it hears the operator and drives the devices through PhysicalOS.")
 
 
-def chat_prompt(text, language, devices):
+def chat_prompt(text, language, devices, history=""):
     inventory = [
         [device["label"].removeprefix("SIMULATED "),
          [cap["name"] for cap in device["capabilities"] if cap["health"] == "ready"]]
@@ -139,8 +142,10 @@ def chat_prompt(text, language, devices):
         f"{language_name(language)}. Do not call any tool. If they ask whether you hear them, say yes and ask what "
         "they would like you to do. If they thank you, answer kindly. If they ask about you, PhysicalOS or "
         f"OpenClaw, use this: {ABOUT} Use everyday names (camera, arm), never IDs or tool names. "
-        "Never answer NO_REPLY.\nConnected devices: " + json.dumps(inventory, separators=(",", ":"), ensure_ascii=False) +
-        "\nOperator said: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language)
+        "Never answer NO_REPLY. If they ask about earlier in this conversation (what you saw, did or said), answer "
+        "from the conversation below and do not invent anything it does not show.\nConnected devices: " +
+        json.dumps(inventory, separators=(",", ":"), ensure_ascii=False) + "\n" + history +
+        "Operator said: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language)
     )
 
 
@@ -450,7 +455,7 @@ ACTION_HINT = (
     "give colours as RGB 0-255, for example red r=255 g=0 b=0, green r=0 g=255 b=0, blue r=0 g=0 b=255. "
 )
 
-async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
+async def openclaw(text, language, mission_id, turn_id, agent, mode, local, history=""):
     device_mode = "simulated" if mode == "simulation" else "physical"
     if mission_id is None:
         instructions = (
@@ -482,7 +487,7 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
             "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
             "Keep the supplied mission unchanged."
         )
-    prompt = (f"{instructions}\nReply with one plain-text sentence in {language_name(language)}.\n"
+    prompt = (f"{instructions}\nReply with one plain-text sentence in {language_name(language)}.\n{history}"
               "Voice transcript: " + json.dumps(text, ensure_ascii=False))
     command = ["openclaw", "agent", "--agent", agent, "--session-key", "voice-" + turn_id,
                "--timeout", "45", "--message-file", "-", "--json"]
@@ -517,7 +522,7 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
     return reply, receipt.get("successfulToolNames", [])
 
 
-def warm_prompt(text, language, devices, turn_id, mission_id=None):
+def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", resolved=None):
     if mission_id is None:
         inventory = [
             [device["label"], [cap["name"] for cap in device["capabilities"] if cap["health"] == "ready"]]
@@ -564,17 +569,20 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             "After the tool returns, say a short acknowledgement and stop.\n"
             "Available calls: " + json.dumps(options, separators=(",", ":"))
         )
-        match = offline_choice(text, devices)
+        match = resolved or offline_choice(text, devices)
         if match:
             device = next(d for d in devices if d["device_id"] == match["device_id"])
+            fields = {key: match[key] for key in ("capability", "device_id", "arguments")}
             # The complete call, to copy as is: MiniCPM5 otherwise added fields such as "mode" and had to retry.
             call = {"action": "capability.invoke", "mission_id": mission_id, "idempotency_key": f"voice:{turn_id}:invoke",
-                    **dict(match, connection_epoch=device["connection_epoch"])}
-            goal += ("\nThe phrase matches this catalog call; unless the transcript asks for something else, call "
+                    **dict(fields, connection_epoch=device["connection_epoch"])}
+            said = (f"The phrase refers to the conversation ({match['reason']})" if resolved
+                    else "The phrase matches this catalog call")
+            goal += (f"\n{said}; unless the transcript asks for something else, call "
                      "physical_os__physical_execute with exactly these fields and no others: "
                      + json.dumps(call, separators=(",", ":")))
     # MiniCPM5 answered short commands such as "Sube el brazo" with OpenClaw's silent NO_REPLY token.
-    return (f"{goal}\nThe speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
+    return (f"{goal}\n{history}The speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
             "Voice transcript: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language))
 
 
@@ -615,6 +623,14 @@ def result_reply(snapshot, language, mode):
             reply = localized(language, "No veo objetos claros.", "I don't see any clear objects.", "我没有看到明显的物体。")
         else:
             reply = localized(language, f"Veo {seen}.", f"I see {seen}.", f"我看到{seen}。")
+        return localized(language, "Simulación: ", "Simulation: ") + reply if mode == "simulation" else reply
+    if name == OCR:
+        result = (snapshot.get("result") or {}).get("result") or {}
+        lines = [" ".join(str(line.get("text", "")).split()) for line in result.get("lines") or []
+                 if isinstance(line, dict)] if isinstance(result, dict) else []
+        read = " / ".join(line for line in lines if line)[:160]
+        reply = (localized(language, f"Texto leído: {read}.", f"Text read: {read}.", f"读到的文字：{read}。") if read
+                 else localized(language, "No veo texto legible.", "I don't see any readable text.", "我没有看到可读的文字。"))
         return localized(language, "Simulación: ", "Simulation: ") + reply if mode == "simulation" else reply
     replies = {
         "vision.capture.v1": ("Foto capturada.", "Photo captured."),
@@ -699,3 +715,159 @@ def best_snapshot(snapshots):
     if detections:
         return max(detections, key=lambda s: len(boxes_of(s)))
     return succeeded[-1]
+
+
+# ---------- references to earlier turns ----------
+
+REPEAT = re.compile(r"\b(?:otra vez|de nuevo|repite\w*|repetir|vuelve a hacer\w*|hazlo otra|(?:la )?ultima accion|"
+                    r"again|repeat\w*|once more|one more time|(?:the )?last action)\b|再(?:来|做|拍)?一次|重复")
+OTHER_DEVICE = re.compile(r"\b(?:(?:con|en|desde|usa|usando) (?:la otra|el otro)|(?:la )?otra camara|(?:el )?otro brazo|"
+                          r"the other (?:camera|arm|one)|another (?:camera|arm))\b|另一个")
+SAID_BEFORE = re.compile(r"\b(?:ultim[ao]|primer[ao]?|last|first)\b.*\b(?:dicho|dijiste|mencionad[ao]|mencionaste|"
+                         r"nombrad[ao]|nombraste|said|mentioned|listed|named)\b")
+FIRST = re.compile(r"\b(?:primer[ao]?|first)\b")
+THAT_PHOTO = re.compile(r"\b(?:esa|esta|la|ultima|that|this|the|last)\s+(?:foto|imagen|captura|photo|picture|image)\b|"
+                        r"(?:那|这)张(?:照片|图)")
+DETECT_WORDS = re.compile(r"detect\w*|objetos?|objects?|que (?:hay|ves)|what (?:is|do you see)|物体|检测")
+OCR_WORDS = re.compile(r"\blee\b|\bleer\b|texto|\bread\b|\btext\b|文字")
+RECALL = re.compile(r"que (?:has visto|viste|habias visto|has hecho|hiciste|has dicho|dijiste|te (?:he|habia) "
+                    r"(?:dicho|pedido))|what (?:did you|have you) (?:see|seen|do|done|say|said)|what did i (?:say|ask)|"
+                    r"之前看到|刚才看到|刚才做")
+# The words a reply uses for each capability, to find «the last one you said».
+MENTIONS = {
+    "vision.capture.v1": r"\bfotos?\b|\bphotos?\b|\bpictures?\b|拍照",
+    DETECT: r"detect\w*|\bobjet\w*|\bobjects?\b|物体|检测",
+    OCR: r"\blee\w*|\bleer\b|\btexto\b|\bread\w*|\btext\b|文字",
+    "arm.tool_state.v1": r"estado de la herramienta|donde esta la herramienta|tool state|where the tool is",
+    "arm.home.v1": r"posicion inicial|home position|return home",
+    # Named but needing a choice (direction, open or close, which gesture): OpenClaw resolves those with the history.
+    "arm.nudge.v1": r"mover el brazo|mueve el brazo|move the arm",
+    "arm.gripper.v1": r"\bpinza\b|\bgripper\b",
+    GESTURE: r"\bgestos?\b|\bgestures?\b",
+    "ui.display.v1": r"(?:mostrar|muestro|ensenar)\b[^,.;]*\bpantalla\b|mostrar (?:mensajes?|informacion|texto)|"
+                     r"show(?:ing)? (?:messages?|information|text)|display(?:ing)? (?:messages?|information|text)|"
+                     r"on (?:the )?screen",
+}
+DEFAULT_ARGUMENTS = {"vision.capture.v1": {"target_view": "front"}, DETECT: {"source": "frame"}, OCR: {"source": "frame"},
+                     "arm.tool_state.v1": {}, "arm.home.v1": {}}
+
+
+def refers(text):
+    """Whether the phrase points back at the conversation («otra vez», «esa foto», «la última que has dicho»)."""
+    words = normalized(text or "")
+    return any(pattern.search(words) for pattern in (REPEAT, OTHER_DEVICE, SAID_BEFORE, THAT_PHOTO))
+
+
+def recall(text):
+    """«¿Qué has visto antes?»: a question about the conversation itself, answered from memory."""
+    words = normalized(text or "")
+    return bool(RECALL.search(words)) and not ACTION_WORDS.search(words) and not SAID_BEFORE.search(words)
+
+
+def mentioned(reply, first=False):
+    """The capability the previous reply named last (or first), e.g. «leer texto» in «hago fotos y leo texto»."""
+    words = normalized(reply or "")
+    found = []
+    for name, pattern in MENTIONS.items():
+        positions = [m.start() for m in re.finditer(pattern, words)]
+        if positions:
+            found.append((min(positions) if first else max(positions), name))
+    if not found:
+        return None
+    return (min if first else max)(found)[1]
+
+
+def _on_device(name, arguments, devices, prefer=None, avoid=None):
+    ready = [d for d in devices if supports(d, name, arguments) and d["device_id"] != avoid]
+    ready.sort(key=lambda d: d["device_id"] != prefer)
+    return ready[0] if ready else None
+
+
+def referenced_choice(text, conversation, devices):
+    """Resolve «otra vez», «la última acción que has dicho», «con la otra cámara» or «detecta objetos en esa foto».
+
+    Returns the catalog call it means, with a short `reason` for the prompt and the feed, or None.
+    """
+    if conversation is None or not conversation.turns or is_stop(text):
+        return None
+    words = normalized(text)
+    choice = None
+    if THAT_PHOTO.search(words) and (DETECT_WORDS.search(words) or OCR_WORDS.search(words)):
+        photo = conversation.last_evidence()
+        if photo:
+            name = OCR if OCR_WORDS.search(words) and not DETECT_WORDS.search(words) else DETECT
+            arguments = {"source": "evidence", "evidence_id": photo["evidence_id"]}
+            choice = (name, arguments, photo["device_id"], None, f"that photo is evidence {photo['evidence_id']}")
+    elif SAID_BEFORE.search(words):
+        # The latest reply that listed options («puedo hacer fotos, detectar objetos y leer texto»), else the latest
+        # reply that named one: «la primera» after «Texto leído» still means the list.
+        replies = [turn.reply for turn in reversed(conversation.turns)]
+        listed = next((r for r in replies if sum(bool(re.search(p, normalized(r))) for p in MENTIONS.values()) > 1),
+                      next((r for r in replies if mentioned(r)), ""))
+        name = mentioned(listed, first=bool(FIRST.search(words)))
+        if name in DEFAULT_ARGUMENTS:
+            choice = (name, DEFAULT_ARGUMENTS[name], None, None,
+                      f"the {'first' if FIRST.search(words) else 'last'} action you mentioned is {name}")
+    elif REPEAT.search(words) or OTHER_DEVICE.search(words):
+        wanted = "vision.capture.v1" if re.search(r"\bfoto|\bphoto|\bpicture|拍", words) else None
+        previous = conversation.last_action(wanted)
+        if previous:
+            other = OTHER_DEVICE.search(words)
+            choice = (previous["capability"], previous["arguments"], None if other else previous["device_id"],
+                      previous["device_id"] if other else None,
+                      f"repeat the last action {previous['capability']}" + (" on another device" if other else ""))
+    if choice is None:
+        return None
+    name, arguments, prefer, avoid, reason = choice
+    device = _on_device(name, arguments, devices, prefer, avoid)
+    if device is None:
+        return None
+    return dict(capability=name, device_id=device["device_id"], arguments=dict(arguments), reason=reason)
+
+
+def reference_gap(text, conversation, devices, language):
+    """What a reference cannot do on its own, said plainly: no other camera, or a choice still missing.
+
+    Returns (reply for plan B, note for OpenClaw) or None.
+    """
+    if conversation is None or not conversation.turns or is_stop(text):
+        return None
+    words = normalized(text)
+    if OTHER_DEVICE.search(words) and not SAID_BEFORE.search(words):
+        previous = conversation.last_action()
+        if previous and _on_device(previous["capability"], previous["arguments"], devices,
+                                   avoid=previous["device_id"]) is None:
+            es, en = CAPABILITIES.get(previous["capability"], ("hacer eso", "do that"))
+            reply = localized(language, f"No hay otro dispositivo que pueda {es}; solo {previous['device_id']}.",
+                              f"There is no other device that can {en}; only {previous['device_id']}.")
+            return reply, None
+    if SAID_BEFORE.search(words):
+        replies = [turn.reply for turn in reversed(conversation.turns)]
+        listed = next((r for r in replies if sum(bool(re.search(p, normalized(r))) for p in MENTIONS.values()) > 1),
+                      next((r for r in replies if mentioned(r)), ""))
+        name = mentioned(listed, first=bool(FIRST.search(words)))
+        if name and name not in DEFAULT_ARGUMENTS:
+            es, en = CAPABILITIES.get(name, (name, name))
+            reply = localized(language, f"La que dije fue {es}. ¿Cómo quieres que lo haga exactamente?",
+                              f"The one I said was to {en}. What exactly should I do?")
+            note = (f"The operator means the capability you mentioned, {name} ({en}). It needs a detail they did not "
+                    "give (a direction, a gesture, open or close, a message): ask for it in one short question "
+                    "and do not call any tool.\n")
+            return reply, note
+    return None
+
+
+def recall_reply(conversation, language):
+    """Plan B for «¿qué has visto antes?»: the last objects seen, or the last thing done."""
+    seen = next((a for a in (conversation.actions() if conversation else []) if "objects" in a), None)
+    if seen is not None:
+        objects = seen_objects([{"label": label} for label in seen["objects"]], language)
+        if objects is None:
+            return localized(language, "Antes no vi objetos claros.", "Earlier I didn't see any clear objects.")
+        return localized(language, f"Antes vi {objects}.", f"Earlier I saw {objects}.", f"之前我看到{objects}。")
+    if conversation and conversation.turns:
+        last = conversation.turns[-1]
+        return localized(language, f"Lo último que me dijiste fue: «{last.said}». Te respondí: {last.reply}",
+                         f"The last thing you said was: “{last.said}”. I answered: {last.reply}")
+    return localized(language, "Todavía no hemos hablado de nada en esta sesión.",
+                     "We haven't talked about anything yet in this session.")

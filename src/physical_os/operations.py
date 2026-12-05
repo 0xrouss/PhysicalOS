@@ -108,7 +108,7 @@ class Operations:
             raise Problem("NO_VALID_EVIDENCE", f"{message}: {device_id} is simulated and {mission['mission_id']} is physical. "
                           "Use a physical provider, or cancel this mission and create one with mode=simulation.")
         if capability in INFERENCE and arguments["source"] == "evidence":
-            self.evidence_path(mission["mission_id"], arguments["evidence_id"], mission["mode"])
+            self.evidence_path(arguments["evidence_id"], mission["mode"])
         is_rebot = device["adapter_kind"] == "seeed_b601_dm"
         if is_rebot and device["simulated"] != (mission["mode"] == "simulation"):
             raise Problem("NO_VALID_EVIDENCE", f"The reBot and mission must use the same execution mode: {device_id} is "
@@ -223,8 +223,10 @@ class Operations:
             self.store.db.execute("UPDATE operations SET acknowledged_at=coalesce(acknowledged_at,?) WHERE operation_id=?", (utc_now(), op_id))
         return {"ok": True, "operation_id": op_id}
 
-    def evidence_path(self, mission_id: str, evidence_id: str, mode: str) -> Path:
-        evidence = self.store.one("SELECT * FROM evidences WHERE evidence_id=? AND mission_id=?", (evidence_id, mission_id))
+    def evidence_path(self, evidence_id: str, mode: str) -> Path:
+        # An earlier mission's photo is allowed: a voice conversation opens one mission per turn, and «detect objects
+        # in that photo» analyses the photo it already took. A physical mission still never reads a simulated one.
+        evidence = self.store.one("SELECT * FROM evidences WHERE evidence_id=?", (evidence_id,))
         if evidence is None or (mode == "physical" and evidence["simulated"]):
             raise Problem("NO_VALID_EVIDENCE", "Evidence is unavailable in this mission", status=404)
         path = self.store.files / evidence["storage_path"]
@@ -239,7 +241,7 @@ class Operations:
         if op["capability"] not in INFERENCE or op["arguments"]["source"] != "evidence" or op["state"] not in {"running", "unknown"}:
             raise Problem("INVALID_ARGUMENT", "Operation does not accept an input image", status=422)
         mission = self.store.one("SELECT mode FROM missions WHERE mission_id=?", (op["mission_id"],))
-        return self.evidence_path(op["mission_id"], op["arguments"]["evidence_id"], mission["mode"])
+        return self.evidence_path(op["arguments"]["evidence_id"], mission["mode"])
 
     @staticmethod
     def previous(op: dict, digest: str) -> dict | None:
