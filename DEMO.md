@@ -133,7 +133,7 @@ Una persona habla y otra opera. Usad frases cortas en un solo idioma. El guion e
 
 La voz entiende inventario, foto («haz una foto»), escena («¿qué ves?»), desplazamientos de 1 cm en seis direcciones («sube el brazo», «mueve el brazo a la izquierda»), abrir y cerrar la pinza, volver a la posición inicial, «¿dónde está la herramienta?» y los gestos de la biblioteca: «saluda», «señala la cámara», «asiente», «niega», «estírate», «mira la mesa», «coge la pieza», «déjala en la caja». OpenClaw también recibe el resto de capacidades que declaran los dispositivos, con su esquema, salvo grabar, reproducir, calibrar y los movimientos absolutos. «Para» o «para el brazo» lanza `arm.stop.v1` en menos de un segundo sin pasar por el modelo; mientras el Stick espera el resultado de otro turno no escucha, así que para un STOP inmediato usad *Safety → STOP* en la consola. Los gestos tardan 6–11 s hasta la respuesta.
 
-1. Con la botella visible para la PineaCam, di «Vigila la mesa. Si alguien coge la botella, avísame» y espera a que la regla salga en *Rules*.
+1. Con la botella visible para la PineaCam, di «Vigila la mesa. Si alguien coge la botella, avísame» y espera a que la regla indique *Watching* en *Rules*.
 2. El juez coge la botella. En simulación, escribe `object pinecone-01 bottle absent` en el terminal de `physical-os demo`.
 3. El Mac dice el aviso y *Rules* muestra la alerta con una foto de la mesa. Para cortar la vigilancia antes de que se cumpla, di «Para de vigilar».
 
