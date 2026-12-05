@@ -10,13 +10,14 @@ from urllib.parse import urlsplit
 
 import httpx
 from jsonschema import Draft202012Validator
-from physical_os.models import COMMAND_ARGUMENTS, DETECT, OCR, FrameArgs
+from physical_os.models import COMMAND_ARGUMENTS, DESCRIBE, DETECT, OCR, FrameArgs
 
 
 INTERRUPTION = "[OpenClaw interruption]"
 TERMINAL = {"succeeded", "failed", "canceled", "cancelled", "timed_out", "unknown"}
 CAPABILITIES = {
     "vision.capture.v1": ("hacer fotos", "take photos"),
+    DESCRIBE: ("describir lo que veo", "describe what I see"),
     "vision.detect.v1": ("detectar objetos", "detect objects"),
     "vision.ocr.v1": ("leer texto", "read text"),
     "ui.display.v1": ("mostrar mensajes", "display messages"),
@@ -326,6 +327,35 @@ def sees(words):
                           r"看到(?:了)?什么", words))
 
 
+# Open questions about the scene, answered by MiniCPM-V through vision.describe.v1. Counting and boxing objects
+# («cuenta los objetos», «detecta») stay with vision.detect.v1, reading aloud («lee») with vision.ocr.v1.
+LOOK = re.compile(
+    r"que (?:objetos |cosas )?(?:ves|hay(?: delante| aqui| en la mesa)?|estas viendo)\b|describe|describeme|"
+    r"que (?:tengo|llevo|sostengo) (?:en la mano|en las manos|aqui|puesto)|que es (?:esto|eso)|"
+    r"cuant[ao]s (?:personas|gente|dedos)|de que color|que pone|que dice (?:la|el|esta|este|esa|ese)|"
+    r"que (?:marca|tipo de)|como (?:voy|estoy) vestid|mira (?:esto|esta|este|aqui)|"
+    r"what (?:objects |things )?(?:do |can )?you see|what am i (?:holding|wearing)|what is (?:this|that|in front)|"
+    r"how many (?:people|fingers)|what colou?r|what does (?:it|this|the \w+) say|describe|look at (?:this|me)|"
+    r"看到(?:了)?什么|这是什么|手里|什么颜色|几个人")
+COUNT_OR_READ = re.compile(r"\b(?:cuenta|contar|detecta\w*|lee|leer|count|detect\w*|read)\b|检测|读")
+CHANGED = re.compile(r"\b(?:y ahora|and now)\W*$|\b(?:y ahora que (?:ves|hay)|que ha cambiado|ha cambiado algo|"
+                     r"que hay de nuevo|que es diferente|what(?: has|'s)? changed|what is different)\b|现在呢|有什么变化")
+
+
+def wants_description(text):
+    words = normalized(text or "")
+    return bool(LOOK.search(words) or CHANGED.search(words)) and not COUNT_OR_READ.search(words)
+
+
+def describe_choice(text, devices):
+    """«¿Qué ves?», «¿qué tengo en la mano?»: vision.describe.v1 with the speaker's own words."""
+    if not wants_description(text):
+        return None
+    arguments = {"question": " ".join(str(text).split())[:500]}
+    device = next((d for d in devices if supports(d, DESCRIBE, arguments)), None)
+    return device and dict(capability=DESCRIBE, device_id=device["device_id"], arguments=arguments)
+
+
 def wants_photo_and_detect(text):
     words = normalized(text)
     return bool(re.search(r"foto|photo|picture|拍", words) and sees(words))
@@ -334,6 +364,9 @@ def wants_photo_and_detect(text):
 def photo_and_detect(text, devices):
     """«Haz una foto y dime qué ves»: both catalog calls, the photo first."""
     if not wants_photo_and_detect(text):
+        return None
+    if describe_choice(text, devices):
+        # A camera that can describe answers «haz una foto y dime qué ves» with one photo and one answer.
         return None
     choices = []
     for name, arguments in (("vision.capture.v1", {"target_view": "front"}), (DETECT, {"source": "frame"})):
@@ -348,6 +381,8 @@ def offline_choice(text, devices):
     """Recognize the fixed demo prompts using the live provider declarations."""
     if gesture := gesture_choice(text, devices):
         return gesture
+    if described := describe_choice(text, devices):
+        return described
     words = normalized(text)
     direction = next((value for pattern, value in DIRECTION_WORDS if re.search(pattern, words)), None)
     if is_stop(text):
@@ -393,7 +428,9 @@ async def llm_choice(text, devices):
         "Translate the transcript into one PhysicalOS device capability. Use only ready capabilities from the "
         "inventory. Only include arguments of the chosen capability. For vision.capture.v1 use only "
         "{\"target_view\":\"front\"}, with side or back if requested. A question like What do you see or "
-        "Qué ves requests vision.detect.v1 with {\"source\":\"frame\"}. For arm.nudge.v1 use the requested "
+        "Qué ves, what am I holding, colours, how many people or what a card says request vision.describe.v1 with "
+        "{\"question\": the transcript}; vision.detect.v1 with {\"source\":\"frame\"} only counts or detects "
+        "objects. For arm.nudge.v1 use the requested "
         "direction and cm=1 if the distance is unspecified. For arm.gripper.v1 use action=open if the "
         "schema accepts it and opening was requested. For a named arm gesture (wave, nod, shake, stretch, rest, look "
         "down, point at the camera, pick up the part, put it in the box) use arm.gesture.v1 with the matching name "
@@ -477,8 +514,10 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local, hist
             "with action=capability.invoke, "
             f"mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke, capability and arguments. "
             "Use the declared arguments. For a photo use vision.capture.v1 with target_view=front "
-            "unless the user requests another view. For a scene description use vision.detect.v1 "
-            "with source=frame. When advertised, use arm.nudge.v1 with the requested direction and "
+            "unless the user requests another view. For an open question about what the camera sees (qué ves, "
+            "qué tengo en la mano, de qué color, cuántas personas, qué pone, describe) use vision.describe.v1 with "
+            "arguments {question: the transcript}; use vision.detect.v1 with source=frame only to count or detect "
+            "objects and vision.ocr.v1 only to read text aloud. When advertised, use arm.nudge.v1 with the requested direction and "
             "cm=1 if no distance was specified, or arm.gripper.v1 with action=open to open the gripper. "
             "For a named arm gesture (saluda, señala la cámara, coge la pieza, déjala en la caja, asiente, niega, "
             "estírate, mira la mesa, reposo) use arm.gesture.v1 with the matching name from its enum. "
@@ -529,13 +568,16 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", r
             for device in devices
         ]
         goal = ("In one short spoken sentence of at most 20 words, name what is connected and only two or three "
-                "things it can do, for example: I have a PineaCam camera: I can take photos, detect objects and read text. "
+                "things it can do, for example: I have a PineaCam camera: I can describe what I see, detect objects and read text. "
                 "Use everyday terms such as camera, arm and screen; omit IDs and tool names. No tool call is needed.\n"
                 "Inventory: " + json.dumps(inventory, separators=(",", ":")))
     else:
         templates = {
             "take a photo (haz una foto)": ("vision.capture.v1", {"target_view": "front"}),
-            "describe the scene (qué ves, what do you see)": ("vision.detect.v1", {"source": "frame"}),
+            "describe or answer a question about what the camera sees (qué ves, qué tengo en la mano, de qué color, "
+            "cuántas personas, qué pone, describe)": (DESCRIBE, {"question": " ".join(str(text).split())[:500]}),
+            "count or detect objects (cuenta los objetos, detecta objetos)": ("vision.detect.v1", {"source": "frame"}),
+            "read text aloud (lee el texto)": (OCR, {"source": "frame"}),
             "move the arm (mueve el brazo a la izquierda)": ("arm.nudge.v1", {"direction": "left", "cm": 1}),
             "open the gripper (abre la pinza)": ("arm.gripper.v1", {"action": "open"}),
             "close the gripper (cierra la pinza)": ("arm.gripper.v1", {"action": "close"}),
@@ -617,6 +659,11 @@ def result_reply(snapshot, language, mode):
     name = snapshot["capability"]
     if snapshot["state"] != "succeeded":
         return failure_reply(snapshot, language)
+    if name == DESCRIBE:
+        result = (snapshot.get("result") or {}).get("result") or {}
+        reply = " ".join(str(result.get("answer") or "").split()) if isinstance(result, dict) else ""
+        reply = reply or localized(language, "No he podido describir la imagen.", "I could not describe the picture.")
+        return localized(language, "Simulación: ", "Simulation: ") + reply if mode == "simulation" else reply
     if name == "vision.detect.v1":
         seen = seen_objects(boxes_of(snapshot), language)
         if seen is None:
@@ -708,6 +755,10 @@ def seen_objects(boxes, language):
 
 def best_snapshot(snapshots):
     """Of the operations one turn ran, the one to report: a success, and for detection the one that saw most."""
+    described = [s for s in snapshots if s["capability"] == DESCRIBE]
+    if described:
+        # vision.describe.v1 runs its own photo (and, offline, a detection); its answer is the one to say.
+        return described[-1]
     succeeded = [s for s in snapshots if s["state"] == "succeeded"]
     if not succeeded:
         return snapshots[-1]
@@ -736,6 +787,7 @@ RECALL = re.compile(r"que (?:has visto|viste|habias visto|has hecho|hiciste|has 
 # The words a reply uses for each capability, to find «the last one you said».
 MENTIONS = {
     "vision.capture.v1": r"\bfotos?\b|\bphotos?\b|\bpictures?\b|拍照",
+    DESCRIBE: r"\bdescrib\w*",
     DETECT: r"detect\w*|\bobjet\w*|\bobjects?\b|物体|检测",
     OCR: r"\blee\w*|\bleer\b|\btexto\b|\bread\w*|\btext\b|文字",
     "arm.tool_state.v1": r"estado de la herramienta|donde esta la herramienta|tool state|where the tool is",
@@ -755,7 +807,7 @@ DEFAULT_ARGUMENTS = {"vision.capture.v1": {"target_view": "front"}, DETECT: {"so
 def refers(text):
     """Whether the phrase points back at the conversation («otra vez», «esa foto», «la última que has dicho»)."""
     words = normalized(text or "")
-    return any(pattern.search(words) for pattern in (REPEAT, OTHER_DEVICE, SAID_BEFORE, THAT_PHOTO))
+    return any(pattern.search(words) for pattern in (REPEAT, OTHER_DEVICE, SAID_BEFORE, THAT_PHOTO, CHANGED))
 
 
 def recall(text):
@@ -792,7 +844,15 @@ def referenced_choice(text, conversation, devices):
         return None
     words = normalized(text)
     choice = None
-    if THAT_PHOTO.search(words) and (DETECT_WORDS.search(words) or OCR_WORDS.search(words)):
+    if CHANGED.search(words) and (photo := conversation.last_evidence()):
+        # «¿Y ahora qué ha cambiado?»: look again and compare with the last photo of the conversation.
+        arguments = {"question": " ".join(str(text).split())[:500], "compare_evidence_id": photo["evidence_id"]}
+        choice = (DESCRIBE, arguments, photo["device_id"], None,
+                  f"look again and compare with the earlier photo {photo['evidence_id']}")
+    elif THAT_PHOTO.search(words) and wants_description(text) and (photo := conversation.last_evidence()):
+        arguments = {"question": " ".join(str(text).split())[:500], "source": "evidence", "evidence_id": photo["evidence_id"]}
+        choice = (DESCRIBE, arguments, photo["device_id"], None, f"that photo is evidence {photo['evidence_id']}")
+    elif THAT_PHOTO.search(words) and (DETECT_WORDS.search(words) or OCR_WORDS.search(words)):
         photo = conversation.last_evidence()
         if photo:
             name = OCR if OCR_WORDS.search(words) and not DETECT_WORDS.search(words) else DETECT

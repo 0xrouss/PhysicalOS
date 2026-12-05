@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 from pydantic import ValidationError
 
 from .capability_schema import validate_instance
-from .models import BUILTIN_CAPABILITIES, CLEAR, INFERENCE, INFERENCE_RESULTS, PREVIEW, PROMPT, PreviewResult, DeviceResult, ImageMetadata, Session, View, display_result
+from .models import BUILTIN_CAPABILITIES, CLEAR, DESCRIBE, INFERENCE, INFERENCE_RESULTS, PREVIEW, PROMPT, PreviewResult, DeviceResult, ImageMetadata, Session, View, display_result
 from .registry import Registry, resources
 from .storage import CAMERA, Problem, Settings, Storage, new_id, packed, utc_now
 
@@ -72,6 +72,8 @@ class Operations:
         self.inspect = inspect_image
         self.validate_view: Callable[[dict, dict, Observation], dict] | None = None
         self.on_presentation_failure: Callable[[dict, str], None] | None = None
+        from .describe import Describer
+        self.describer = Describer(self)
 
     def get(self, op_id: str) -> dict:
         row = self.store.one("SELECT * FROM operations WHERE operation_id=?", (op_id,))
@@ -98,6 +100,16 @@ class Operations:
             raise Problem("STALE_SESSION", "Device session changed", True)
         if device["status"] != "online":
             raise Problem("DEVICE_OFFLINE", "Device is offline", True)
+        if capability == DESCRIBE:
+            # Served by PhysicalOS on top of the camera's own photo capability.
+            camera = next((item for item in device["capabilities"] if item["name"] == CAMERA), None)
+            source = arguments.get("source", "camera")
+            if source == "camera" and (camera is None or camera["health"] != "ready"):
+                raise Problem("CAPABILITY_UNAVAILABLE", "vision.describe.v1 needs a ready camera", True)
+            if mission["mode"] == "physical" and device["simulated"]:
+                raise Problem("NO_VALID_EVIDENCE", f"A physical mission requires a physical camera: {device_id} is simulated "
+                              f"and {mission['mission_id']} is physical.")
+            return self.describer.queue(mission, device, arguments, key)
         cap = next((item for item in device["capabilities"] if item["name"] == capability), None)
         if cap is None and capability not in BUILTIN_CAPABILITIES:
             raise Problem("UNSUPPORTED_CAPABILITY", "This device has not declared the capability", status=422)

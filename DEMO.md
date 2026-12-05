@@ -50,6 +50,8 @@ open http://127.0.0.1:8000/
 
 Alternativa en primer plano: `uv run physical-os serve --profile physical --host 0.0.0.0` en una terminal y `uv run --with mpremote==1.27.0 python -m discovery` en otra.
 
+**La cámara entiende lo que ve** (`vision.describe.v1`: foto de la PineaCam + MiniCPM-V-4.7 de ModelBest, ~2–3 s). El servidor necesita `MODELBEST_API_KEY` en el `.env` de la raíz desde la que arranca (o en su entorno). Sin red responde con la detección YOLO local y lo dice. Frases para los jueces: *«¿Qué tengo en la mano?»*, *«¿Cuántas personas hay y de qué color es mi camiseta?»* y, tras mover algo, *«¿Y ahora qué ha cambiado?»*. «Cuenta los objetos» sigue usando la detección y «lee el texto», el OCR.
+
 **2 · Gateway de OpenClaw** (MiniCPM5 vía ModelBest; `MODELBEST_API_KEY` en `.env`). Comprobad que `openclaw --version` devuelve 2026.12.2.
 
 ```sh

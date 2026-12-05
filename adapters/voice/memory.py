@@ -37,6 +37,8 @@ def summary(snapshot):
     boxes = inner.get("boxes")
     if isinstance(boxes, list):
         action["objects"] = [box.get("label") for box in boxes if isinstance(box, dict) and box.get("label")][:8]
+    if isinstance(inner.get("answer"), str):
+        action["answer"] = clip(inner["answer"], 160)
     lines = inner.get("lines")
     if isinstance(lines, list):
         action["text"] = clip(" / ".join(str(line.get("text", line) if isinstance(line, dict) else line)
@@ -106,9 +108,11 @@ class Conversation:
                     line += f" -> {action.get('state')}"
                 if "objects" in action:
                     line += " saw " + (", ".join(action["objects"]) or "nothing")
+                if action.get("answer"):
+                    line += " answered " + json.dumps(action["answer"], ensure_ascii=False)
                 if action.get("text"):
                     line += " read " + json.dumps(action["text"], ensure_ascii=False)
-                if action is latest and action["capability"] == "vision.capture.v1":
+                if action is latest and action["capability"] in {"vision.capture.v1", "vision.describe.v1"}:
                     line += f" photo {action['evidence_id']}"
                 lines.append(line)
         return ("Conversation so far, oldest first (context for references like again, the last one, that photo; "

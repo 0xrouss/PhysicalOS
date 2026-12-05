@@ -20,7 +20,7 @@
     };
     const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 4, capabilities: 5 };
     const TITLES = {
-        'vision.capture.v1': 'Capture photo', 'vision.preview.v1': 'Live view', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text',
+        'vision.capture.v1': 'Capture photo', 'vision.preview.v1': 'Live view', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text', 'vision.describe.v1': 'Describe (MiniCPM-V)',
         'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask a person',
         'arm.state.v1': 'Read joints', 'arm.move_joints.v1': 'Set joint angles', 'arm.home.v1': 'Return home',
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
@@ -545,6 +545,7 @@
                 return r.boxes ? `${r.boxes.length} object${r.boxes.length === 1 ? '' : 's'}: ${r.boxes.slice(0, 3).map(b => `${b.label} ${Math.round(b.score * 100)}%`).join(', ')}` : `on ${args.source}`;
             case 'vision.ocr.v1':
                 return r.lines ? (r.lines.map(l => `“${l.text}”`).join(' ') || 'no text') : `on ${args.source}`;
+            case 'vision.describe.v1': return r.answer ? `“${r.answer}”` : `“${args.question || 'Describe what you see'}”`;
             case 'ui.display.v1': return `“${args.text}”`;
             case 'ui.prompt.v1': return `“${args.prompt}”${op.interaction?.answer ? ` → ${op.interaction.answer}` : op.interaction ? ` · ${op.interaction.state}` : ''}`;
             default: {
@@ -788,7 +789,7 @@
     mic.hidden = !micReady();
 
     // ---------- spotlight ----------
-    function visual(op) { return op && (op.evidence_id || ['vision.detect.v1', 'vision.ocr.v1'].includes(op.capability)); }
+    function visual(op) { return op && (op.evidence_id || ['vision.detect.v1', 'vision.ocr.v1'].includes(op.capability) || (op.capability === 'vision.describe.v1' && inner(op)?.evidence_id)); }
     function renderSpotlight() {
         const arms = S.devices.filter(d => deviceKind(d) === 'arm');
         const latest = S.operations.find(op => op.capability !== 'ui.prompt.v1' || op.requested_by !== 'system');
@@ -958,7 +959,7 @@
         node.append(frame);
         const foot = el('div', { class: 'shot-foot' });
         node.append(foot);
-        const evidenceId = op.evidence_id || (op.arguments?.source === 'evidence' ? op.arguments.evidence_id : null);
+        const evidenceId = op.evidence_id || r.evidence_id || (op.arguments?.source === 'evidence' ? op.arguments.evidence_id : null);
         const isVision = visual(op) && !op.error;
         if (op.error || op.state === 'failed') {
             frame.append(el('div', { class: 'outcome failed' }, `✗ ${failure(op)}`, op.error?.code ? el('small', { class: 'tech' }, op.error.code) : null));
@@ -992,6 +993,11 @@
         }
         if (op.capability === 'vision.ocr.v1' && r.lines) {
             foot.append(el('div', { class: 'ocr-lines' }, r.lines.length ? r.lines.map(l => el('div', {}, `“${l.text}”`, el('span', {}, `${Math.round(l.score * 100)}% sure`))) : el('div', { class: 'muted' }, 'No text found')));
+        }
+        if (op.capability === 'vision.describe.v1') {
+            foot.append(el('div', { class: 'said describe' }, el('p', {}, `Q: “${op.arguments?.question || 'Describe what you see'}”`),
+                r.answer ? el('p', {}, el('b', {}, r.answer)) : el('div', { class: 'muted' }, op.error ? '' : 'Looking…'),
+                r.answer ? tech(`${r.fallback ? 'local detection (MiniCPM-V offline)' : r.model} · ${Math.round(r.latency_ms)} ms`) : null));
         }
         if (op.capability === 'vision.detect.v1' && r.boxes) {
             foot.append(el('div', { class: 'found' }, r.boxes.length ? r.boxes.map(b => el('span', {}, words(b.label), el('b', {}, `${Math.round(b.score * 100)}%`))) : el('span', { class: 'muted' }, 'No objects found'),

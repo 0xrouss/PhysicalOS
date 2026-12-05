@@ -4,7 +4,7 @@ from collections.abc import Callable
 from time import monotonic
 
 from .capability_schema import check_schema
-from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, INFERENCE, PREVIEW, INFERENCE_RESULTS, Heartbeat, ListInput, Register, Session
+from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, DESCRIBE, INFERENCE, DescribeResult, PREVIEW, INFERENCE_RESULTS, Heartbeat, ListInput, Register, Session
 from .storage import CAMERA, SCREEN, Problem, Settings, Storage, packed, utc_now
 
 
@@ -16,6 +16,9 @@ def resources(capability: str, arguments: dict) -> set[str]:
         return {"preview"}
     if capability in SCREEN:
         return {"display"}
+    if capability == DESCRIBE:
+        # The photo it takes reserves the camera; the model call itself holds nothing on the device.
+        return set()
     if capability in INFERENCE:
         return {"camera", "npu"} if arguments["source"] == "frame" else {"npu"}
     return {"device"}
@@ -176,7 +179,8 @@ class Registry:
             if request.online_only and device["status"] != "online":
                 continue
             caps = [c for c in device["capabilities"] if c["name"] != "ui.clear.v1"]
-            if request.capability and not any(c["name"] == request.capability for c in caps):
+            wanted = CAMERA if request.capability == DESCRIBE else request.capability
+            if request.capability and not any(c["name"] == wanted for c in caps):
                 continue
             for cap in caps:
                 name = cap["name"]
@@ -185,6 +189,13 @@ class Registry:
                                output_schema=INFERENCE_RESULTS[name].model_json_schema())
                 elif name not in BUILTIN_CAPABILITIES:
                     cap["declared_by_device"] = True
+            camera = next((c for c in caps if c["name"] == CAMERA), None)
+            if camera is not None and not any(c["name"] == DESCRIBE for c in caps):
+                caps.append({"name": DESCRIBE, "health": camera["health"], "served_by": "physical_os",
+                             "properties": {"description": "Open questions about what the camera sees, answered by "
+                                            "MiniCPM-V from a new photo: «¿qué ves?», «¿qué tengo en la mano?», «¿qué ha cambiado?»."},
+                             "input_schema": COMMAND_ARGUMENTS[DESCRIBE].json_schema(),
+                             "output_schema": DescribeResult.model_json_schema()})
             device.update(schema_version=1, capabilities=caps,
                           busy_resources=sorted(self.busy(device["device_id"], device["connection_epoch"])))
             visible.append(device)

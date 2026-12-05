@@ -83,6 +83,10 @@ async def status(runtime, request: StatusInput):
         else:
             operation = runtime.operations.get(request.operation_id)
             evidence = store.rows("SELECT * FROM evidences WHERE operation_id=?", (request.operation_id,))
+            described = ((operation.get("result") or {}).get("result") or {}).get("evidence_id")
+            if not evidence and operation["capability"] == "vision.describe.v1" and described:
+                # vision.describe.v1 looked at the photo of its own capture (or a stored one).
+                evidence = store.rows("SELECT * FROM evidences WHERE evidence_id=?", (described,))
             snapshot = {key: value for key, value in operation.items() if key != "completion_hash"}
             snapshot["evidences"] = [{key: value for key, value in row.items() if key != "storage_path"} for row in evidence]
         events, cursor, more = _events(store, request, after)
@@ -157,6 +161,11 @@ def build_mcp(runtime):
                         "mission.create requires template_id=document_three_views, fixture_id=three_faces_v1, goal_text and mode. "
                         "capability.invoke requires device_id, connection_epoch, capability and arguments; without mission_id "
                         "it joins the open mission or opens a quick-actions mission that mission.create later replaces. "
+                        "For open questions about what the camera sees (what do you see, what am I holding, colours, "
+                        "how many people, what changed) invoke vision.describe.v1 on the camera with "
+                        "{question: the speaker's words}; it takes the photo itself and returns result.answer in the "
+                        "question's language. Wait for it with physical_status operation_id and wait_ms. "
+                        "Use vision.detect.v1 only to count or box objects and vision.ocr.v1 only to read text aloud. "
                         "vision.capture.v1 takes {} for a plain photo; only the three-view challenge adds "
                         "{target_view: front, side or back, verify_view: true} to check the view marker. "
                         "ui.display.v1 arguments are {text}. ui.prompt.v1 arguments are {prompt, choices: [{id, label}]}. "
