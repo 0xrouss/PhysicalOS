@@ -172,6 +172,8 @@ uv run --with pyserial python -m adapters.voice --token-dir "$SIM_DIR" --agent o
 
 Mantén **A** (GPIO11), di «haz una foto con la cámara» y suelta. Comprueba que la pantalla muestra «Simulación: Foto capturada», que el Stick reproduce esa frase, y que la operación `vision.capture.v1` llega a `succeeded` en el servidor. Anota el `operation_id` y los tiempos. Repite manteniendo A y pulsando **B** (GPIO12) antes de soltar para verificar cancelación. B cancela la grabación o la respuesta y solicita cancelar el turno. Una orden ya entregada a un dispositivo puede terminar igualmente.
 
+Añade `--mac-speaker` al comando del puente USB o configura `PHYSICAL_OS_VOICE_MAC_SPEAKER=1` para que las respuestas del Stick suenen en el Mac con `afplay`. La pantalla del Stick sigue mostrando el texto de la respuesta.
+
 Para una foto física, arranca PhysicalOS con perfil físico, una cámara física registrada y OpenClaw configurado con ese MCP. Quita `--token-dir`, usa los tokens de operador y MCP de tu `.env` local y añade `--profile physical`. Pronuncia la misma frase y confirma el JPEG físico en `physical_status` del ID de operación. USB serie funciona con el aislamiento de clientes de MUSZ_Guest. La voz usa USB y no necesita las credenciales Wi-Fi de la cámara. El upload conserva firmware, ajustes de arranque y las otras apps.
 
 ## Contrato de eventos para la UI

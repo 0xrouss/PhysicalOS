@@ -3,6 +3,7 @@
 import asyncio
 import base64
 from pathlib import Path
+import sys
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
@@ -162,6 +163,68 @@ def test_bridge_runs_console_input_like_a_stick_turn_with_the_same_stt(monkeypat
     # The typed order asked for silence; the recorded one is spoken on the Mac.
     assert spoken == ["Simulation: gesture completed."]
     assert played == ["afplay"]
+
+
+@pytest.mark.parametrize(("flags", "env", "mac_speaker", "exit_code"), [
+    ([], "0", False, 0),
+    (["--mac-speaker"], "0", True, 0),
+    ([], "1", True, 0),
+    (["--mac-speaker"], "0", True, 1),
+])
+def test_stick_speaker_routing(monkeypatch, tmp_path, flags, env, mac_speaker, exit_code):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import __main__ as voice, audio
+
+    model = tmp_path / "model.bin"
+    model.touch()
+    monkeypatch.setattr(sys, "argv", ["voice", "--usb", "test-port", "--model", str(model),
+                                     "--agent", "offline", "--profile", "simulation", "--language", "en", *flags])
+    monkeypatch.setenv("PHYSICAL_OS_VOICE_MAC_SPEAKER", env)
+    monkeypatch.setenv("PHYSICAL_OS_MCP_TOKEN", "mcp-token")
+    monkeypatch.setenv("PHYSICAL_OS_OPERATOR_TOKEN", "operator-token")
+    http = FakeOperator([])
+    packets, played = [], []
+    reply = "The gesture is complete."
+    wav = b"RIFF"
+
+    async def send(phase, **fields):
+        packets.append((phase, fields))
+
+    async def choose(*args):
+        return reply
+
+    async def wait():
+        return exit_code
+
+    async def afplay(executable, path):
+        played.append((executable, path.read_bytes()))
+        return SimpleNamespace(returncode=exit_code, wait=wait)
+
+    async def run(args):
+        bridge = voice.Bridge(args, http, None)
+        monkeypatch.setattr(bridge, "choose", choose)
+        await bridge.turn(pcm=b"\0\0" * audio.RATE, send=send)
+
+    monkeypatch.setattr(voice, "run", run)
+    monkeypatch.setattr(voice, "load_dotenv", lambda: None)
+    monkeypatch.setattr(audio, "transcribe", lambda *args: ("Wave", "en"))
+    monkeypatch.setattr(audio, "speak", lambda *args: wav)
+    monkeypatch.setattr(audio, "duration", lambda _: 0)
+    monkeypatch.setattr(voice.asyncio, "create_subprocess_exec", afplay)
+    voice.main()
+
+    assert packets[:3] == [("transcribing", {}), ("thinking", {}), ("reply", {"text": reply})]
+    assert packets[-1] == ("done", {})
+    if mac_speaker:
+        assert packets[3:-1] == []
+        assert played == [("afplay", wav)]
+    else:
+        assert packets[3:-1] == [("audio_begin", {"length": len(wav)}),
+                                 ("audio", {"data": base64.b64encode(wav).decode()}), ("audio_end", {})]
+        assert played == []
+    response = http.events[-1]
+    assert (response["type"], response["text"], response["details"]["origin"]) == ("voice.response", reply, "stick")
+    assert response["details"].get("tts_error", False) == bool(exit_code)
 
 
 def test_stick_and_console_turns_never_overlap(monkeypatch):

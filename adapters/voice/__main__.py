@@ -527,6 +527,7 @@ class Bridge:
     async def _turn(self, *, text, pcm, send, reply_path, origin, speak):
         turn_id = str(uuid4())
         language = "en" if self.args.language == "auto" else self.args.language
+        stick_audio = send is not None and not getattr(self.args, "mac_speaker", False)
         if self.memory.expire():
             print("Voice conversation expired after ten quiet minutes", flush=True)
         self.turn_actions = []
@@ -555,7 +556,7 @@ class Bridge:
                     metrics["ready_ms"] = round((monotonic() - started) * 1000)
                     if previous:
                         await previous
-                    if send:
+                    if stick_audio:
                         await send("audio_begin", length=len(wav))
                         for offset in range(0, len(wav), 768):
                             await send("audio", data=base64.b64encode(wav[offset:offset + 768]).decode())
@@ -656,7 +657,7 @@ class Bridge:
                     reply_path.write_bytes(audio.join_wavs(saved))
                 metrics.setdefault("ready_ms", round((monotonic() - started) * 1000))
                 await publish("response", reply, origin=origin, **metrics)
-                if speech and not send and not reply_path:
+                if speech and not stick_audio and not reply_path:
                     print(f"playback_complete_ms={round((monotonic()-started)*1000)}", flush=True)
                 if send:
                     await send("done")
@@ -669,7 +670,7 @@ class Bridge:
                 metrics["tts_error"] = True
                 await publish("response", reply, origin=origin, **metrics)
                 if send:
-                    await send("audio_error")
+                    await send("audio_error" if stick_audio else "done")
 
 
 @asynccontextmanager
@@ -902,6 +903,9 @@ def main():
     parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--token-dir", type=Path, help="directory printed by adapters.sim")
     parser.add_argument("--no-speech", action="store_true")
+    parser.add_argument("--mac-speaker", action="store_true",
+                        default=os.getenv("PHYSICAL_OS_VOICE_MAC_SPEAKER") == "1",
+                        help="play StickS3 replies on the Mac (also PHYSICAL_OS_VOICE_MAC_SPEAKER=1)")
     parser.add_argument("--reply-wav", type=Path, help="save the synthesized reply instead of playing it on the Mac")
     args = parser.parse_args()
     args.url = args.url.rstrip("/")
