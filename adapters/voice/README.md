@@ -135,6 +135,29 @@ Las acciones abren una misión para cada turno y la cierran al terminar, con cla
 
 El puente mantiene la sesión MCP en una tarea propia. Si PhysicalOS se reinicia, la siguiente llamada recibe `Session not found`; el puente abre otra sesión y repite la llamada con la misma clave de idempotencia. Antes, cada turno fallaba hasta reiniciar el puente y, con `--usb`, el puente terminaba. Un turno que falla por cualquier motivo responde «No pude completar la solicitud» y el puente sigue escuchando. Con la demo simulada los tokens cambian en cada arranque, así que tras reiniciar `physical-os demo` hay que reiniciar también el puente.
 
+## Desde la consola, sin StickS3
+
+La caja *Talk to the body* del panel Voice manda texto (Enter) o una grabación del micro (mantener pulsado, o pulsar para empezar y otra vez para enviar) a `POST /api/operator/voice-input`, con el token de operador. El servidor sólo la encola; este puente la recoge con `GET /api/operator/voice-input/next` y la ejecuta con el mismo `Bridge.turn` que una frase del Stick: el audio del navegador (WebM/Opus o MP4/AAC) pasa por `ffmpeg` al PCM de 16 kHz del Stick y por el mismo Whisper, y luego OpenClaw o su plan B. Los eventos llevan `details.origin` (`stick`, `console` o `mac`) y la consola lo muestra junto a «Heard» o «Typed». La respuesta suena en el Mac con `say`; el Stick sólo reproduce la respuesta a su propio botón. *Sound off* la silencia. Los turnos del Stick y de la consola van de uno en uno.
+
+```sh
+uv run --env-file .env python -m adapters.voice --console --openclaw-warm --language es   # sin Stick
+uv run --env-file .env python -m adapters.voice --openclaw-warm --language es --usb "$PORT"  # Stick y consola
+```
+
+Si ningún puente escucha, el servidor responde `503 VOICE_BRIDGE_OFFLINE` y la consola lo indica, en lugar de ejecutar la orden más tarde. Una orden que nadie recoge en 20 s se descarta. `physical-os demo` arranca este puente con `--console --openclaw-local` (o `--agent offline` sin OpenClaw o sin `MODELBEST_API_KEY`); su log está en `discovery/.state/console-voice.log` y `--no-console-voice` lo desactiva. El navegador sólo deja grabar en `localhost` o HTTPS; en otro origen la consola oculta el micro y deja el texto.
+
+Ensayo del 5 de diciembre con `physical-os demo` (brazo DM simulado, OpenClaw por turno con MiniCPM5, sin Gateway caliente):
+
+| Entrada | Whisper | Decisión | Respuesta lista | Reproducción terminada |
+| --- | ---: | --- | ---: | ---: |
+| «wave at the judges» escrito | — | `arm.gesture.v1` `wave`, OpenClaw | 15,9 s | 19,1 s |
+| «Wave at the judges» en WebM/Opus | 421 ms | `arm.gesture.v1` `wave`, OpenClaw | 15,0 s | 18,2 s |
+| Micro del navegador (MediaRecorder) | 312 ms | `arm.gesture.v1` `wave`, catálogo tras `NO_REPLY` | 12,4 s | 15,5 s |
+| «wave at the judges» sin proveedor alcanzable | — | `arm.gesture.v1`, plan B `offline` | 4,4 s | — |
+| «stop» | — | `arm.stop.v1`, sin modelo | 0,13 s | — |
+
+El gesto tarda ~4,4 s en completarse; el resto es OpenClaw local por turno. Con el Gateway caliente del puente físico el modelo tarda menos (ver arriba).
+
 ## Prueba con el StickS3
 
 Con el puente cerrado, carga **sólo** el script de voz por USB. Cambia el puerto por el que enumere el Stick.

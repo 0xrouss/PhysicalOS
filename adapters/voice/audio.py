@@ -49,6 +49,17 @@ def wav_input(path):
     ).stdout
 
 
+def decode_recording(data, mime=""):
+    """Browser MediaRecorder output (WebM/Opus, MP4/AAC, Ogg) to the PCM the Stick sends."""
+    suffix = {"audio/webm": ".webm", "audio/ogg": ".ogg", "audio/mp4": ".m4a", "audio/aac": ".aac",
+              "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mpeg": ".mp3"}.get(mime.split(";")[0], ".bin")
+    with tempfile.TemporaryDirectory(prefix="physicalos-console-") as temporary:
+        # A file, not a pipe: MP4 from Safari keeps its index at the end.
+        path = Path(temporary) / ("recording" + suffix)
+        path.write_bytes(data)
+        return wav_input(path)
+
+
 def speak(text, language):
     with tempfile.TemporaryDirectory(prefix="physicalos-tts-") as temporary:
         return synthesize(text, language, Path(temporary)).read_bytes()

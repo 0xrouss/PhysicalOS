@@ -69,6 +69,8 @@ uv run --env-file .env openclaw gateway run --allow-unconfigured --bind loopback
 uv run --env-file .env python -m adapters.voice --profile physical --openclaw-warm --language es --usb "$PORT"
 ```
 
+Con `--usb` el puente atiende también la caja *Talk to the body* del panel Voice de la consola. Sin StickS3, cambiad `--usb "$PORT"` por `--console`.
+
 **Parada.** Usad Ctrl+C en el puente y en el Gateway. Después ejecutad `uv run python -m discovery.service uninstall`, que para el servidor y discovery y conserva logs y configuración. Antes de desenchufar, apagad la fuente de 24 V del brazo.
 
 **Logs.**
@@ -184,6 +186,7 @@ Decidlo en voz alta y sin dramatismo: «esto es el modo simulado».
 | Falla | Qué hacer |
 | --- | --- |
 | La voz o ModelBest no responde | El puente pasa solo a «Modo local» si ModelBest no responde, el Gateway está parado o no hay acción en 15 s: foto, «¿qué ves?», izquierda, pinza e inventario siguen funcionando ([plan B](adapters/voice/README.md#plan-b-sin-modelo)). Para lo demás, usad los botones de la consola: cada capacidad tiene uno. |
+| No hay StickS3, o alguien del público quiere probar | Usad la caja *Talk to the body* del panel Voice de la consola: escribid y pulsad Enter, o mantened el micro. Sigue el mismo camino que el Stick (Whisper, OpenClaw o su plan B, capacidades) y la respuesta se oye en el Mac; *Sound on/off* la silencia. En físico, arrancad el puente con `--console` en lugar de `--usb`; `physical-os demo` ya lo arranca solo. |
 | La voz responde «Hay otra misión abierta» | Una misión de OpenClaw quedó abierta. Pulsad *Cancel* en la misión de la consola y repetid la orden. Las misiones de voz huérfanas se cierran solas. |
 | PineaCam 2 no enumera en directo | Reiniciadla con el cable puesto. Si no aparece en 20 s, enseñad el plug and play con la otra cámara o en simulación. |
 | El brazo falla o no es seguro | Pulsad *STOP*, cortad los 24 V y seguid con el brazo simulado. |

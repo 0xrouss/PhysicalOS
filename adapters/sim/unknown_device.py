@@ -26,7 +26,6 @@ ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "discovery" / ".state"
 VOICE_LOG = STATE / "voice-turns"
 FIXTURES = ROOT / "fixtures"
-VOICE_CONFIG = ROOT / "adapters" / "voice" / "openclaw.modelbest.json"
 PHRASES = ("¿Qué temperatura hace?", "Enciende la luz en rojo")
 
 
@@ -174,17 +173,9 @@ class UnknownDeviceDemo:
 
     # ---------- voice through OpenClaw ----------
     def voice_environment(self):
-        from discovery.learn import environment, openclaw_binary
+        from .console_voice import voice_environment
 
-        env = environment()
-        binary = Path(openclaw_binary(env))
-        state = Path.home() / ".cache" / "physicalos-openclaw-voice-demo"
-        state.mkdir(parents=True, exist_ok=True)
-        return {**env, "PATH": f"{binary.parent}:{env.get('PATH', '')}", "OPENCLAW_CONFIG_PATH": str(VOICE_CONFIG),
-                "OPENCLAW_STATE_DIR": str(state),
-                "PHYSICAL_OS_OPENCLAW_PROMPT_PLUGIN": str(ROOT / "adapters" / "voice" / "openclaw-voice-prompt"),
-                "PHYSICAL_OS_MCP_URL": f"http://{self.settings.host}:{self.settings.port}/mcp",
-                "PHYSICAL_OS_MCP_TOKEN": self.settings.mcp_token, "PYTHONUNBUFFERED": "1"}
+        return voice_environment(self.settings)
 
     async def say(self, text, language="es"):
         """A voice turn from text: OpenClaw picks the capability and PhysicalOS runs it.

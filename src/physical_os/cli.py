@@ -39,6 +39,8 @@ def main():
     demo.add_argument("--plug-after", type=float, help="Plug the SIMULATED AN-2 automatically after N seconds")
     demo.add_argument("--learn-backend", choices=("openclaw", "modelbest"), default="openclaw")
     demo.add_argument("--rehearse", type=int, default=0, metavar="N", help="Run N timed passes of the unknown-device moment")
+    demo.add_argument("--no-console-voice", action="store_true",
+                      help="Do not start the voice bridge behind the console's Talk box")
     preflight = commands.add_parser("preflight", help="Check server, console, MCP, devices, OpenClaw, ModelBest and audio.")
     preflight.add_argument("--port", type=int)
     preflight.add_argument("--token-dir", type=Path, help="directory printed by `physical-os demo`")
@@ -77,6 +79,7 @@ def main():
                 extra += ["--datasheet", str(args.datasheet.resolve())] if args.datasheet else []
                 extra += ["--plug-after", str(args.plug_after)] if args.plug_after is not None else []
                 extra += ["--rehearse", str(args.rehearse)] if args.rehearse else []
+            extra += ["--no-console-voice"] if args.no_console_voice else []
             simulate(["--port", str(args.port), *(["--meshcat"] if args.meshcat else []),
                       *([] if args.no_browser else ["--open"]), *extra])
             return
