@@ -61,6 +61,7 @@
     let voiceExtra = [];
     let voiceCursor = 0;
     let voiceEndpoint = true;
+    let bridgeOnline = null;
     let seenOnce = false;
 
     // ---------- tiny DOM helpers ----------
@@ -186,6 +187,7 @@
             for (const item of data.events || []) voiceExtra.push(item);
             voiceExtra = voiceExtra.slice(-60);
             voiceCursor = data.next_event_id ?? voiceCursor;
+            bridgeOnline = data.bridge_online ?? null;
         } catch (error) {
             // Optional endpoint from the voice bridge; journal events still arrive through /state.
             voiceEndpoint = false;
@@ -611,21 +613,30 @@
         const items = [...fromJournal, ...extra].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).slice(-30);
         const box = $('#voice');
         if (!items.length) {
-            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Talk to the StickS3'), 'Hold its button and ask in plain words. What it heard and what OpenClaw did show up here.'));
+            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Talk to the body'), 'Hold the StickS3 button, or type or record below. What it heard and what OpenClaw did show up here.'));
             return;
         }
-        const role = type => type === 'voice.transcription' ? ['user', 'Heard'] : type === 'voice.response' ? ['agent', 'OpenClaw'] : ['step', ''];
+        // Where each turn came from, read off its transcription: the StickS3, this console or the Mac.
+        const origins = new Map(items.filter(i => i.type === 'voice.transcription').map(i => [i.turn_id, i.details || {}]));
+        const ORIGIN = { stick: 'StickS3', console: 'Console', mac: 'Mac' };
+        const role = item => {
+            const from = origins.get(item.turn_id) || item.details || {};
+            const origin = ORIGIN[from.origin] ? ` · ${ORIGIN[from.origin]}` : '';
+            if (item.type === 'voice.transcription') return ['user', from.source === 'text' ? 'Typed' : 'Heard', origin];
+            if (item.type === 'voice.response') return ['agent', 'OpenClaw', ''];
+            return ['step', '', ''];
+        };
         const before = box.lastElementChild;
         // Only the newest exchange is full size; earlier turns step back so the room reads the current one.
         const lastUser = items.map(i => i.type).lastIndexOf('voice.transcription');
         sync(box, items.map((item, index) => {
             let node = nodes.voice.get(item.id);
-            const [cls, label] = role(item.type);
+            const [cls, label, origin] = role(item);
             if (!node) {
                 const text = item.text || (item.details ? JSON.stringify(item.details) : '');
                 node = cls === 'step'
                     ? el('div', { class: 'turn step', title: text }, el('div', { class: 'text' }, `→ ${text}`))
-                    : el('div', { class: `turn ${cls}` }, el('div', { class: 'who-said' }, label, tech(` ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`)),
+                    : el('div', { class: `turn ${cls}` }, el('div', { class: 'who-said' }, label, origin && el('span', { class: 'origin' }, origin), tech(` ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`)),
                         el('div', { class: 'text' }, text));
                 nodes.voice.set(item.id, node);
             }
@@ -634,6 +645,128 @@
         }));
         if (box.lastElementChild !== before) box.scrollTop = box.scrollHeight;
     }
+
+    // ---------- talk: typed or recorded orders from this console ----------
+    // The voice bridge takes them like a StickS3 phrase: speech-to-text, OpenClaw (or its local plan B), the body, the reply.
+    const talk = { recorder: null, chunks: [], started: 0, down: null, timer: null, sending: false, message: false, noteTimer: null };
+    const OFFLINE = 'Nothing is listening: start the voice bridge (see DEMO.md).';
+    // A message about the last thing you did; when it times out the line goes back to the standing hint.
+    function note(message, { error = false, hold = false } = {}) {
+        const line = $('#talk-note');
+        line.textContent = message;
+        line.classList.toggle('error', error);
+        talk.message = Boolean(message);
+        clearTimeout(talk.noteTimer);
+        if (message && !hold) talk.noteTimer = setTimeout(() => { talk.message = false; renderTalk(); }, 5000);
+        if (!message) renderTalk();
+    }
+    function renderTalk() {
+        if (talk.message || talk.recorder || talk.sending) return;
+        const line = $('#talk-note');
+        line.textContent = bridgeOnline === false ? OFFLINE
+            : !micReady() ? (window.isSecureContext ? 'This browser cannot record. Type instead.' : 'Voice needs localhost or HTTPS — type instead.') : '';
+        line.classList.toggle('error', bridgeOnline === false);
+    }
+    function micReady() { return Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia && window.MediaRecorder); }
+    function speakReplies() { return $('#talk-sound').getAttribute('aria-pressed') === 'true'; }
+    async function sendTalk(body, contentType) {
+        talk.sending = true;
+        note('Sending…', { hold: true });
+        try {
+            const response = await fetch(`/api/operator/voice-input?speak=${speakReplies() ? 1 : 0}`, {
+                method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType }, body,
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                if (data.error?.code === 'VOICE_BRIDGE_OFFLINE') bridgeOnline = false;
+                throw new Error(data.error?.code === 'VOICE_BRIDGE_OFFLINE' ? OFFLINE : (data.error?.message || `HTTP ${response.status}`));
+            }
+            bridgeOnline = true;
+            note('Sent. The reply shows above.');
+            return true;
+        } catch (error) {
+            note(error.message, { error: true });
+            return false;
+        } finally {
+            talk.sending = false;
+        }
+    }
+    $('#talk').addEventListener('submit', async event => {
+        event.preventDefault();
+        const input = $('#talk-text');
+        const text = input.value.trim();
+        if (!text || talk.sending) return;
+        if (await sendTalk(JSON.stringify({ text, speak: speakReplies() }), 'application/json')) input.value = '';
+    });
+    $('#talk-sound').addEventListener('click', event => {
+        const on = !speakReplies();
+        event.currentTarget.setAttribute('aria-pressed', String(on));
+        event.currentTarget.textContent = on ? 'Sound on' : 'Sound off';
+        try { localStorage.setItem('physical-os-talk-sound', on ? '1' : '0'); } catch (error) { /* private window */ }
+    });
+    try {
+        if (localStorage.getItem('physical-os-talk-sound') === '0') $('#talk-sound').click();
+    } catch (error) { /* private window */ }
+
+    async function startRecording() {
+        if (talk.recorder || talk.sending) return;
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+        } catch (error) {
+            return note(error.name === 'NotAllowedError' ? 'Microphone blocked. Allow it for this page, or type instead.' : 'No microphone available. Type instead.', { error: true });
+        }
+        const recorder = new MediaRecorder(stream);
+        talk.recorder = recorder;
+        talk.chunks = [];
+        talk.started = performance.now();
+        recorder.addEventListener('dataavailable', event => { if (event.data.size) talk.chunks.push(event.data); });
+        recorder.addEventListener('stop', async () => {
+            stream.getTracks().forEach(track => track.stop());
+            const seconds = (performance.now() - talk.started) / 1000;
+            const blob = new Blob(talk.chunks, { type: recorder.mimeType || 'audio/webm' });
+            talk.recorder = null;
+            $('#talk-mic').setAttribute('aria-pressed', 'false');
+            if (talk.cancelled) { talk.cancelled = false; return note(''); }
+            if (seconds < 0.6 || !blob.size) return note('Too short. Hold the button while you speak.', { error: true });
+            await sendTalk(blob, blob.type.split(';')[0] || 'audio/webm');
+        });
+        recorder.start();
+        $('#talk-mic').setAttribute('aria-pressed', 'true');
+        // Still held: release sends. Released already (a tap, or the permission prompt took the press): tap again.
+        note(talk.down !== null ? 'Listening… release to send.' : 'Listening… tap again to send.', { hold: true });
+        clearTimeout(talk.timer);
+        talk.timer = setTimeout(() => stopRecording(), 10000);  // the bridge takes up to ten seconds, like the StickS3
+    }
+    function stopRecording({ cancel = false } = {}) {
+        clearTimeout(talk.timer);
+        if (!talk.recorder || talk.recorder.state === 'inactive') return;
+        talk.cancelled = cancel;
+        talk.recorder.stop();
+    }
+    const mic = $('#talk-mic');
+    // Hold to talk; a short tap starts recording and the next tap sends. Escape discards.
+    mic.addEventListener('pointerdown', event => {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        if (talk.recorder) return stopRecording();
+        talk.down = performance.now();
+        startRecording();
+    });
+    mic.addEventListener('pointerup', () => {
+        const down = talk.down;
+        talk.down = null;
+        if (down === null || !talk.recorder) return;
+        if (performance.now() - down < 350) note('Listening… tap again to send.', { hold: true });
+        else stopRecording();
+    });
+    mic.addEventListener('pointercancel', () => stopRecording({ cancel: true }));
+    mic.addEventListener('click', event => {
+        if (event.detail !== 0) return;  // keyboard (Enter or Space): start, then send
+        if (talk.recorder) stopRecording(); else startRecording();
+    });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && talk.recorder) stopRecording({ cancel: true }); });
+    mic.hidden = !micReady();
 
     // ---------- spotlight ----------
     function visual(op) { return op && (op.evidence_id || ['vision.detect.v1', 'vision.ocr.v1'].includes(op.capability)); }
@@ -1187,6 +1320,7 @@
         renderSpotlight();
         renderLog();
         renderVoice();
+        renderTalk();
         tick();
     }
 

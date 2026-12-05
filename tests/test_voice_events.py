@@ -34,7 +34,7 @@ def test_voice_events_use_operator_auth_and_preserve_the_turn_cursor(tmp_path, m
         assert {key: observed[key] for key in event} == event
         assert observed["event_id"] == cursor
         assert client.get(path, headers=operator, params={"after_event_id": cursor}).json() == {
-            "events": [], "next_event_id": cursor, "has_more": False,
+            "events": [], "next_event_id": cursor, "has_more": False, "bridge_online": False,
         }
 
 

@@ -46,8 +46,16 @@
 
     <section class="col feed-col">
         <div class="voice-wrap">
-            <h2 class="section-title">Voice <span class="hint">StickS3 → OpenClaw</span></h2>
+            <h2 class="section-title">Voice <span class="hint">StickS3 or console → OpenClaw</span></h2>
             <div id="voice" class="voice"></div>
+            <form id="talk" class="talk" autocomplete="off">
+                <input id="talk-text" type="text" maxlength="500" placeholder="Talk to the body" aria-label="Talk to the body" enterkeyhint="send">
+                <button id="talk-mic" class="mic" type="button" aria-pressed="false" aria-label="Record a voice order" title="Hold to talk, or tap to start and tap again to send">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>
+                </button>
+                <button id="talk-sound" class="ghost sound" type="button" aria-pressed="true" title="Speak replies on this Mac">Sound on</button>
+            </form>
+            <p id="talk-note" class="talk-note" aria-live="polite"></p>
         </div>
         <div class="log-wrap">
             <h2 class="section-title">Actions <span id="log-count" class="count tech"></span></h2>

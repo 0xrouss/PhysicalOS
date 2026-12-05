@@ -15,6 +15,7 @@ from .missions import Missions
 from .operations import Operations
 from .registry import Registry
 from .storage import Problem, Settings, Storage
+from .voice_api import VoiceInbox
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Runtime:
     operations: Operations
     missions: Missions
     console: ConsoleState = field(default_factory=ConsoleState)
+    voice_inbox: VoiceInbox = field(default_factory=VoiceInbox)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -91,5 +93,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(console.router)
     app.include_router(operator_api.router)
     app.include_router(voice_api.router)
+    app.include_router(voice_api.inputs)
     app.mount("/", transport)
     return app

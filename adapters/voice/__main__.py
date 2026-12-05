@@ -31,6 +31,7 @@ from .openclaw_acp import connect as connect_openclaw
 MODEL = Path.home() / ".cache/whisper/ggml-small.bin"
 LOCK = Path("/tmp/sticks3-usb.lock")
 EVENT_PATH = "/api/operator/voice-events"
+INPUT_PATH = "/api/operator/voice-input"
 
 
 class McpLink:
@@ -82,6 +83,8 @@ class Bridge:
         self.warm = warm
         self.link = link
         self.devices = []
+        # The StickS3 and the console share one body: run their turns one after another, never as two missions.
+        self.lock = asyncio.Lock()
 
     async def publish(self, turn_id, language, stage, text, **details):
         event = dict(turn_id=turn_id, language=language, type="voice." + stage,
@@ -321,7 +324,12 @@ class Bridge:
                 if snapshot["state"] in agent.TERMINAL:
                     return snapshot
 
-    async def turn(self, *, text=None, pcm=None, send=None, reply_path=None):
+    async def turn(self, *, text=None, pcm=None, send=None, reply_path=None, origin=None, speak=True):
+        async with self.lock:
+            await self._turn(text=text, pcm=pcm, send=send, reply_path=reply_path,
+                             origin=origin or ("stick" if send else "mac"), speak=speak)
+
+    async def _turn(self, *, text, pcm, send, reply_path, origin, speak):
         turn_id = str(uuid4())
         language = "en" if self.args.language == "auto" else self.args.language
         started = monotonic()
@@ -337,7 +345,7 @@ class Bridge:
             first_sentence = ""
 
             def queue_speech(message):
-                if self.args.no_speech or not message:
+                if self.args.no_speech or not speak or not message:
                     return
                 previous = speech[-1] if speech else None
 
@@ -405,7 +413,8 @@ class Bridge:
                 text = " ".join((text or "").split())[:500]
                 if not text:
                     raise ValueError("No speech recognized")
-                await publish("transcription", text, source="audio" if pcm is not None else "text", **metrics)
+                await publish("transcription", text, source="audio" if pcm is not None else "text", origin=origin,
+                              **metrics)
                 if send:
                     await send("thinking")
                 if self.warm:
@@ -418,7 +427,8 @@ class Bridge:
                 for task in speech:
                     task.cancel()
                 await asyncio.gather(*speech, return_exceptions=True)
-                await publish("response", agent.localized(language, "Cancelado.", "Canceled."), canceled=True)
+                await publish("response", agent.localized(language, "Cancelado.", "Canceled."), canceled=True,
+                              origin=origin)
                 raise
             except Exception as error:  # noqa: BLE001 - one failed turn must not stop the USB bridge
                 print(f"{type(error).__name__}: {error}" if isinstance(error, agent.ToolError)
@@ -440,7 +450,7 @@ class Bridge:
                 if saved:
                     reply_path.write_bytes(audio.join_wavs(saved))
                 metrics.setdefault("ready_ms", round((monotonic() - started) * 1000))
-                await publish("response", reply, **metrics)
+                await publish("response", reply, origin=origin, **metrics)
                 if speech and not send and not reply_path:
                     print(f"playback_complete_ms={round((monotonic()-started)*1000)}", flush=True)
                 if send:
@@ -452,7 +462,7 @@ class Bridge:
                 raise
             except (OSError, subprocess.SubprocessError):
                 metrics["tts_error"] = True
-                await publish("response", reply, **metrics)
+                await publish("response", reply, origin=origin, **metrics)
                 if send:
                     await send("audio_error")
 
@@ -568,6 +578,44 @@ async def serial_turns(bridge, port):
         LOCK.rmdir()
 
 
+async def console_turns(bridge):
+    """Take typed text and recordings from the PhysicalOS console and run them as turns, like the StickS3.
+
+    Replies play on the Mac speaker (the Stick only plays the reply to its own button press).
+    """
+    announced = False
+    while True:
+        try:
+            # The first poll returns at once, so the log says "ready" as soon as the console can reach this bridge.
+            response = await bridge.http.get(INPUT_PATH + "/next", params={"wait_ms": 20000 if announced else 0},
+                                             timeout=30)
+            response.raise_for_status()
+            item = response.json()["input"]
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - PhysicalOS may be restarting
+            print(f"Console input unavailable ({type(error).__name__}); retrying", file=sys.stderr, flush=True)
+            announced = False
+            await asyncio.sleep(2)
+            continue
+        if not announced:
+            print("Console voice input ready", flush=True)
+            announced = True
+        if not item:
+            continue
+        pcm = None
+        if item.get("audio"):
+            try:
+                pcm = await asyncio.to_thread(audio.decode_recording, base64.b64decode(item["audio"]), item.get("mime", ""))
+            except (OSError, ValueError, binascii.Error, subprocess.SubprocessError) as error:
+                print(f"Console recording unreadable ({type(error).__name__})", file=sys.stderr, flush=True)
+                pcm = b""  # the turn answers that it could not complete the request
+        try:
+            await bridge.turn(text=item.get("text"), pcm=pcm, origin="console", speak=item.get("speak", True))
+        except Exception as error:  # noqa: BLE001 - one bad turn must not stop the console input
+            print(f"Console turn failed ({type(error).__name__})", file=sys.stderr, flush=True)
+
+
 def capture_microphone(args):
     print(f"Recording {args.seconds:g}s from Mac input {args.mic_device}", flush=True)
     return subprocess.run(
@@ -589,8 +637,16 @@ async def run(args):
                 await bridge.turn(pcm=audio.wav_input(source), reply_path=target)
         elif args.mic:
             await bridge.turn(pcm=capture_microphone(args), reply_path=args.reply_wav)
+        elif args.console:
+            await console_turns(bridge)
         else:
-            await serial_turns(bridge, args.usb)
+            # The console stays usable next to the Stick: whoever speaks or types first goes first.
+            console = asyncio.create_task(console_turns(bridge))
+            try:
+                await serial_turns(bridge, args.usb)
+            finally:
+                console.cancel()
+                await asyncio.gather(console, return_exceptions=True)
 
 
 def main():
@@ -601,6 +657,8 @@ def main():
     inputs.add_argument("--wav", type=Path, action="append")
     inputs.add_argument("--mic", action="store_true")
     inputs.add_argument("--usb", metavar="PORT")
+    inputs.add_argument("--console", action="store_true",
+                        help="no StickS3: take typed text and recordings from the PhysicalOS console only")
     parser.add_argument("--mic-device", default="default")
     parser.add_argument("--seconds", default=4, type=float)
     parser.add_argument("--language", default="auto", choices=("auto", "es", "en"))
@@ -643,7 +701,9 @@ def main():
         if base_url.hostname not in {"127.0.0.1", "::1", "localhost"} and not os.getenv("VOICE_LLM_API_KEY"):
             parser.error("Configure VOICE_LLM_API_KEY for a remote model")
     if args.text is None and not args.model.is_file():
-        parser.error(f"Missing Whisper model: {args.model}")
+        if not args.console:
+            parser.error(f"Missing Whisper model: {args.model}")
+        print(f"Missing Whisper model {args.model}: the console takes typed text only", file=sys.stderr, flush=True)
     try:
         for role in ("mcp", "operator"):
             token = ((args.token_dir / f"{role}-token").read_text().strip() if args.token_dir

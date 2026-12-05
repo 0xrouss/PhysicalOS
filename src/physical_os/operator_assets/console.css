@@ -163,6 +163,7 @@ body:not(.detail) .tech { display: none !important; }
     .stage-col { grid-template-rows: auto auto minmax(0, 1fr); align-content: stretch; }
     .feed-col { grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr); align-content: stretch; }
     .voice-wrap, .log-wrap { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: .6rem; min-height: 0; }
+    .voice-wrap { grid-template-rows: auto minmax(0, 1fr) auto auto; }
     .voice, .log { min-height: 0; overflow: auto; }
     .spotlight { min-height: 0; }
 }
@@ -301,6 +302,28 @@ body:not(.detail) .tech { display: none !important; }
 .turn.step { padding-left: 1.2rem; color: var(--text-3); font-size: .9rem; }
 .turn.step .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn.old .text { font-size: 1.05rem; color: var(--text-2); }
+.turn .origin { font-weight: 400; color: var(--text-3); }
+
+/* ---------- talk: the console's own way in, same path as the StickS3 ---------- */
+.voice-wrap { display: grid; gap: .6rem; align-content: start; }
+.talk { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .5rem; align-items: stretch; }
+.talk input {
+    font: inherit; color: var(--text); background: var(--ink-1); border: 1px solid var(--line); border-radius: 8px;
+    padding: .6rem .75rem; min-width: 0;
+}
+.talk input::placeholder { color: var(--text-3); }
+.talk input:focus-visible { outline: none; border-color: var(--accent); }
+.talk .mic {
+    display: grid; place-items: center; width: 2.75rem; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--ink-2); touch-action: none; user-select: none; -webkit-user-select: none;
+}
+.talk .mic svg { width: 1.2rem; height: 1.2rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.talk .mic:hover { border-color: var(--line-strong); }
+.talk .mic[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); animation: breathe 1.2s ease-in-out infinite; }
+.talk .sound { white-space: nowrap; color: var(--text-2); }
+.talk .sound[aria-pressed="false"] { color: var(--text-3); text-decoration: line-through; }
+.talk-note { margin: 0; min-height: 1.2em; font-size: .85rem; color: var(--text-3); }
+.talk-note.error { color: var(--offline); }
 
 /* ---------- action log ---------- */
 .log { list-style: none; margin: 0; padding: 0 .2rem 0 0; display: grid; gap: 0; align-content: start; }

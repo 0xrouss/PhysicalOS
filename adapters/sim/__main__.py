@@ -347,7 +347,7 @@ async def console(devices, unknown=None):
         transport.close()
 
 
-async def run(settings, actuator=None, open_console=False, unknown_options=None):
+async def run(settings, actuator=None, open_console=False, unknown_options=None, console_voice=True):
     images = fixture_images()
     app = create_app(settings)
     server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port,
@@ -386,6 +386,9 @@ async def run(settings, actuator=None, open_console=False, unknown_options=None)
             workers.append(asyncio.create_task(unknown.run()))
         terminal = asyncio.create_task(console(devices, unknown))
         workers.append(terminal)
+        if console_voice:
+            from .console_voice import run_bridge
+            workers.append(asyncio.create_task(run_bridge(settings)))
         done, _ = await asyncio.wait([serving, *workers], return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
@@ -426,6 +429,8 @@ def main(argv=None):
                         help="openclaw (default) or the direct ModelBest fallback")
     parser.add_argument("--rehearse", type=int, default=0, metavar="N",
                         help="With --unknown-device, run N timed plug-learn-voice passes and print a summary")
+    parser.add_argument("--no-console-voice", action="store_true",
+                        help="Do not start the voice bridge for the console's Talk box (run your own, e.g. with --usb)")
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -451,7 +456,7 @@ def main(argv=None):
             if args.unknown_device:
                 unknown = {"real_usb": args.real_usb, "datasheet": args.datasheet, "backend": args.learn_backend,
                            "plug_after": args.plug_after, "rehearse": args.rehearse}
-            asyncio.run(run(settings, actuator, args.open, unknown))
+            asyncio.run(run(settings, actuator, args.open, unknown, not args.no_console_voice))
         except KeyboardInterrupt:
             pass
 
