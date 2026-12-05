@@ -253,7 +253,7 @@ class Adapters:
     def capabilities(self, manifest):
         return [entry["name"] for entry in manifest["capabilities"]]
 
-    def launch(self, interface, probe, staging):
+    def launch(self, interface, probe, staging, replace=False):
         device_id = probe.device_id
         token = self.device_setting(device_id, "TOKEN")
         if not token or any(char in token for char in "\r\n\0"):
@@ -283,6 +283,8 @@ class Adapters:
             endpoint = (["--host", probe.evidence["peer_ipv4"]] if interface.transport == "wifi"
                         else ["--interface", interface.name])
             argv = [sys.executable, "-u", str(path), "--config", str(profile), *endpoint]
+            if replace:
+                argv.append("--replace")
             return argv, self.ssh_env()
 
         path = self.stick_root / probe.manifest["deployment"]

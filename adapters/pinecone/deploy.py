@@ -11,6 +11,26 @@ from uuid import uuid4
 
 from ssh_target import HERE, add_ssh_options, camera_config, camera_guard, ssh_command, ssh_target
 
+BUSY = 73
+# Stops a previous adapter (and the flock/shell wrapping it) that a crashed Mac-side session left running.
+STOP_PREVIOUS = """stop_previous() {
+    for proc in /proc/[0-9]*; do
+        pid=${proc#/proc/}
+        [ "$pid" != "$$" ] || continue
+        cwd=$(readlink "$proc/cwd" 2>/dev/null) || continue
+        case "$cwd" in "$base"/*) ;; *) continue ;; esac
+        if tr '\\000' ' ' < "$proc/cmdline" 2>/dev/null | grep -q 'adapter[.]py'; then
+            kill "-$1" "$pid" 2>/dev/null || true
+        fi
+    done
+}
+if ! flock -n "$base/run.lock" true; then
+    printf 'Stopping the previous PineaCam adapter without heartbeat.\\n' >&2
+    stop_previous TERM
+    flock -w 5 "$base/run.lock" true || stop_previous KILL
+fi
+"""
+
 DEVICE_VARIABLES = ("PHYSICAL_OS_DEVICE_URL", "PHYSICAL_OS_DEVICE_ID",
                     "PHYSICAL_OS_DEVICE_TOKEN", "PHYSICAL_OS_DEVICE_LABEL", "PINECONE_INFERENCE")
 
@@ -40,6 +60,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_ssh_options(parser)
     parser.add_argument("--start-host", help="Hostname o IP Wi-Fi para arrancar tras copiar por USB")
+    parser.add_argument("--replace", action="store_true",
+                        help="Detiene un adaptador previo colgado antes de arrancar el nuevo.")
     args = parser.parse_args()
 
     try:
@@ -65,14 +87,15 @@ mv "$staging" "$base"/{release}
 """
         subprocess.run(ssh_command(argv, upload), input=archive, check=True)
 
-        start = base + f"""
+        start = base + (STOP_PREVIOUS if args.replace else "") + f"""
 cd "$base"/{release}
 trap 'rm -rf "$base"/{release}' 0
-flock -n -E 73 "$base/run.lock" {python} -u adapter.py --config .env
+flock {"-w 5" if args.replace else "-n"} -E {BUSY} "$base/run.lock" {python} -u adapter.py --config .env
 """
         result = subprocess.run(ssh_command(start_argv, start, tty=sys.stdin.isatty()))
-        if result.returncode == 73:
-            parser.exit(1, "PineaCam already has a running adapter. Stop that deployment and retry.\n")
+        if result.returncode == BUSY:
+            # Discovery reads this status to adopt a live adapter instead of retrying forever.
+            parser.exit(BUSY, "PineaCam already has a running adapter. Stop that deployment and retry.\n")
         if result.returncode:
             parser.exit(result.returncode, f"Remote adapter exited with status {result.returncode}.\n")
     except KeyboardInterrupt:

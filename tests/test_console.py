@@ -133,6 +133,59 @@ def test_manual_capture_opens_console_mission_and_serves_evidence(tmp_path):
     run(settings, exercise)
 
 
+def test_manual_invoke_with_invalid_arguments_is_a_422_not_a_500(tmp_path):
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        camera = Device(client, settings, "cam-01")
+        await camera.register([{"name": CAMERA, "health": "ready"}])
+        for index, (arguments, expected) in enumerate((
+                ({}, "arguments.target_view is required"),
+                ({"target_view": "top"}, "arguments.target_view has an invalid value"),
+                ({"target_view": "front", "zoom": 2}, "arguments.zoom is not allowed"))):
+            reply = await client.post("/api/operator/invoke", headers=operator, json=dict(
+                device_id="cam-01", capability=CAMERA, arguments=arguments, idempotency_key=f"bad-{index}"))
+            assert reply.status_code == 422, reply.text
+            error = reply.json()["error"]
+            assert error["code"] == "INVALID_ARGUMENT" and expected in error["message"], error
+            assert "accepts exactly these fields" not in error["message"]
+    run(settings, exercise)
+
+
+def test_discovery_liveness_reflects_recent_heartbeats_on_loopback_only(tmp_path):
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        assert (await client.get("/api/discovery/devices/cam-01")).json() == {
+            "ok": True, "device_id": "cam-01", "online": False, "heartbeat_age_ms": None}
+        camera = Device(client, settings, "cam-01")
+        await camera.register([{"name": CAMERA, "health": "ready"}])
+        live = (await client.get("/api/discovery/devices/cam-01")).json()
+        assert live["online"] and 0 <= live["heartbeat_age_ms"] < settings.offline_ms
+        registry = app.state.runtime.registry
+        registry.last_seen["cam-01"] -= settings.offline_ms / 1000 + 1
+        assert (await client.get("/api/discovery/devices/cam-01")).json()["online"] is False
+        remote = httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("192.0.2.9", 4000)), base_url="http://x")
+        async with remote:
+            assert (await remote.get("/api/discovery/devices/cam-01")).status_code == 403
+    run(settings, exercise)
+
+
+def test_validation_message_tolerates_union_and_unknown_actions():
+    from pydantic import ValidationError
+    from physical_os.mcp_server import allowed_fields, validation_message
+
+    assert allowed_fields(None) is None and allowed_fields(["x"]) is None and allowed_fields("nope") is None
+    for payload in ({}, {"action": "nope"}, {"action": 7, "idempotency_key": "k"},
+                    dict(action="capability.invoke", idempotency_key="k", mission_id="m", device_id="cam-01",
+                         connection_epoch=1, capability=CAMERA, arguments={})):
+        with pytest.raises(ValidationError) as caught:
+            execute_input.validate_python(payload)
+        for action in (None, payload.get("action")):
+            message = validation_message(caught.value, action)
+            assert message and len(message) <= 500
+
+
 def test_arm_results_fold_into_joint_state_and_voice_keys_are_attributed(tmp_path):
     settings = settings_for(tmp_path)
 

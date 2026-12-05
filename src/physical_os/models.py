@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import (
     AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, TypeAdapter,
-    model_validator,
+    ValidationInfo, field_validator, model_validator,
 )
 
 
@@ -216,12 +216,15 @@ class Invoke(MissionAction):
     capability: CapabilityName
     arguments: dict[str, JsonValue]
 
-    @model_validator(mode="after")
-    def check_arguments(self) -> Self:
-        if self.capability == CLEAR:
+    @field_validator("arguments")
+    @classmethod
+    def check_arguments(cls, arguments, info: ValidationInfo):
+        # Validating here keeps argument errors under arguments.<field> instead of the action's top level.
+        capability = info.data.get("capability")
+        if capability == CLEAR:
             raise ValueError("ui.clear.v1 is internal")
-        validate_command_arguments(self.capability, self.arguments)
-        return self
+        validate_command_arguments(capability, arguments)
+        return arguments
 
 
 COMMAND_ARGUMENTS = {

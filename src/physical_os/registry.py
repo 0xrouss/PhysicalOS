@@ -42,6 +42,15 @@ class Registry:
         self.last_seen[device_id] = monotonic()
         self.store.db.execute("UPDATE devices SET last_seen_at=? WHERE device_id=?", (utc_now(), device_id))
 
+    def liveness(self, device_id: str) -> dict:
+        """Whether this server has heard a heartbeat from the device within the offline window."""
+        self.expire()
+        seen = self.last_seen.get(device_id)
+        row = self.store.one("SELECT status FROM devices WHERE device_id=?", (device_id,))
+        age = None if seen is None else int((monotonic() - seen) * 1000)
+        online = bool(row and row["status"] == "online" and age is not None and age < self.settings.offline_ms)
+        return {"device_id": device_id, "online": online, "heartbeat_age_ms": age}
+
     @staticmethod
     def _check_capabilities(names: set, allowed) -> None:
         if not names <= set(allowed):
