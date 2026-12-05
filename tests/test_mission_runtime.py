@@ -62,7 +62,7 @@ def test_confirmed_human_revision_completes_verified_mission(tmp_path, monkeypat
             assert done.is_success
 
             for seq, (view, accepted_count) in enumerate([("front", 1), ("front", 1), ("side", 2), ("back", 3)], 1):
-                op = invoke(f"capture-{seq}", CAMERA, {"target_view": view})["operation_id"]
+                op = invoke(f"capture-{seq}", CAMERA, {"target_view": view, "verify_view": True})["operation_id"]
                 assert (await client.post(device + "/poll", json=session)).json()["command"]["operation_id"] == op
                 metadata = json.dumps(dict(session, schema_version=1, frame_seq=seq,
                                            width=320, height=240, mime_type="image/jpeg"))

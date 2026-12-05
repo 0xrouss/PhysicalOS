@@ -95,7 +95,7 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                         action = await call("physical_execute", action="capability.invoke", idempotency_key=view,
                                             mission_id=mission_id, device_id=name,
                                             connection_epoch=devices[name]["connection_epoch"],
-                                            capability="vision.capture.v1", arguments={"target_view": view})
+                                            capability="vision.capture.v1", arguments={"target_view": view, "verify_view": True})
 
                         async def status():
                             result = await call("physical_status", operation_id=action["operation_id"])

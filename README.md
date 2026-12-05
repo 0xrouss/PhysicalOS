@@ -361,7 +361,7 @@ Los nombres incluyen la versión. El núcleo mantiene contratos estrictos para l
 
 | Capacidad | Argumentos | Resultado y recurso |
 | --- | --- | --- |
-| `vision.capture.v1` | `target_view`: `front`, `side` o `back`. | JPEG nuevo asociado a la operación. Bloquea sólo `camera`. |
+| `vision.capture.v1` | `{}` para una foto libre. Para el reto de tres vistas, `target_view` (`front`, `side` o `back`) con `verify_view: true`. | JPEG nuevo asociado a la operación. Bloquea sólo `camera`. |
 | `vision.detect.v1` | `{"source":"frame"}` o `{"source":"evidence","evidence_id":"…"}`. | Detecciones `boxes` con etiqueta, puntuación y rectángulo. |
 | `vision.ocr.v1` | Los mismos argumentos que detección. | Líneas `lines` con texto, puntuación y cuadrilátero. |
 | `ui.display.v1` | `text`: string de hasta 500 caracteres. | Confirmación de que el mensaje se ha mostrado. Recurso `display`, breve. |
@@ -444,7 +444,8 @@ Solicitar captura:
   "connection_epoch": 2,
   "capability": "vision.capture.v1",
   "arguments": {
-    "target_view": "side"
+    "target_view": "side",
+    "verify_view": true
   }
 }
 ```
@@ -582,7 +583,7 @@ Comando de ejemplo:
     "boot_id": "3cc536c8-3893-4985-90b6-9c5e0abc448c",
     "connection_epoch": 2,
     "capability": "vision.capture.v1",
-    "arguments": {"target_view": "side"},
+    "arguments": {"target_view": "side", "verify_view": true},
     "execution_timeout_ms": 20000
   }
 }
@@ -665,7 +666,7 @@ Si una interrupción deja un archivo sin fila de base de datos, tratarlo como hu
 Aceptar una vista únicamente si:
 
 - La misión está `active` y permite ese proveedor según `mode`.
-- La operación es una captura para esa misión y `target_view`.
+- La operación es una captura para esa misión con `target_view` y `verify_view: true`. Una captura sin `verify_view` es una foto libre: termina `succeeded` con `validation.reason: not_requested` y no pasa por el detector.
 - La operación mantiene `eligible_for_progress: true`.
 - La imagen es válida y procede de la sesión autorizada.
 - El detector encuentra el ID asignado a `target_view` en el fixture.
