@@ -447,7 +447,7 @@ def test_a_clear_command_openclaw_left_undone_runs_the_catalog_call(monkeypatch)
         "No pude confirmar una acción del dispositivo: no se ejecutó ninguna operación.")
     calls.clear()
     metrics = {}
-    assert asyncio.run(bridge.choose("Cómo cierra la pinza", "es", "w", None, metrics)) == (
+    assert asyncio.run(bridge.choose("Y ahora cómo cierra la pinza", "es", "w", None, metrics)) == (
         "No te he entendido bien. ¿Qué quieres que haga?")
     assert calls == [(None, None)] and "fallback" not in metrics
 
@@ -557,6 +557,7 @@ def test_small_talk_gets_a_short_answer_without_a_mission(monkeypatch, text, lan
     ("What devices are connected?", "en", "A PineaCam is connected."),
     ("摄像头有哪些功能", "zh", "PineaCam摄像头可以拍照和读文字。"),
     ("你能做什么？", "zh", "PineaCam摄像头可以拍照和读文字。"),
+    ("摄像头能干嘛", "zh", "PineaCam摄像头可以拍照和读文字。"),
     ("连接了哪些设备", "zh", "连接了一台PineaCam摄像头。"),
 ])
 def test_capabilities_question_summarizes_the_live_inventory(monkeypatch, question, language, reply):

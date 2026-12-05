@@ -109,7 +109,7 @@ DISCOVERY = re.compile(
     r"\b(?:what|which) (?:functions|functionalities|features|capabilities|hardware|devices|"
     r"is connected|(?:can|could) .+? do)\b|\bwhat (?:does .+? (?:do|support)|is .+? capable of)\b|"
     r"\bcapabilities of\b|\blist (?:the |connected )?devices\b|"
-    r"(?:能|会|可以)(?:做|干)(?:什么|哪些)|(?:什么|哪些)(?:功能|设备)|"
+    r"(?:能|会|可以)(?:(?:做|干)(?:什么|哪些)|干嘛)|(?:什么|哪些)(?:功能|设备)|"
     r"有什么用|(?:连接|接入|接了)(?:了)?(?:什么|哪些)|列出.{0,6}设备",
 )
 
@@ -122,9 +122,9 @@ def discovery(text):
 def question(text):
     """Recognize spoken questions even when the transcript has no punctuation."""
     return bool(re.search(
-        r"[¿?？]|^\W*(?:(?:y|and|entonces|so)\s+)?(?:"
+        r"[¿?？]|^\W*(?:(?:y|and|entonces|so|ahora|now)[, ]+)*(?:"
         r"(?:que|cual(?:es)?|como|cuando|cuant[oa]s?|donde|por que|quien|"
-        r"what|which|how|when|where|why|who|can|could|would|do|does|did|is|are|puedes?)\b|"
+        r"what|which|how|when|where|why|who|can|could|would|do|does|did|is|are|(?:me )?puedes?)\b|"
         r"(?:dime|tell me|quisiera saber|i want to know)\b.*\b(?:que|como|what|how|whether)\b)|"
         r"[吗嗎么麼呢]|什么|甚麼|哪些|怎么|怎麼|多少|哪里|哪裡",
         normalized(text or ""),
