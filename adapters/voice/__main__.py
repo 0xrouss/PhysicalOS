@@ -489,11 +489,25 @@ async def connections(args):
             if warm:
                 bridge.devices = await bridge.inventory()
                 tasks.append(asyncio.create_task(bridge.refresh_inventory()))
+                await warm_up(warm)
             yield bridge
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def warm_up(warm):
+    """One throwaway model turn before the first order: the Gateway's first turn is ~5 s slower than the rest."""
+    started = monotonic()
+    try:
+        metrics = {}
+        await asyncio.wait_for(warm.turn("Reply with the single word OK. Do not call any tool.", metrics), 40)
+    except (agent.ToolError, TimeoutError, OSError, ValueError) as error:
+        print(f"OpenClaw warm-up failed ({type(error).__name__}); the first turn may be slower", file=sys.stderr, flush=True)
+        return
+    print(json.dumps({"openclaw_first_turn_ms": round((monotonic() - started) * 1000),
+                      "tools": metrics.get("tool_names", [])}), flush=True)
 
 
 async def serial_turns(bridge, port):

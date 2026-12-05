@@ -350,8 +350,9 @@ async def console(devices, unknown=None):
 async def run(settings, actuator=None, open_console=False, unknown_options=None, console_voice=True):
     images = fixture_images()
     app = create_app(settings)
+    # The console voice bridge and its Gateway keep MCP streams open: do not wait for them to close on Ctrl+C.
     server = uvicorn.Server(uvicorn.Config(app, host=settings.host, port=settings.port,
-                                          log_level="warning", proxy_headers=False))
+                                          log_level="warning", proxy_headers=False, timeout_graceful_shutdown=2))
     serving = asyncio.create_task(server.serve())
     workers = []
     try:
