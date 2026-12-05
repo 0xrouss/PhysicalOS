@@ -1,10 +1,12 @@
 ---
 name: physical-os
-description: Use the physical body exposed by the PhysicalOS MCP server - list devices, run their capabilities, ask a human to approve, and adapt when hardware disconnects.
+description: Use the body. Work with real hardware through the PhysicalOS MCP server. Find the devices plugged in, run the capabilities each one declares (camera, screen, arm), ask a person to approve, and keep working when a device is unplugged. Use it whenever a request needs to see, show or move something in the real world.
 metadata: { "openclaw": { "requires": { "config": ["mcp.servers.physical_os"] } } }
 ---
 
 # Use the PhysicalOS body
+
+Use the body. List what the body can do, pick the right capability, run it, check its status and say what it did. Never hard-code devices: read what is plugged in right now and what each device says it can do.
 
 PhysicalOS presents cameras, displays, buttons, arms and other USB devices as one body with three MCP tools on the `physical_os` server: `physical_list`, `physical_execute` and `physical_status`. In OpenClaw they usually appear as `physical_os__physical_list`, `physical_os__physical_execute` and `physical_os__physical_status`. You decide what to do; PhysicalOS validates, executes, observes and stores the result. Never assume a device exists, faces a direction or succeeded: read it from the server.
 

@@ -36,7 +36,7 @@ async def run():
         http = Http(config["device_url"], config["device_token"])
         device = Device(http, view, boot_id(), config["device_id"], config["device_label"])
     except (OSError, KeyError, ValueError, TypeError) as error:
-        view.status("Set the Wi-Fi and device config over USB")
+        view.status("Needs setup. Copy the config over USB.")
         print("Invalid Physical OS configuration:", type(error).__name__)
         return
 
