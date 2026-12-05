@@ -143,6 +143,26 @@ def test_three_views_with_camera_swap_and_terminal_approval():
                         reconnected["pinecone-01"]["connection_epoch"]
                         > devices["pinecone-01"]["connection_epoch"]
                     )
+                    watch = await call("physical_when", action="create", when={
+                        "device_id": "pinecone-01", "capability": "vision.detect.v1",
+                        "predicate": {"type": "object_disappears", "label": "bottle"},
+                    }, then=[{"device_id": "pinecone-01", "capability": "vision.capture.v1"}], every_s=1)
+
+                    async def rule():
+                        listed = await call("physical_when", action="list", rule_id=watch["rule"]["rule_id"])
+                        return listed["rules"][0]
+
+                    await wait_for(rule, lambda item: item["ready"])
+                    await type_command("object pinecone-01 bottle absent")
+                    async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=operator, trust_env=False) as console:
+                        async def alerts():
+                            return (await console.get("/api/operator/state")).json()["rule_alerts"]
+
+                        alerts = await wait_for(alerts, lambda items: items and items[0]["payload"]["evidence_id"])
+                        event = alerts[0]["payload"]
+                        assert event["rule_id"] == watch["rule"]["rule_id"]
+                        photo = await console.get(f"/api/operator/evidence/{event['evidence_id']}")
+                        assert photo.status_code == 200 and photo.content.startswith(b"\xff\xd8")
         except (AssertionError, TimeoutError) as error:
             raise AssertionError(f"Simulator output:\n" + "\n".join(output)) from error
         finally:

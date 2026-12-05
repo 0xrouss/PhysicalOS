@@ -20,6 +20,7 @@ from pydantic import Field, JsonValue, ValidationError
 
 from .missions import CONSOLE_GOAL
 from .models import CLEAR, Contract, Id, ListInput, Text, execute_input
+from .rules import WhenRequest
 from .storage import Problem, utc_now
 
 
@@ -110,7 +111,8 @@ def _operations(store, limit: int = 80) -> list[dict]:
                   e.evidence_id, e.validation, e.detected_markers, e.width, e.height, e.target_view,
                   e.simulated AS evidence_simulated
            FROM operations o LEFT JOIN evidences e ON e.operation_id=o.operation_id
-           WHERE o.capability != ? ORDER BY o.rowid DESC LIMIT ?""", (CLEAR, limit),
+           WHERE o.capability != ? AND o.idempotency_key NOT GLOB 'rule_*:observe'
+           ORDER BY o.rowid DESC LIMIT ?""", (CLEAR, limit),
     )
     if not rows:
         return rows
@@ -226,6 +228,7 @@ def snapshot(runtime, after_event_id: int = 0) -> dict:
         "registry_revision": store.revision(), "next_event_id": store.cursor(),
         "devices": devices, "arms": _arms(store, devices), "mission": mission,
         "operations": _operations(store), "events": events, "voice": voice,
+        "rules": runtime.rules.active(), "rule_alerts": runtime.rules.alerts(),
         "discovery": sorted(({k: v for k, v in item.items() if k != "_t"} for item in console.attachments.values()),
                             key=lambda item: item["first_seen_at"]),
         "last_agent_activity_at": last_agent["at"] if last_agent else None,
@@ -327,6 +330,11 @@ async def control(body: ControlRequest, request: Request):
     elif body.action == "note":
         payload["text"] = body.text or ""
     return _execute(runtime, payload)
+
+
+@router.delete("/api/operator/rules/{rule_id}")
+async def cancel_rule(rule_id: Id, request: Request):
+    return request.app.state.runtime.rules.execute(WhenRequest(action="cancel", rule_id=rule_id), client="operator")
 
 
 @router.post("/api/operator/invoke")

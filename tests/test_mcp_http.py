@@ -43,7 +43,8 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                 async with ClientSession(*streams) as session:
                     await session.initialize()
                     tools = {tool.name: tool for tool in (await session.list_tools()).tools}
-                    assert set(tools) == {"physical_list", "physical_execute", "physical_status"}
+                    assert set(tools) == {"physical_list", "physical_execute", "physical_status", "physical_when"}
+                    assert (await session.call_tool("physical_when", {"action": "list"})).structured_content["rules"] == []
                     assert tools["physical_execute"].annotations.read_only_hint is False
                     inventory = (await session.call_tool("physical_list", {"capability": CAMERA})).structured_content
                     provider = next(device for device in inventory["devices"] if device["device_id"] == "sim-camera-01")

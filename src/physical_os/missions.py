@@ -12,6 +12,7 @@ TERMINAL = {"completed", "cancelled"}
 CONSOLE_GOAL = "Operator console session: manual actions from the PhysicalOS screen."
 # capability.invoke without mission_id opens this mission; any later mission.create supersedes it.
 QUICK_GOAL = "Agent quick actions: capability calls without a mission."
+VOICE_GOAL = "Voice turn: "
 
 
 def fixture_for(fixture_id):
@@ -28,6 +29,8 @@ class Missions:
         self.operations.validate_view = self.accept_view
         self.operations.on_presentation_failure = self.presentation_failed
         self.registry.on_session_loss = self.session_lost
+        self.on_inactive = None
+        self.on_stop = None
 
     def get(self, mission_id):
         mission = self.store.one("SELECT * FROM missions WHERE mission_id=?", (mission_id,))
@@ -78,20 +81,31 @@ class Missions:
                ORDER BY rowid""", (mission_id,),
         )
         return dict(mission, accepted_views=accepted, missing_views=missing, blockers=blockers,
+                    shared_with_rules=self.has_rules(mission_id),
                     pending_interactions=pending, in_flight_operations=inflight, devices=devices, evidences=evidence)
 
     def _state(self, mission_id, status, reason=None):
         self.store.db.execute("UPDATE missions SET status=?,reason=?,updated_at=? WHERE mission_id=?",
                               (status, reason, utc_now(), mission_id))
+        if status != "active" and self.on_inactive:
+            self.on_inactive(mission_id, reason or status)
         self.store.event(f"mission.{status}", mission_id=mission_id, reason=reason)
 
     def _require(self, mission, *states):
         if mission["status"] not in states:
             raise Problem("MISSION_NOT_ACTIVE", f"Mission is {mission['status']}")
 
+    def has_rules(self, mission_id):
+        return self.store.one(
+            "SELECT 1 FROM rules WHERE mission_id=? AND state IN ('active','fired') LIMIT 1", (mission_id,),
+        ) is not None
+
     def _create(self, request, client):
         prior = self.store.one("SELECT * FROM missions WHERE status NOT IN ('completed','cancelled')")
-        if prior and (prior["goal_text"] == QUICK_GOAL or prior["goal_text"] == CONSOLE_GOAL and client != "operator"):
+        has_rules = prior and request.goal_text.startswith(VOICE_GOAL) and self.has_rules(prior["mission_id"])
+        if prior and not has_rules and (
+            prior["goal_text"] == QUICK_GOAL or prior["goal_text"] == CONSOLE_GOAL and client != "operator"
+        ):
             self._state(prior["mission_id"], "cancelled", "superseded_by_agent")
             self.cancel_work(prior["mission_id"], "superseded_by_agent")
         elif prior:
@@ -112,15 +126,19 @@ class Missions:
         prior = self.store.one("SELECT mission_id FROM missions WHERE status NOT IN ('completed','cancelled')")
         if prior:
             return prior["mission_id"]
+        return self.execute(self.quick_request(device_id, f"{idempotency_key}:quick-mission"))["mission_id"]
+
+    def quick_request(self, device_id, key):
         mode = "simulation" if self.registry.device(device_id)["simulated"] else "physical"
-        return self.execute(CreateMission(action="mission.create", idempotency_key=f"{idempotency_key}:quick-mission",
-                                          template_id="document_three_views", fixture_id="three_faces_v1",
-                                          goal_text=QUICK_GOAL, mode=mode))["mission_id"]
+        return CreateMission(action="mission.create", idempotency_key=key, template_id="document_three_views",
+                             fixture_id="three_faces_v1", goal_text=QUICK_GOAL, mode=mode)
 
     def execute(self, request, client="mcp"):
         self.registry.expire()
         self.operations.expire()
         self.expire()
+        if isinstance(request, Invoke) and request.capability == "arm.stop.v1" and self.on_stop:
+            self.on_stop(request, client)
 
         def perform():
             result = self._apply(request, client)

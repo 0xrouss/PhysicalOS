@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from jsonschema import Draft202012Validator
+from physical_os.missions import VOICE_GOAL
 from physical_os.models import COMMAND_ARGUMENTS, DESCRIBE, DETECT, OCR, FrameArgs
 
 
@@ -207,9 +208,6 @@ class PhysicalError(ToolError):
         self.detail = detail or {}
 
 
-VOICE_GOAL = "Voice turn: "
-
-
 class NoAction(Exception):
     """OpenClaw finished an action turn without invoking a capability."""
 
@@ -319,6 +317,85 @@ def is_stop(text):
     words = normalized(text)
     return bool(re.search(r"^\W*(?:para|parate|detente|stop|alto)(?:\s+(?:el\s+brazo|the\s+arm|ya|now))?\W*$", words)
                 or re.search(r"\bpara el brazo\b|\bdetente\b|\bstop the arm\b", words))
+
+
+def stops_watching(text):
+    words = normalized(text).strip(" .!?¿¡")
+    words = re.sub(r"^(?:por favor|please)[, ]+|[, ]+(?:por favor|please)$", "", words)
+    # Whisper can join «de vigilar» and write the initial sound as b or the soft g as s.
+    return bool(re.fullmatch(r"(?:para|deja|deten) de ?[vb]i[gjs]ilar|stop watching|停止监视|取消规则", words))
+
+
+def rule_intent(text):
+    words = normalized(text)
+    if stops_watching(text) or re.search(
+        r"\b(?:para|deja|dejar|deten) de vigilar\b|\b(?:cancela|desactiva) (?:la |las |todas las )?reglas?\b|"
+        r"\bstop watching\b|\bcancel (?:the |all )?rules?\b|停止监视|取消规则", words,
+    ):
+        return "cancel"
+    if re.search(r"\b(?:que|cuales|cuantas|lista|muestra) (?:las )?reglas\b|\b(?:list|show|what) (?:the |active )?rules\b|"
+                 r"有哪些规则|列出规则", words):
+        return "list"
+    if re.search(r"\b(?:vigila|vigilar|watch for|keep an eye on)\b|\b(?:avisame|dime|alert me|notify me) (?:si|cuando|if|when)\b|"
+                 r"^\W*(?:cuando|si|when|if)\b|(?:当.+时|如果.+[，,])", words) or (
+        action_request(text) and re.search(r"\b(?:cuando|si|when|if)\b", words)
+    ):
+        return "create"
+    return None
+
+
+def requests_rule_alert(text):
+    return bool(re.search(r"\b(?:avisa(?:me)?|notifica(?:me)?|alerta(?:me)?|alert me|notify me|let me know)\b|"
+                          r"提醒我|通知我", normalized(text)))
+
+
+def rule_prompt(text, language, devices, key):
+    providers = {}
+    for device in devices:
+        calls = {}
+        for cap in device["capabilities"]:
+            if cap["health"] != "ready" or cap["name"] in VOICE_EXCLUDED:
+                continue
+            props = cap.get("properties") or {}
+            details = {field: props[field] for field in ("description", "effect", "read_only") if field in props}
+            if cap.get("declared_by_device"):
+                fields = cap.get("output_schema")
+                details["result_fields"] = fields.get("properties", {}) if isinstance(fields, dict) else fields
+                details["arguments"] = cap.get("input_schema")
+            calls[cap["name"]] = details
+        providers[device["device_id"]] = calls
+    camera = next((device_id for device_id, calls in providers.items() if DETECT in calls), "camera-id")
+
+    alert = requests_rule_alert(text)
+    sample = {
+        "action": "create", "idempotency_key": key, "language": language,
+        "when": {"device_id": camera, "capability": DETECT,
+                 "predicate": {"type": "object_appears", "label": "person"}},
+        "then": [{"device_id": camera, "capability": "vision.capture.v1"}],
+    }
+    phrase = "Cuando aparezca una persona, haz una foto"
+    if alert:
+        phrase = "Si alguien coge la botella, avísame"
+        sample["when"]["predicate"] = {"type": "object_disappears", "label": "bottle"}
+        sample["then"] = [{"say": localized(language, "Alguien ha cogido la botella.", "Someone picked up the bottle.",
+                                            "有人拿走了瓶子。")}]
+    example = json.dumps(sample, ensure_ascii=False, separators=(",", ":"))
+    instructions = (
+        "Translate the operator's conditional request into one rule for physical_os__physical_when. "
+        f"Use these exact field names. Here is the payload for «{phrase}»:\n"
+        f"{example}\n"
+        "Adapt that payload to the transcript. Keep the idempotency_key and language as shown. "
+        "The server assigns the mission. Put type inside when.predicate. Use vision.detect.v1 for object "
+        "observations and English labels. 'Si alguien coge la botella' means object_disappears, label bottle. "
+        "For a threshold use a capability marked effect=read, its result field, and threshold as a number. "
+        "For an alert, use then=[{say: 'alert text in the speaker’s language'}]. The server adds a photo to "
+        "camera alerts. If a required device or condition is missing, ask a short question. "
+        "Once the tool succeeds, acknowledge it without calling another tool.\n"
+        "Ready devices and capabilities: " + json.dumps(providers, separators=(",", ":"))
+    )
+    alert_hint = "\nThe operator asked to be notified. Include a say action in then. The camera photo is automatic." if alert else ""
+    return (f"{instructions}\nAcknowledge confirmed results briefly. {reply_language(language)}\n"
+            f"Voice transcript: {json.dumps(text, ensure_ascii=False)}{alert_hint}")
 
 
 def sees(words):
@@ -492,7 +569,7 @@ ACTION_HINT = (
     "give colours as RGB 0-255, for example red r=255 g=0 b=0, green r=0 g=255 b=0, blue r=0 g=0 b=255. "
 )
 
-async def openclaw(text, language, mission_id, turn_id, agent, mode, local, history=""):
+async def openclaw(text, language, mission_id, turn_id, agent, mode, local, history="", prompt=None):
     device_mode = "simulated" if mode == "simulation" else "physical"
     if mission_id is None:
         instructions = (
@@ -526,8 +603,8 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local, hist
             "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
             "Keep the supplied mission unchanged."
         )
-    prompt = (f"{instructions}\nReply with one plain-text sentence in {language_name(language)}.\n{history}"
-              "Voice transcript: " + json.dumps(text, ensure_ascii=False))
+    prompt = prompt or (f"{instructions}\nReply with one plain-text sentence in {language_name(language)}.\n{history}"
+                        "Voice transcript: " + json.dumps(text, ensure_ascii=False))
     command = ["openclaw", "agent", "--agent", agent, "--session-key", "voice-" + turn_id,
                "--timeout", "45", "--message-file", "-", "--json"]
     if local:
@@ -751,6 +828,45 @@ def seen_objects(boxes, language):
         return "、".join(items)
     joiner = " y " if language == "es" else " and "
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + joiner + items[-1]
+
+
+def rules_reply(rules, language):
+    if not rules:
+        return localized(language, "No hay reglas activas.", "There are no active rules.", "没有活动规则。")
+    summaries = []
+    for rule in rules[:2]:
+        predicate = rule["when"]["predicate"]
+        kind = predicate["type"]
+        label = predicate.get("label")
+        field = predicate.get("field", "objects").replace("_", " ")
+        item = seen_objects([{"label": label}], language) if label else field
+        if kind == "object_appears":
+            condition = localized(language, f"aparezca {item}", f"{item} appears", f"出现{item}")
+        elif kind == "object_disappears":
+            condition = localized(language, f"desaparezca {item}", f"{item} disappears", f"{item}消失")
+        elif kind == "count_at_least":
+            count = predicate["threshold"]
+            condition = localized(language, f"haya al menos {count:g} elementos en {field}",
+                                  f"{field} has at least {count:g} items", f"{field}至少有{count:g}项")
+        else:
+            above = kind == "value_above"
+            threshold = predicate["threshold"]
+            condition = localized(language, f"{field} {'supere' if above else 'baje de'} {threshold:g}",
+                                  f"{field} {'exceeds' if above else 'falls below'} {threshold:g}",
+                                  f"{field}{'超过' if above else '低于'}{threshold:g}")
+        action = rule["then"][0]
+        if "say" in action:
+            response = localized(language, "te aviso", "I'll alert you", "我会提醒你")
+        elif action["capability"] == "vision.capture.v1":
+            response = localized(language, "hago una foto", "I'll take a photo", "我会拍照")
+        else:
+            response = localized(language, "ejecuto la acción", "I'll run the action", "我会执行操作")
+        summaries.append(localized(language, f"Cuando {condition}, {response}.",
+                                   f"When {condition}, {response}.", f"当{condition}时，{response}。"))
+    if len(rules) > 2:
+        summaries.insert(0, localized(language, f"Hay {len(rules)} reglas activas.", f"There are {len(rules)} active rules.",
+                                      f"有{len(rules)}条活动规则。"))
+    return " ".join(summaries)
 
 
 def best_snapshot(snapshots):

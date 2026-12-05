@@ -96,7 +96,8 @@
           "include": [
             "physical_list",
             "physical_execute",
-            "physical_status"
+            "physical_status",
+            "physical_when"
           ]
         }
       }

@@ -186,12 +186,12 @@ async def check_mcp(base, mcp_token):
     except Exception as error:  # noqa: BLE001 - any transport failure is a failed check
         return [fail("MCP", f"/mcp no responde ({type(error).__name__}: {str(error)[:120]})",
                      "Comprueba el token MCP y que el servidor sea el de este checkout.")], []
-    expected = {"physical_list", "physical_execute", "physical_status"}
+    expected = {"physical_list", "physical_execute", "physical_status", "physical_when"}
     elapsed = round((monotonic() - started) * 1000)
     if not expected <= tools:
         return [fail("MCP", f"faltan herramientas: {sorted(expected - tools)}")], []
     devices = (listing.structured_content or {}).get("devices", [])
-    return [ok("MCP", f"3 herramientas y physical_list en {elapsed} ms")], devices
+    return [ok("MCP", f"{len(expected)} herramientas y physical_list en {elapsed} ms")], devices
 
 
 def check_devices(devices, profile_hint):

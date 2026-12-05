@@ -210,7 +210,18 @@ CREATE TABLE idempotency_keys (
 );
 """
 
-_JSON = {"capabilities", "metadata", "arguments", "result", "error", "choices", "detected_markers", "payload", "validation"}
+_RULES_SCHEMA = """
+CREATE TABLE rules (
+    rule_id TEXT PRIMARY KEY, mission_id TEXT NOT NULL REFERENCES missions,
+    rule_spec TEXT NOT NULL, state TEXT NOT NULL, expires_at TEXT NOT NULL,
+    due_at TEXT NOT NULL, sample_operation_id TEXT REFERENCES operations,
+    sample_epoch INTEGER, latched INTEGER, misses INTEGER NOT NULL DEFAULT 0, cooldown_until TEXT, issue TEXT
+);
+CREATE INDEX active_rules ON rules (due_at) WHERE state='active';
+"""
+
+_JSON = {"capabilities", "metadata", "arguments", "result", "error", "choices", "detected_markers", "payload", "validation",
+         "rule_spec"}
 _BOOL = {"simulated", "virtual", "eligible_for_progress"}
 
 
@@ -224,8 +235,10 @@ class Storage:
         self.db.execute("PRAGMA foreign_keys = ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
-            self.db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
-        elif version != 1:
+            self.db.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA + _RULES_SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
+        elif version == 1:
+            self.db.executescript("BEGIN IMMEDIATE;\n" + _RULES_SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
+        elif version != 2:
             self.db.close()
             raise ValueError(f"Unsupported PhysicalOS schema version {version}")
         self.changed = asyncio.Event()

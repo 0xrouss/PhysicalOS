@@ -5,7 +5,7 @@ PhysicalOS gives OpenClaw a modular physical body over MCP. Plug in a device and
 ## What it does
 
 - **Plug and play.** On macOS, discovery identifies paired PineaCam cameras, Seeed reBot Arm B601 hardware, and M5Stack StickS3 units. It deploys their adapters and publishes their available capabilities as they come online.
-- **Three MCP tools.** `physical_list` shows devices and capabilities, `physical_execute` starts actions and missions, and `physical_status` reports progress, results, and evidence.
+- **Four MCP tools.** `physical_list` shows devices and capabilities, `physical_execute` starts actions and missions, `physical_status` reports progress, results, and evidence, and `physical_when` runs actions when a device observation meets a condition.
 - **Operator console.** See devices arrive and leave, capture photos, watch live preview, inspect actions, and respond to approvals. The arm panel includes a **STOP** control when the arm exposes it.
 - **Voice and vision.** Speak through a USB StickS3 or type or record in the console's **Talk to the body** box. The bridge supports English, Spanish, and Chinese and remembers recent turns. PineaCam captures photos, streams a preview, detects objects, and reads text with OCR. MiniCPM-V answers questions about what the camera sees.
 - **Missions and new devices.** The three-view mission validates distinct views, stores evidence, and asks for human approval. The `learn-unknown-device` skill uses a discovery report and the device's documentation to prepare and test an adapter, with approval before tests that change the device.
@@ -87,7 +87,7 @@ Merge this entry into your active `openclaw.json`. Use a model with tool calling
         "transport": "streamable-http",
         "headers": { "Authorization": "Bearer ${PHYSICAL_OS_MCP_TOKEN}" },
         "toolFilter": {
-          "include": ["physical_list", "physical_execute", "physical_status"]
+          "include": ["physical_list", "physical_execute", "physical_status", "physical_when"]
         }
       }
     }

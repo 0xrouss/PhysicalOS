@@ -101,9 +101,9 @@
     const tech = (...children) => el('span', { class: 'tech' }, ...children);
 
     // ---------- API ----------
-    async function api(path, body) {
+    async function api(path, body, method = body ? 'POST' : 'GET') {
         const response = await fetch(path, {
-            method: body ? 'POST' : 'GET',
+            method,
             headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
             body: body ? JSON.stringify(body) : undefined,
         });
@@ -278,6 +278,9 @@
             if (done === 3) actions.append(el('button', { class: 'btn', type: 'button', onclick: approvalDialog }, 'Request approval'));
         }
         if (mission.status === 'paused') actions.append(control('Resume', 'resume'));
+        if (mission.goal_text === 'Agent quick actions: capability calls without a mission.') {
+            actions.append(control('New mission', 'create'));
+        }
         actions.append(control('Cancel', 'cancel', {}, 'btn warn'));
         bar.replaceChildren(
             el('span', { class: `mission-state ${mission.status}` }, MISSION_TEXT[mission.status] || words(mission.status)),
@@ -1458,6 +1461,67 @@
         setDetail(!document.body.classList.contains('detail'));
     });
 
+    function describeCondition({ predicate, device_id }) {
+        const { type, label, field, threshold } = predicate;
+        const condition = {
+            object_appears: `${label} appears`,
+            object_disappears: `${label} disappears`,
+            count_at_least: `at least ${threshold} ${label || field || 'objects'}`,
+            value_above: `${field} > ${threshold}`,
+            value_below: `${field} < ${threshold}`,
+        };
+        return `${deviceShort(device_id)} · ${condition[type]}`;
+    }
+
+    function describeRuleActions(actions) {
+        return actions.map(action => action.say ? `“${action.say}”` :
+            `${TITLES[action.capability] || action.capability} · ${deviceShort(action.device_id)}`).join(' · ');
+    }
+
+    let rulesKey = '';
+    let ruleAlertsKey = '';
+    function renderRules() {
+        const rules = S.rules || [];
+        const key = JSON.stringify(rules);
+        if (key !== rulesKey) {
+            rulesKey = key;
+            fill($('#rules'), rules.length ? rules.map(rule => {
+                const cancel = el('button', { type: 'button', class: 'btn', onclick: async () => {
+                    cancel.disabled = true;
+                    try {
+                        await api(`/api/operator/rules/${encodeURIComponent(rule.rule_id)}`, undefined, 'DELETE');
+                        refreshSoon(0);
+                    } catch (error) {
+                        cancel.disabled = false;
+                        toast(error.message, { error: true });
+                    }
+                } }, 'Cancel');
+                return el('div', { class: 'rule-row' }, el('div', {},
+                    el('div', {}, describeCondition(rule.when), ' → ', describeRuleActions(rule.then)),
+                    el('small', { class: 'muted' }, rule.issue || (rule.ready ? 'Watching' : 'Reading baseline'),
+                        ' · until ', time(rule.expires_at))), cancel);
+            }) : el('span', { class: 'muted small' }, 'No active rules'));
+        }
+        const alerts = S.rule_alerts || [];
+        const alertKey = JSON.stringify(alerts);
+        if (alertKey === ruleAlertsKey) return;
+        ruleAlertsKey = alertKey;
+        fill($('#rule-alerts'), alerts.slice(0, 3).map(({ payload, created_at }) => {
+            const alert = el('article', { class: 'rule-alert' },
+                el('div', { class: 'rule-row' },
+                    el('strong', {}, describeCondition(payload.when)),
+                    el('time', { class: 'muted small', datetime: created_at }, time(created_at))),
+                el('div', {}, describeRuleActions(payload.then)),
+                (payload.issues || []).map(issue => el('div', { class: 'muted small' }, issue)));
+            if (payload.evidence_id) {
+                image(payload.evidence_id).then(img => alert.append(el('img', {
+                    src: img.src, alt: 'Photo captured after the rule triggered',
+                }))).catch(() => alert.append(el('small', { class: 'muted' }, 'Photo unavailable')));
+            }
+            return alert;
+        }));
+    }
+
     // ---------- main ----------
     function render() {
         if (!S) return;
@@ -1465,6 +1529,7 @@
         renderPlug();
         renderDevices();
         renderViews();
+        renderRules();
         renderSpotlight();
         renderLog();
         renderVoice();

@@ -210,6 +210,56 @@ def test_voice_closes_only_its_own_unfinished_mission(monkeypatch):
     assert ("physical_execute", "mission.cancel") not in calls
 
 
+def test_voice_stop_watching_handles_whisper_variant_without_a_model(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice.__main__ import Bridge
+
+    calls = []
+    bridge = Bridge(SimpleNamespace(profile="simulation", agent="openclaw"), None, None)
+
+    async def call(name, **arguments):
+        calls.append((name, arguments["action"]))
+        return {"cancelled": 1}
+
+    async def publish(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(bridge, "call", call)
+    result = asyncio.run(bridge.choose("para debisilar", "es", "t", publish))
+    assert result == "He parado la vigilancia."
+    assert calls == [("physical_when", "cancel")]
+
+
+def test_voice_drops_photo_only_rule_when_speaker_requested_an_alert(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice.__main__ import Bridge
+
+    calls = []
+    bridge = Bridge(SimpleNamespace(profile="simulation", agent="openclaw"), None, None)
+
+    async def inventory():
+        return []
+
+    async def turn(prompt, metrics):
+        assert '"say":' in prompt
+        return "Regla creada."
+
+    async def call(name, **arguments):
+        assert name == "physical_when"
+        calls.append(arguments)
+        return {"receipt": {"rule": {"rule_id": "wrong", "then": [{"capability": "vision.capture.v1"}]}}}
+
+    async def publish(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(bridge, "inventory", inventory)
+    monkeypatch.setattr(bridge, "call", call)
+    bridge.warm = SimpleNamespace(turn=turn)
+    reply = asyncio.run(bridge.choose("Vigila la mesa y avísame si algo cambia.", "es", "t", publish))
+    assert "cancelé la regla" in reply
+    assert calls[-1]["action"] == "cancel" and calls[-1]["rule_id"] == "wrong"
+
+
 def test_bridge_reopens_the_mcp_session_after_a_server_restart(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from adapters.voice import agent

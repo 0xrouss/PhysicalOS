@@ -110,12 +110,15 @@ class Bridge:
             # Idempotency keys make repeating the same call safe.
             return await agent.call(await self.link.get(), name, **arguments)
 
-    async def operations(self, mission_id, since, publish):
+    async def operations(self, mission_id, since, publish, turn_prefix=None):
         status = await self.call("physical_status", mission_id=mission_id, after_event_id=since)
         states = []
         for event in status["events"]:
             if event["type"] == "operation.accepted":
                 operation = (await self.call("physical_status", operation_id=event["operation_id"]))["snapshot"]
+                key = operation.get("idempotency_key", "")
+                if key.startswith("rule_") or turn_prefix and not key.startswith(turn_prefix):
+                    continue
                 await publish("decision", operation["capability"], backend="openclaw",
                               device_id=operation["device_id"], arguments=operation["arguments"])
                 await publish("action", operation["capability"], **{
@@ -154,7 +157,8 @@ class Bridge:
                 if not operations and not running.done() and monotonic() > deadline:
                     # The finally below cancels the agent; the caller cancels this mission before any fallback.
                     raise TimeoutError("OpenClaw did not act in time")
-                latest, cursor = await self.operations(mission_id, cursor, publish)
+                prefix = f"voice:{turn_id}:" if mission.get("borrowed") else None
+                latest, cursor = await self.operations(mission_id, cursor, publish, prefix)
                 operations.extend(latest)
                 if latest and self.warm and not snapshots:
                     first = await self.wait_operation(latest[0]["operation_id"])
@@ -206,7 +210,18 @@ class Bridge:
         backend = self.args.agent
         if agent.is_stop(text):
             # Safety: stop the arm at once, without waiting for (or depending on) a language model.
+            cancelled = {}
+            with suppress(agent.ToolError, TimeoutError, OSError):
+                cancelled = await asyncio.wait_for(
+                    self.call("physical_when", action="cancel", idempotency_key=f"voice:{turn_id}:stop"), 0.75,
+                )
+            if cancelled.get("cancelled") and not any(
+                agent.supports(device, "arm.stop.v1", {}) for device in await self.inventory()
+            ):
+                return agent.localized(language, "He parado la vigilancia.", "I stopped watching.", "已停止监视。")
             return await self.decide(text, language, turn_id, publish, metrics, backend="safety")
+        if action := agent.rule_intent(text):
+            return await self.rule_turn(text, language, turn_id, publish, metrics, action)
         fallback = self.fallback_backend() if backend == "openclaw" else None
         if fallback and (getattr(self, "gateway_down", False) or not await agent.model_reachable()):
             # Without the model provider (no Internet at the venue) a turn would hang until the timeout.
@@ -214,6 +229,7 @@ class Bridge:
                 metrics["fallback"] = "gateway_down" if getattr(self, "gateway_down", False) else "model_unreachable"
             reply = await self.decide(text, language, turn_id, publish, metrics, backend=fallback, key=f"voice:{turn_id}:fallback")
             return agent.localized(language, "Modo local. ", "Local mode. ") + reply
+
         try:
             return await self.decide(text, language, turn_id, publish, metrics, on_text, on_confirmed)
         except agent.NoAction as no_action:
@@ -249,6 +265,64 @@ class Bridge:
                 metrics["fallback"] = type(error).__name__
             reply = await self.decide(text, language, turn_id, publish, metrics, backend=fallback, key=f"voice:{turn_id}:fallback")
             return agent.localized(language, "Modo local. ", "Local mode. ") + reply
+
+    async def rule_turn(self, text, language, turn_id, publish, metrics, action):
+        key = f"voice:{turn_id}:rule"
+        if action == "list":
+            state = await self.call("physical_when", action="list")
+            await publish("decision", "physical_when", active_rules=len(state["rules"]))
+            return agent.rules_reply(state["rules"], language)
+        if action == "cancel":
+            words = agent.normalized(text).strip(" .!?¿¡")
+            words = re.sub(r"^(?:por favor|please)[, ]+|[, ]+(?:por favor|please)$", "", words)
+            arguments = {}
+            if not agent.stops_watching(text) and not re.search(r"\b(?:todas|all)\b", words):
+                state = await self.call("physical_when", action="list")
+                rules = state["rules"]
+                if not rules:
+                    return agent.rules_reply(rules, language)
+                if len(rules) == 1 and re.fullmatch(r"(?:cancela|desactiva) (?:la )?regla|cancel (?:the )?rule", words):
+                    arguments["rule_id"] = rules[0]["rule_id"]
+                else:
+                    return agent.localized(language, "Pulsa Cancel en la regla que quieras parar.",
+                                           "Press Cancel on the rule you want to stop.", "请点击目标规则旁的取消按钮。")
+            receipt = await self.call("physical_when", action="cancel", idempotency_key=key, **arguments)
+            await publish("decision", "physical_when", cancelled=receipt["cancelled"])
+            if receipt["cancelled"]:
+                return agent.localized(language, "He parado la vigilancia.", "I stopped watching.", "已停止监视。")
+            return agent.localized(language, "No había reglas activas.", "There were no active rules.", "没有活动规则。")
+
+        reply = None
+        if self.args.agent == "openclaw":
+            prompt = agent.rule_prompt(text, language, await self.inventory(), key)
+            try:
+                if self.warm:
+                    reply = await asyncio.wait_for(self.warm.turn(prompt, metrics if metrics is not None else {}),
+                                                   self.openclaw_timeout())
+                else:
+                    reply, _ = await asyncio.wait_for(agent.openclaw(
+                        text, language, None, turn_id, self.args.openclaw_agent,
+                        self.args.profile, self.args.openclaw_local, prompt=prompt,
+                    ), self.openclaw_timeout())
+            except (agent.ToolError, TimeoutError, OSError):
+                # A tool may have succeeded even if the model failed while composing its acknowledgement.
+                pass
+        state = await self.call("physical_when", action="list", idempotency_key=key)
+        if rule := (state.get("receipt") or {}).get("rule"):
+            has_alert = any("say" in item for item in rule["then"])
+            if agent.requests_rule_alert(text) and not has_alert:
+                await self.call("physical_when", action="cancel", rule_id=rule["rule_id"], idempotency_key=f"{key}:cancel")
+                return agent.localized(language, "No pude configurar el aviso y cancelé la regla.",
+                                       "I couldn't set up the alert, so I cancelled the rule.", "未能设置语音提醒，已取消该规则。")
+            await publish("decision", "physical_when", backend="openclaw", rule_id=rule["rule_id"], arguments=rule)
+            if has_alert:
+                return agent.localized(language, "Regla creada. Te avisaré cuando se cumpla.",
+                                       "Rule created. I'll let you know when it triggers.", "规则已创建，触发时我会提醒你。")
+            return agent.localized(language, "Regla creada.", "Rule created.", "规则已创建。")
+        if reply and reply.rstrip().endswith(("?", "？")):
+            return reply
+        return agent.localized(language, "No pude confirmar que se creara la regla.",
+                               "I could not confirm that the rule was created.", "无法确认规则已创建。")
 
     async def decide(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None,
                      backend=None, key=None):
@@ -328,8 +402,9 @@ class Bridge:
                 return " ".join([replies[0], *(r.removeprefix(agent.localized(language, "Simulación: ", "Simulation: "))
                                               for r in replies[1:])])
             finally:
-                await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
-                                mission_id=mission["mission_id"], reason="Voice turn ended")
+                if not mission.get("borrowed"):
+                    await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
+                                    mission_id=mission["mission_id"], reason="Voice turn ended")
 
         if backend != "openclaw":
             devices = await self.inventory()
@@ -357,8 +432,9 @@ class Bridge:
                                                 resolved, history)
             return await self.invoke(mission_id, key, name, device, arguments, publish, language)
         finally:
-            await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
-                            mission_id=mission_id, reason="Voice turn ended")
+            if not mission.get("borrowed"):
+                await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
+                                mission_id=mission_id, reason="Voice turn ended")
 
     async def open_mission(self, key, profile, text):
         create = dict(action="mission.create", idempotency_key=f"{key}:mission", template_id="document_three_views",
@@ -370,7 +446,10 @@ class Bridge:
             if error.code != "MISSION_BUSY" or not stale:
                 raise
             # A bridge stopped mid-turn leaves its mission open; close only another voice turn's mission.
-            mission = (await self.call("physical_status", mission_id=stale))["snapshot"]
+            status = await self.call("physical_status", mission_id=stale)
+            mission = status["snapshot"]
+            if mission.get("shared_with_rules") and mission["status"] == "active":
+                return {"mission_id": stale, "next_event_id": status["next_event_id"], "borrowed": True}
             if not mission["goal_text"].startswith(agent.VOICE_GOAL):
                 raise
             print(f"Closing the unfinished voice mission {stale}", file=sys.stderr, flush=True)
@@ -520,7 +599,8 @@ class Bridge:
                               **metrics)
                 if send:
                     await send("thinking")
-                if self.warm and not agent.small_talk(text) and not agent.discovery(text) and not agent.recall(text):
+                if (self.warm and agent.rule_intent(text) not in {"list", "cancel"} and not agent.is_stop(text)
+                        and not agent.small_talk(text) and not agent.discovery(text) and not agent.recall(text)):
                     queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment.", "好的，请稍等。"))
                 recognized = monotonic()
                 reply = await self.choose(text, language, turn_id, publish, metrics, stream_text, speak_confirmed)
