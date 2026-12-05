@@ -89,3 +89,23 @@ def test_preflight_copies_the_voice_script_only_to_the_micropython_stick(tmp_pat
     lock.mkdir()
     result, = asyncio.run(preflight.check_stick())
     assert "puente de voz" in result.detail
+
+
+def test_preflight_does_not_fail_openclaw_while_the_gateway_owns_its_state(tmp_path, monkeypatch):
+    config = tmp_path / "openclaw.json"
+    config.write_text("{}")
+    outputs = {"--version": (0, "OpenClaw 2026.12.2"), "doctor": (1, "Cannot admit mcp.doctor --probe ...: "
+               "This operation requires exclusive offline state ownership.")}
+
+    async def run(*command, timeout=10, env=None):
+        return outputs["doctor" if "doctor" in command else "--version"]
+
+    async def listeners(port):
+        return {1: ("node", ["127.0.0.1:18793"])}
+
+    monkeypatch.setattr(preflight, "run", run)
+    monkeypatch.setattr(preflight, "listeners", listeners)
+    monkeypatch.setattr(preflight.shutil, "which", lambda name: "/usr/local/bin/openclaw")
+    env = {"OPENCLAW_CONFIG_PATH": str(config), "PHYSICAL_OS_MCP_TOKEN": "t", "PHYSICAL_OS_MCP_URL": "u"}
+    levels = {r.area: r.level for r in asyncio.run(preflight.check_openclaw(env))}
+    assert levels == {"OpenClaw": "OK", "OpenClaw MCP": "AVISO", "Gateway": "OK"}
