@@ -12,6 +12,14 @@
       "properties": {"max_width": 640, "max_height": 480, "output_mime_types": ["image/jpeg"]}
     },
     {
+      "name": "vision.preview.v1",
+      "execution": "local",
+      "dependencies": ["MaixPy", "camera"],
+      "self_test": "capture_and_decode_jpeg",
+      "resources": ["preview"],
+      "properties": {"fps": 8, "max_width": 640, "max_height": 480}
+    },
+    {
       "name": "vision.detect.v1",
       "execution": "local",
       "model_path": "/root/models/yolov5s.mud",

@@ -33,11 +33,13 @@ CapabilityName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_
 CAPTURE = "vision.capture.v1"
 DETECT = "vision.detect.v1"
 OCR = "vision.ocr.v1"
+# Console live view: the camera pushes JPEG frames to the server while an operator watches.
+PREVIEW = "vision.preview.v1"
 INFERENCE = (DETECT, OCR)
 DISPLAY = "ui.display.v1"
 PROMPT = "ui.prompt.v1"
 CLEAR = "ui.clear.v1"
-BUILTIN_CAPABILITIES = {CAPTURE, *INFERENCE, DISPLAY, PROMPT, CLEAR}
+BUILTIN_CAPABILITIES = {CAPTURE, PREVIEW, *INFERENCE, DISPLAY, PROMPT, CLEAR}
 MissionState = Literal["active", "paused", "awaiting_approval", "completed", "cancelled"]
 OperationState = Literal["accepted", "running", "succeeded", "failed", "unknown", "cancelled"]
 InteractionState = Literal["pending", "responded", "cancelled", "expired"]
@@ -115,6 +117,17 @@ class CaptureArgs(Contract):
         if self.verify_view and self.target_view is None:
             raise ValueError("verify_view requires target_view")
         return self
+
+
+class PreviewArgs(Contract):
+    """Stream live frames for up to ``seconds``; the camera stops earlier once nobody is watching."""
+    seconds: Annotated[int, Field(ge=1, le=120)] = 60
+
+
+class PreviewResult(Contract):
+    streaming: bool
+    seconds: Annotated[int, Field(ge=0, le=120)]
+    fps: Annotated[float, Field(ge=0, le=30)]
 
 
 class FrameArgs(Contract):
@@ -236,7 +249,7 @@ class Invoke(MissionAction):
 
 
 COMMAND_ARGUMENTS = {
-    CAPTURE: TypeAdapter(CaptureArgs), DETECT: TypeAdapter(InferenceArgs), OCR: TypeAdapter(InferenceArgs),
+    CAPTURE: TypeAdapter(CaptureArgs), PREVIEW: TypeAdapter(PreviewArgs), DETECT: TypeAdapter(InferenceArgs), OCR: TypeAdapter(InferenceArgs),
     DISPLAY: TypeAdapter(DisplayArgs), PROMPT: TypeAdapter(PromptArgs), CLEAR: TypeAdapter(ClearArgs),
 }
 

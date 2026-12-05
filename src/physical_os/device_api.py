@@ -16,7 +16,7 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 import httpx
 
-from .models import DeviceResult, Heartbeat, HumanResponse, ImageMetadata, Register, Session
+from .models import PREVIEW, DeviceResult, Heartbeat, HumanResponse, ImageMetadata, Register, Session
 from .storage import CAMERA, Problem
 
 
@@ -185,6 +185,37 @@ async def input_image(device_id: str, op_id: str, request: Request):
 
 class BodyTooLarge(MultiPartException):
     pass
+
+
+def session_headers(request: Request) -> Session:
+    try:
+        return Session.model_validate({
+            "boot_id": request.headers["X-Boot-Id"],
+            "connection_epoch": int(request.headers["X-Connection-Epoch"]),
+        })
+    except (KeyError, ValueError) as error:
+        raise Problem("INVALID_ARGUMENT", "Supply the device session headers", status=422) from error
+
+
+@router.post("/{device_id}/preview")
+async def preview_frame(device_id: str, request: Request):
+    """One live-view JPEG from the current session; the reply says whether the console still watches."""
+    identity(request, device_id)
+    runtime = request.app.state.runtime
+    device = runtime.registry.session(device_id, session_headers(request))
+    if not any(cap["name"] == PREVIEW for cap in device["capabilities"]):
+        raise Problem("UNSUPPORTED_CAPABILITY", "This device has not declared vision.preview.v1", status=422)
+    if request.headers.get("content-type") != "image/jpeg":
+        raise Problem("INVALID_ARGUMENT", "Send the frame as image/jpeg", status=422)
+    limit = runtime.settings.max_image_bytes
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise Problem("PAYLOAD_TOO_LARGE", "Preview frame exceeds the size limit", status=413)
+    if not (body.startswith(b"\xff\xd8") and body.endswith(b"\xff\xd9")):
+        raise Problem("INVALID_ARGUMENT", "Preview frame is not a JPEG", status=422)
+    return {"ok": True, "watching": runtime.previews.put(device_id, bytes(body))}
 
 
 @router.post("/{device_id}/operations/{op_id}/image")

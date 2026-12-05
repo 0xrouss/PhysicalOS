@@ -362,6 +362,7 @@ Los nombres incluyen la versión. El núcleo mantiene contratos estrictos para l
 | Capacidad | Argumentos | Resultado y recurso |
 | --- | --- | --- |
 | `vision.capture.v1` | `{}` para una foto libre. Para el reto de tres vistas, `target_view` (`front`, `side` o `back`) con `verify_view: true`. | JPEG nuevo asociado a la operación. Bloquea sólo `camera`. |
+| `vision.preview.v1` | `seconds`: 1–120 (60 por defecto). | `{streaming, seconds, fps}` al instante; después la cámara sube frames a `POST /v1/devices/<id>/preview` mientras la consola mire. No es evidencia. Bloquea sólo `preview`. |
 | `vision.detect.v1` | `{"source":"frame"}` o `{"source":"evidence","evidence_id":"…"}`. | Detecciones `boxes` con etiqueta, puntuación y rectángulo. |
 | `vision.ocr.v1` | Los mismos argumentos que detección. | Líneas `lines` con texto, puntuación y cuadrilátero. |
 | `ui.display.v1` | `text`: string de hasta 500 caracteres. | Confirmación de que el mensaje se ha mostrado. Recurso `display`, breve. |

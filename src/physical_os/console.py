@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Path, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import Field, JsonValue, ValidationError
 
 from .missions import CONSOLE_GOAL
@@ -263,6 +263,15 @@ async def stream(request: Request, after_event_id: int = 0):
 
     return StreamingResponse(messages(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+@router.get("/api/operator/preview/{device_id}")
+async def preview(device_id: str, request: Request):
+    """The camera's latest live-view frame; fetching it keeps the stream alive."""
+    frame = request.app.state.runtime.previews.get(device_id)
+    if frame is None:
+        raise Problem("NO_VALID_EVIDENCE", "No live frame yet", True, 404)
+    return Response(frame.jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Frame-Seq": str(frame.seq)})
 
 
 @router.get("/api/operator/evidence/{evidence_id}")

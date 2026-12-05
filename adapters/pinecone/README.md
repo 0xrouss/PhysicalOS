@@ -70,6 +70,12 @@ python3 adapters/pinecone/deploy.py --interface enX --config adapters/pinecone/.
 
 Al definir `PINECONE_START_HOST`, el despliegue copia por USB y abre el proceso en una sesión SSH nueva sobre Wi-Fi. Confirma que `pinecone-01` llega a `ready` en el servidor y que se mantiene al retirar el USB del Mac. Dale alimentación independiente durante el cambio. Repite en otro terminal con `.env.pinecone-02` y la interfaz USB actual. Conserva ambas sesiones Wi-Fi abiertas y confirma en el servidor que figuran dos IDs y dos capacidades `ready`.
 
+## Vista en directo
+
+`vision.preview.v1` (`{"seconds": 1–120}`, 60 por defecto) abre un único proceso `capture.py --stream 8` que mantiene la cámara abierta y escribe JPEG de 640×480 (calidad 80) con un prefijo de longitud. El adaptador sube cada frame con `POST /v1/devices/<id>/preview` (`Content-Type: image/jpeg`, su token y las cabeceras `X-Boot-Id` y `X-Connection-Epoch`), por el mismo canal HTTP que el resto de operaciones; no abre ningún puerto en la cámara. La respuesta `{"watching": false}` durante más de 5 s, el final del plazo o una sesión caducada cierran el proceso y liberan la cámara.
+
+Mientras dura la vista, una captura o una detección/OCR sobre `frame` usa el último frame del stream (menos de 1 s) en lugar de reabrir la cámara. El servidor sólo guarda el último frame en memoria: la vista en directo nunca es evidencia. Si el servidor no acepta `vision.preview.v1`, el adaptador se registra sin ella y conserva captura e inferencia.
+
 ## Verificación
 
 El adaptador usa el HTTP real de §10. Provisiona cada ID con un token propio, `simulated: false` y `virtual: false`. Añade `vision.detect.v1` y `vision.ocr.v1` junto a `vision.capture.v1` en el archivo local de dispositivos y reinicia el servidor si ya estaba en marcha. Si la identidad sólo autoriza captura, el adaptador vuelve a registrarse con ella. En un despliegue manual, puedes seleccionar una sola capacidad de inferencia en `PINECONE_INFERENCE`. Para una segunda cámara, añade `pinecone-02` explícitamente. Para ensayar sin hardware, sigue [Desarrollo sin hardware](../../README.md#desarrollo-sin-hardware).
