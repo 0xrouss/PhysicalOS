@@ -168,6 +168,8 @@ def build_mcp(runtime):
                         "{question: the speaker's words}; it takes the photo itself and returns result.answer in the "
                         "question's language. Wait for it with physical_status operation_id and wait_ms. "
                         "Use vision.detect.v1 only to count or box objects and vision.ocr.v1 only to read text aloud. "
+                        "For a live camera feed ('en directo', 'live', 'enséñame lo que ve'), invoke vision.preview.v1 "
+                        "with {} to open the Live tab in the operator console. "
                         "vision.capture.v1 takes {} for a plain photo; only the three-view challenge adds "
                         "{target_view: front, side or back, verify_view: true} to check the view marker. "
                         "ui.display.v1 arguments are {text}. ui.prompt.v1 arguments are {prompt, choices: [{id, label}]}. "

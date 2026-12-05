@@ -4,7 +4,7 @@ from collections.abc import Callable
 from time import monotonic
 
 from .capability_schema import check_schema
-from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, DESCRIBE, INFERENCE, DescribeResult, PREVIEW, INFERENCE_RESULTS, Heartbeat, ListInput, Register, Session
+from .models import BUILTIN_CAPABILITIES, COMMAND_ARGUMENTS, DESCRIBE, INFERENCE, DescribeResult, PREVIEW, INFERENCE_RESULTS, Heartbeat, ListInput, PreviewResult, Register, Session
 from .storage import CAMERA, SCREEN, Problem, Settings, Storage, packed, utc_now
 
 
@@ -187,6 +187,11 @@ class Registry:
                 if name in INFERENCE:
                     cap.update(input_schema=COMMAND_ARGUMENTS[name].json_schema(),
                                output_schema=INFERENCE_RESULTS[name].model_json_schema())
+                elif name == PREVIEW:
+                    cap.update(input_schema=COMMAND_ARGUMENTS[name].json_schema(), output_schema=PreviewResult.model_json_schema(),
+                               properties={**cap.get("properties", {}), "description":
+                                           "Open this camera's live video in the operator console Result panel "
+                                           "for requests such as «en directo», «enséñame lo que ve» or «show the live feed»."})
                 elif name not in BUILTIN_CAPABILITIES:
                     cap["declared_by_device"] = True
             camera = next((c for c in caps if c["name"] == CAMERA), None)

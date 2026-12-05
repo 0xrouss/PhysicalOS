@@ -122,7 +122,7 @@ class CaptureArgs(Contract):
 
 
 class PreviewArgs(Contract):
-    """Stream live frames for up to ``seconds``; the camera stops earlier once nobody is watching."""
+    """Open the camera's live view in the operator console. The camera streams while someone watches."""
     seconds: Annotated[int, Field(ge=1, le=120)] = 60
 
 

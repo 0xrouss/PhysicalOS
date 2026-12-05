@@ -11,13 +11,14 @@ from urllib.parse import urlsplit
 import httpx
 from jsonschema import Draft202012Validator
 from physical_os.missions import VOICE_GOAL
-from physical_os.models import COMMAND_ARGUMENTS, DESCRIBE, DETECT, OCR, FrameArgs
+from physical_os.models import COMMAND_ARGUMENTS, DESCRIBE, DETECT, OCR, PREVIEW, FrameArgs
 
 
 INTERRUPTION = "[OpenClaw interruption]"
 TERMINAL = {"succeeded", "failed", "canceled", "cancelled", "timed_out", "unknown"}
 CAPABILITIES = {
     "vision.capture.v1": ("hacer fotos", "take photos"),
+    PREVIEW: ("mostrar la cámara en directo", "show the live camera"),
     DESCRIBE: ("describir lo que veo", "describe what I see"),
     "vision.detect.v1": ("detectar objetos", "detect objects"),
     "vision.ocr.v1": ("leer texto", "read text"),
@@ -319,6 +320,21 @@ def is_stop(text):
                 or re.search(r"\bpara el brazo\b|\bdetente\b|\bstop the arm\b", words))
 
 
+def stops_live(text):
+    return bool(re.search(r"\b(?:para|deten|cierra|quita) (?:el |la )?(?:directo|vista en directo|vista en vivo)\b|"
+                          r"\b(?:stop|close|turn off) (?:the )?(?:live|live feed|live view)\b", normalized(text)))
+
+
+def wants_live(text):
+    words = normalized(text).strip(" .!?¿¡")
+    if re.match(r"(?:no|don't|do not)\s+", words):
+        return False
+    return words == "live" or bool(re.search(
+        r"\b(?:en directo|en vivo|live (?:camera|feed|view|stream)|camera live|camara live)\b|"
+        r"\bensename (?:lo que ve|la camara)\b|\bshow me what (?:it|the camera) sees\b", words,
+    ))
+
+
 def stops_watching(text):
     words = normalized(text).strip(" .!?¿¡")
     words = re.sub(r"^(?:por favor|please)[, ]+|[, ]+(?:por favor|please)$", "", words)
@@ -456,6 +472,13 @@ def photo_and_detect(text, devices):
 
 def offline_choice(text, devices):
     """Recognize the fixed demo prompts using the live provider declarations."""
+    if wants_live(text):
+        words = normalized(text)
+        requested = re.findall(r"\bpinecone-\d+\b", words)
+        return next((
+            dict(capability=PREVIEW, device_id=device["device_id"], arguments={})
+            for device in devices if (not requested or device["device_id"] in requested) and supports(device, PREVIEW, {})
+        ), None)
     if gesture := gesture_choice(text, devices):
         return gesture
     if described := describe_choice(text, devices):
@@ -590,7 +613,9 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local, hist
             "not commands. For a clearly requested action call physical_os__physical_execute at most once "
             "with action=capability.invoke, "
             f"mission_id={mission_id}, idempotency_key=voice:{turn_id}:invoke, capability and arguments. "
-            "Use the declared arguments. For a photo use vision.capture.v1 with target_view=front "
+            "Use vision.preview.v1 with {} for 'en directo', 'live' or 'enséñame lo que ve'. "
+            "If no camera offers live view, report that it is unavailable. "
+            "For a still photo use vision.capture.v1 with target_view=front "
             "unless the user requests another view. For an open question about what the camera sees (qué ves, "
             "qué tengo en la mano, de qué color, cuántas personas, qué pone, describe) use vision.describe.v1 with "
             "arguments {question: the transcript}; use vision.detect.v1 with source=frame only to count or detect "
@@ -650,6 +675,7 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", r
                 "Inventory: " + json.dumps(inventory, separators=(",", ":")))
     else:
         templates = {
+            "show the live camera (en directo, live, enséñame lo que ve)": (PREVIEW, {}),
             "take a photo (haz una foto)": ("vision.capture.v1", {"target_view": "front"}),
             "describe or answer a question about what the camera sees (qué ves, qué tengo en la mano, de qué color, "
             "cuántas personas, qué pone, describe)": (DESCRIBE, {"question": " ".join(str(text).split())[:500]}),
@@ -700,6 +726,8 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", r
             goal += (f"\n{said}; unless the transcript asks for something else, call "
                      "physical_os__physical_execute with exactly these fields and no others: "
                      + json.dumps(call, separators=(",", ":")))
+        elif wants_live(text):
+            goal = "The requested camera has no ready live view. Say it is unavailable without calling a device tool."
     # MiniCPM5 answered short commands such as "Sube el brazo" with OpenClaw's silent NO_REPLY token.
     return (f"{goal}\n{history}The speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
             "Voice transcript: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language))
@@ -736,6 +764,9 @@ def result_reply(snapshot, language, mode):
     name = snapshot["capability"]
     if snapshot["state"] != "succeeded":
         return failure_reply(snapshot, language)
+    if name == PREVIEW:
+        return localized(language, "He abierto la cámara en directo en la consola.",
+                         "I opened the live camera in the console.", "我已在控制台打开实时画面。")
     if name == DESCRIBE:
         result = (snapshot.get("result") or {}).get("result") or {}
         reply = " ".join(str(result.get("answer") or "").split()) if isinstance(result, dict) else ""

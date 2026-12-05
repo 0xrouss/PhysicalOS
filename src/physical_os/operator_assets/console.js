@@ -141,6 +141,7 @@
         refreshing = true;
         try {
             S = await api('/api/operator/state');
+            applyLiveCommands();
             await pollVoice();
             render();
         } catch (error) {
@@ -844,6 +845,7 @@
     // vision.preview.v1 makes the camera push JPEG frames to the server; the console reads the latest one
     // through the operator API (loopback + token) about eight times a second while Live is on.
     let live = null;
+    let liveCursor = 0;
     function liveNode(device) {
         const canvas = el('canvas', { role: 'img', 'aria-label': `Live view from ${deviceShort(device.device_id)}` });
         const status = el('span', { class: 'state running' }, 'Starting…');
@@ -919,7 +921,7 @@
                         lastSeq = seq; lastFrameAt = Date.now(); shown++;
                         times.push(lastFrameAt); while (times.length && lastFrameAt - times[0] > 2000) times.shift();
                         const bitmap = await createImageBitmap(blob);
-                        drawLive(state, bitmap);
+                        if (live === state) drawLive(state, bitmap);
                         bitmap.close();
                         state.status.textContent = `● ${(times.length / 2).toFixed(1)} fps`;
                     }
@@ -927,6 +929,7 @@
                     state.status.textContent = shown ? 'Reconnecting…' : 'Waiting for the camera…';
                 }
             } catch (error) { /* transient: the next round retries */ }
+            if (live !== state) break;
             // The camera streams for 60 s per request: renew before it ends, or at once if frames stopped.
             const stalled = Date.now() - Math.max(lastFrameAt, state.invokedAt) > 5000;
             if (Date.now() - state.invokedAt > 50000 || stalled) startPreview(state);
@@ -936,17 +939,38 @@
     }
     function toggleLive(device) {
         if (live?.deviceId === device.device_id) {
-            live = null;
-            if (tab === 'live') tab = 'latest';
-            render();
-            return;
+            closeLive();
+        } else {
+            openLive(device);
         }
-        const node = liveNode(device);
-        live = { deviceId: device.device_id, ...node };
-        tab = 'live'; selected = null; spotKey = '';
-        startPreview(live);
-        liveLoop(live);
         render();
+    }
+    function closeLive() {
+        live = null;
+        if (tab === 'live') tab = 'latest';
+    }
+    function openLive(device, alreadyStarted = false) {
+        if (live?.deviceId !== device.device_id) {
+            live = { deviceId: device.device_id, invokedAt: Date.now(), ...liveNode(device) };
+            if (!alreadyStarted) startPreview(live);
+            liveLoop(live);
+        }
+        tab = 'live'; selected = null; spotKey = '';
+    }
+    function applyLiveCommands() {
+        for (const event of S.events || []) {
+            if (event.event_id <= liveCursor) continue;
+            if (event.type === 'voice.decision' && event.payload.details?.live === 'stop') {
+                closeLive();
+            } else if (event.type === 'operation.succeeded') {
+                const op = S.operations.find(item => item.operation_id === event.operation_id);
+                if (op?.capability !== 'vision.preview.v1' || !['agent', 'voice'].includes(op.requested_by)
+                    || !inner(op)?.streaming) continue;
+                const device = byId(op.device_id);
+                if (device?.status === 'online') openLive(device, true);
+            }
+        }
+        liveCursor = S.next_event_id;
     }
 
     function shot(op) {
@@ -1547,6 +1571,7 @@
         token = candidate;
         try {
             S = await api('/api/operator/state');
+            liveCursor = S.next_event_id;
         } catch (error) {
             return logout(error.code === 'UNAUTHORIZED' ? 'That token was not accepted.' : error.message);
         }
