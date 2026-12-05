@@ -11,7 +11,7 @@ from string import Formatter
 import subprocess
 import sys
 
-from .macos import Interface, SERIAL_LOCK, serial_banner, ssh_banner, usb_ipv4, wifi_ipv4
+from .macos import Interface, SERIAL_LOCK, serial_banner, serial_in_use, ssh_banner, usb_ipv4, wifi_ipv4
 
 
 HERE = Path(__file__).resolve().parent
@@ -35,6 +35,7 @@ class Probe:
     evidence: dict
     device_id: str = ""
     retry: bool = False
+    voice_usb: bool = False
 
 
 def read_env(path):
@@ -150,6 +151,12 @@ class Adapters:
             getattr(interface, key, None) == value for key, value in entry["match"].items()
         )]
         manifest = next((entry for entry in matches if entry["adapter_kind"] in BUILTIN_ADAPTERS), {})
+        if interface.transport in {"serial", "usb"} and (
+                interface.product == "StickS3" or interface.product.startswith("StickS3_")):
+            device_id = self.pairings.get(("USB_SERIAL", interface.serial), "")
+            if manifest.get("adapter_kind") == "m5_stick_s3" and device_id and not interface.simulated:
+                return self.identify_paired_stick(interface, manifest, device_id)
+            return Probe({"hardware": "StickS3"}, {"status": "descriptores USB"}, voice_usb=True)
         if not manifest and matches:
             if len(matches) != 1:
                 return Probe({}, {"manifest": "coincidencia ambigua"})
@@ -166,10 +173,6 @@ class Adapters:
             except FileExistsError:
                 return Probe(manifest, {"serial": "puerto reservado por otra sesión"}, retry=True)
             try:
-                if manifest.get("identity") == "usb_serial":
-                    device_id = self.pairings.get(("USB_SERIAL", interface.serial), "")
-                    if device_id:
-                        return self.stick_probe(interface, manifest, device_id)
                 return Probe({}, {"serial": serial_banner(interface.name)})
             finally:
                 SERIAL_LOCK.rmdir()
@@ -239,15 +242,29 @@ class Adapters:
             return Probe(manifest, {**evidence, "ssh": "MAC eth0 ajena al perfil Wi-Fi"}, retry=True)
         return Probe(manifest, {**evidence, "hostname": hostname, "eth0_mac": mac}, device_id)
 
+    def identify_paired_stick(self, interface, manifest, device_id):
+        reserved = Probe(manifest, {"serial": "puerto reservado por otra sesión"}, retry=True, voice_usb=True)
+        try:
+            SERIAL_LOCK.mkdir(mode=0o700)
+        except FileExistsError:
+            return reserved
+        try:
+            if serial_in_use(interface.name):
+                return reserved
+            return self.stick_probe(interface, manifest, device_id)
+        finally:
+            SERIAL_LOCK.rmdir()
+
     def stick_probe(self, interface, manifest, device_id):
         try:
             result = subprocess.run([self.mpremote, "connect", interface.name, "resume", "exec", STICK_PROBE],
                                     capture_output=True, stdin=subprocess.DEVNULL, timeout=8, check=False)
         except (FileNotFoundError, subprocess.TimeoutExpired) as error:
-            return Probe(manifest, {"repl": type(error).__name__}, retry=True)
+            return Probe(manifest, {"repl": type(error).__name__}, retry=True, voice_usb=True)
         match = re.search(rb"(?m)^PHYSICALOS_MICROPYTHON ([ -~]{1,120})\r?$", result.stdout)
         if result.returncode or not match or not re.search(rb"ESP32[- ]?S3|StickS3", match[1], re.I):
-            return Probe(manifest, {"repl": "MicroPython ESP32-S3 con módulo M5 sin confirmar"}, retry=True)
+            return Probe(manifest, {"repl": "MicroPython ESP32-S3 con módulo M5 sin confirmar"},
+                         retry=True, voice_usb=True)
         return Probe(manifest, {"repl": match[1].decode(), "module": "M5"}, device_id)
 
     def capabilities(self, manifest):

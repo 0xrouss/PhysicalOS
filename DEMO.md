@@ -27,7 +27,7 @@ Frase de una línea: *«PhysicalOS le da a un agente un cuerpo físico modular: 
 
 **Si una PineaCam no enumera** (no aparece la interfaz `enX` ni la banda de plug and play): apagadla y encendedla **con el cable de datos puesto**. Así se restauró la enumeración USB en la prueba física, y discovery abre una época nueva con el mismo ID. Si sigue sin aparecer, cambiad el cable antes que el puerto.
 
-**StickS3 para voz.** El puente de voz usa el USB serie del Stick. Para que discovery no compita por ese puerto, no emparejéis el Stick en `discovery/.env`: dejad `stick-01` fuera de `DISCOVERY_DEVICE_IDS` durante la demo. Las aprobaciones se hacen en la consola (`operator-ui`). `./scripts/preflight.sh` copia `physicalos_voice.py` al Stick si falta o no coincide con el del repo, y lo verifica por sha256; hacedlo con el puente de voz parado. A mano:
+**StickS3 para voz.** El puente de voz usa el USB serie del Stick. Dejad `stick-01` fuera de `DISCOVERY_DEVICE_IDS` en `discovery/.env` durante la demo. Discovery reconoce el Stick por sus descriptores USB sin abrir el puerto y la consola lo muestra en *Voice*. Las aprobaciones se hacen en la consola (`operator-ui`). `./scripts/preflight.sh` copia `physicalos_voice.py` al Stick si falta o no coincide con el del repo, y lo verifica por sha256; hacedlo con el puente de voz parado. A mano:
 
 ```sh
 PORT=/dev/cu.usbmodem101   # el que enumere

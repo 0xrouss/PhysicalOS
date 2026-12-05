@@ -25,7 +25,7 @@ from .storage import Problem, utc_now
 
 
 STAGES = ("connected", "identified", "deploying", "deployed", "registered", "capabilities",
-          "unknown", "learning", "error", "disconnected")
+          "unknown", "learning", "voice_usb", "error", "disconnected")
 TRANSPORTS = ("usb", "network", "serial", "wifi")
 
 
