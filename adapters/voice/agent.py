@@ -365,6 +365,23 @@ def requests_rule_alert(text):
                           r"提醒我|通知我", normalized(text)))
 
 
+def open_vocabulary_rule(text):
+    words = normalized(text)
+    if re.search(r"\b(?:mini[\s-]*cpm(?:[\s-]*v)?|vision semantica|semantic vision|movil|celular|smartphone|phone)\b", words):
+        return True
+    if re.search(r"\b(?:temperatura|grados|humedad|presion|voltaje|temperature|humidity|voltage|lux)\b", words):
+        return False
+    if not re.search(r"\b(?:mesa|camera|camara|veas|ves|visible|aparezca|desaparezca|se vea|se ve|"
+                     r"appear|disappear|see|visible|on the table)\b|看见|出现|消失", words):
+        return False
+    if re.search(r"\b(?:de pie|tumbad[oa]|azul|roja?|rojo|verde|open|closed|standing|blue|red|green)\b", words):
+        return True
+    labels = set(OBJECTS_ES) | set(OBJECTS_ZH.values())
+    for one, many in OBJECTS_ES.values():
+        labels.update((one.split(" ", 1)[-1], many))
+    return not any(re.search(r"\b" + re.escape(normalized(label)) + r"\b", words) for label in labels)
+
+
 def rule_prompt(text, language, devices, key):
     providers = {}
     for device in devices:
@@ -395,15 +412,25 @@ def rule_prompt(text, language, devices, key):
         sample["when"]["predicate"] = {"type": "object_disappears", "label": "bottle"}
         sample["then"] = [{"say": localized(language, "Alguien ha cogido la botella.", "Someone picked up the bottle.",
                                             "有人拿走了瓶子。")}]
+    use_describe = open_vocabulary_rule(text)
+    visual_hint = ""
+    if use_describe:
+        describe_camera = next((device_id for device_id, calls in providers.items() if DESCRIBE in calls), "camera-id")
+        appearance = bool(re.search(r"\b(?:aparezca|aparece|appear|appears|veas|see)\b", normalized(text)))
+        phrase = "Cuando aparezca una tarjeta azul sobre la mesa, avísame" if appearance else "Si alguien coge el móvil, avísame"
+        sample["when"] = {"device_id": describe_camera, "capability": DESCRIBE, "predicate": {
+            "type": "yes_no",
+            "question": "¿Hay una tarjeta azul sobre la mesa?" if appearance else "¿Hay un móvil sobre la mesa?",
+            "transition": "no_to_yes" if appearance else "yes_to_no",
+        }}
+        if alert:
+            sample["then"] = [{"say": "Ha aparecido la tarjeta azul." if appearance else "Han cogido el móvil."}]
+        visual_hint = (
+            "\nUse vision.describe.v1 with a yes_no predicate for this transcript. "
+            "Write a fresh question about the exact object and colour or state asked for in the transcript. "
+            "Use no_to_yes for appearance and yes_to_no for removal."
+        )
     example = json.dumps(sample, ensure_ascii=False, separators=(",", ":"))
-    describe_camera = next((device_id for device_id, calls in providers.items() if DESCRIBE in calls), "camera-id")
-    open_vocabulary = json.dumps({
-        **sample,
-        "when": {"device_id": describe_camera, "capability": DESCRIBE, "predicate": {
-            "type": "yes_no", "question": "¿Hay un móvil sobre la mesa?", "transition": "yes_to_no",
-        }},
-        "then": [{"say": localized(language, "Han cogido el móvil.", "Someone picked up the phone.", "有人拿走了手机。")}],
-    }, ensure_ascii=False, separators=(",", ":"))
     instructions = (
         "Translate the operator's conditional request into one rule for physical_os__physical_when. "
         f"Use these exact field names. Here is the payload for «{phrase}»:\n"
@@ -413,8 +440,7 @@ def rule_prompt(text, language, devices, key):
         "COCO objects such as person, bottle or cup, with English labels. For a phone, objects outside COCO, "
         "a free-form question about the scene, or an explicit request to use MiniCPM-V, use vision.describe.v1 and a yes_no "
         "predicate. Ask whether the object is present or the condition is true. Use yes_to_no for removal, "
-        "and no_to_yes for appearance. Example for «Si alguien coge el móvil, avísame»:\n"
-        f"{open_vocabulary}\n"
+        "and no_to_yes for appearance. "
         "For a threshold use a capability marked effect=read, its result field, and threshold as a number. "
         "For an alert, use then=[{say: 'alert text in the speaker’s language'}]. The server adds a photo to "
         "camera alerts. If a required device or condition is missing, ask a short question. "
@@ -423,7 +449,7 @@ def rule_prompt(text, language, devices, key):
     )
     alert_hint = "\nThe operator asked to be notified. Include a say action in then. The camera photo is automatic." if alert else ""
     return (f"{instructions}\nAcknowledge confirmed results briefly. {reply_language(language)}\n"
-            f"Voice transcript: {json.dumps(text, ensure_ascii=False)}{alert_hint}")
+            f"Voice transcript: {json.dumps(text, ensure_ascii=False)}{visual_hint}{alert_hint}")
 
 
 def sees(words):

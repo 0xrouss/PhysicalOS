@@ -317,6 +317,11 @@ class Bridge:
                 await self.call("physical_when", action="cancel", rule_id=rule["rule_id"], idempotency_key=f"{key}:cancel")
                 return agent.localized(language, "No pude configurar el aviso y cancelé la regla.",
                                        "I couldn't set up the alert, so I cancelled the rule.", "未能设置语音提醒，已取消该规则。")
+            if agent.open_vocabulary_rule(text) and rule["when"]["capability"] != agent.DESCRIBE:
+                await self.call("physical_when", action="cancel", rule_id=rule["rule_id"], idempotency_key=f"{key}:cancel")
+                return agent.localized(language, "No pude configurar esa condición visual y cancelé la regla.",
+                                       "I couldn't set up that visual condition, so I cancelled the rule.",
+                                       "未能设置该视觉条件，已取消规则。")
             await publish("decision", "physical_when", backend="openclaw", rule_id=rule["rule_id"], arguments=rule)
             if has_alert:
                 return agent.localized(language, "Regla creada. Te avisaré cuando se cumpla.",

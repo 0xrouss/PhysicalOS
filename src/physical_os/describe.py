@@ -36,6 +36,7 @@ DEFAULT_MODEL = "MiniCPM-V-4.7-35B-A3B"
 DEFAULT_BASE_URL = "https://api.modelbest.cn/v1"
 MAX_SIDE = 640
 JPEG_QUALITY = 80
+# Reject nearly featureless frames before treating model output as evidence of absence.
 MIN_YES_NO_DETAIL = 8
 TERMINAL = {"succeeded", "failed", "unknown", "cancelled"}
 SYSTEM_PROMPT = (

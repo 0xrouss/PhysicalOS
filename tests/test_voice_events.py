@@ -284,6 +284,23 @@ def test_voice_drops_photo_only_rule_when_speaker_requested_an_alert(monkeypatch
     assert calls[-1]["action"] == "cancel" and calls[-1]["rule_id"] == "wrong"
 
 
+@pytest.mark.parametrize(("phrase", "use_describe"), [
+    ("Cuando aparezca un llavero azul sobre la mesa, avísame.", True),
+    ("Usa MiniCPM-V y avísame si alguien coge la botella.", True),
+    ("Avísame si alguien coge la botella.", False),
+    ("Si sube la temperatura, avísame.", False),
+])
+def test_voice_rule_prompt_keeps_the_requested_observation_mode(monkeypatch, phrase, use_describe):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+
+    assert agent.open_vocabulary_rule(phrase) is use_describe
+    prompt = agent.rule_prompt(phrase, "es", [], "key")
+    payload = next(line for line in prompt.splitlines() if line.startswith('{"action":'))
+    when = json.loads(payload)["when"]
+    assert when["capability"] == (agent.DESCRIBE if use_describe else agent.DETECT)
+
+
 def test_bridge_reopens_the_mcp_session_after_a_server_restart(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from adapters.voice import agent
