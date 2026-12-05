@@ -268,10 +268,35 @@ class Bridge:
 
     async def rule_turn(self, text, language, turn_id, publish, metrics, action):
         key = f"voice:{turn_id}:rule"
+        if action == "list":
+            state = await self.call("physical_when", action="list")
+            await publish("decision", "physical_when", active_rules=len(state["rules"]))
+            return agent.rules_reply(state["rules"], language)
+        if action == "cancel":
+            words = agent.normalized(text).strip(" .!?¿¡")
+            words = re.sub(r"^(?:por favor|please)[, ]+|[, ]+(?:por favor|please)$", "", words)
+            arguments = {}
+            if not re.fullmatch(r"(?:para|deja|deten) de vigilar|stop watching|停止监视|取消规则", words) and not re.search(
+                r"\b(?:todas|all)\b", words
+            ):
+                state = await self.call("physical_when", action="list")
+                rules = state["rules"]
+                if not rules:
+                    return agent.rules_reply(rules, language)
+                if len(rules) == 1 and re.fullmatch(r"(?:cancela|desactiva) (?:la )?regla|cancel (?:the )?rule", words):
+                    arguments["rule_id"] = rules[0]["rule_id"]
+                else:
+                    return agent.localized(language, "Pulsa Cancel en la regla que quieras parar.",
+                                           "Press Cancel on the rule you want to stop.", "请点击目标规则旁的取消按钮。")
+            receipt = await self.call("physical_when", action="cancel", idempotency_key=key, **arguments)
+            await publish("decision", "physical_when", cancelled=receipt["cancelled"])
+            if receipt["cancelled"]:
+                return agent.localized(language, "He parado la vigilancia.", "I stopped watching.", "已停止监视。")
+            return agent.localized(language, "No había reglas activas.", "There were no active rules.", "没有活动规则。")
+
         reply = None
         if self.args.agent == "openclaw":
-            devices = await self.inventory() if action == "create" else []
-            prompt = agent.rule_prompt(text, language, devices, action, key)
+            prompt = agent.rule_prompt(text, language, await self.inventory(), key)
             try:
                 if self.warm:
                     reply = await asyncio.wait_for(self.warm.turn(prompt, metrics if metrics is not None else {}),
@@ -285,37 +310,16 @@ class Bridge:
                 # A tool may have succeeded even if the model failed while composing its acknowledgement.
                 pass
         state = await self.call("physical_when", action="list", idempotency_key=key)
-        receipt = state.get("receipt")
-        if action == "create":
-            if receipt and (rule := receipt.get("rule")):
-                await publish("decision", "physical_when", backend="openclaw", rule_id=rule["rule_id"], arguments=rule)
-                return agent.localized(language, "Regla creada. Te avisaré cuando se cumpla."
-                                       if any("say" in item for item in rule["then"]) else "Regla creada.",
-                                       "Rule created. I'll let you know when it triggers."
-                                       if any("say" in item for item in rule["then"]) else "Rule created.",
-                                       "规则已创建。")
-            if reply and reply.rstrip().endswith(("?", "？")):
-                return reply
-            return agent.localized(language, "No pude confirmar que se creara la regla.",
-                                   "I could not confirm that the rule was created.", "无法确认规则已创建。")
-        if action == "cancel":
-            if receipt is None and re.search(r"\b(?:para|deja|deten) de vigilar\b|\bstop watching\b|停止监视",
-                                             agent.normalized(text)):
-                receipt = await self.call("physical_when", action="cancel", idempotency_key=key)
-            if receipt is not None:
-                await publish("decision", "physical_when", cancelled=receipt["cancelled"])
-                return agent.localized(language, "He parado la vigilancia." if receipt["cancelled"] else "No había reglas activas.",
-                                       "I stopped watching." if receipt["cancelled"] else "There were no active rules.",
-                                       "已停止监视。" if receipt["cancelled"] else "没有活动规则。")
-            return agent.localized(language, "No pude confirmar la cancelación de la regla.",
-                                   "I could not confirm the rule was cancelled.", "无法确认规则已取消。")
-        count = len(state["rules"])
-        await publish("decision", "physical_when", active_rules=count)
-        if count and (reply := agent.usable_reply(reply)):
+        if rule := (state.get("receipt") or {}).get("rule"):
+            await publish("decision", "physical_when", backend="openclaw", rule_id=rule["rule_id"], arguments=rule)
+            if any("say" in item for item in rule["then"]):
+                return agent.localized(language, "Regla creada. Te avisaré cuando se cumpla.",
+                                       "Rule created. I'll let you know when it triggers.", "规则已创建，触发时我会提醒你。")
+            return agent.localized(language, "Regla creada.", "Rule created.", "规则已创建。")
+        if reply and reply.rstrip().endswith(("?", "？")):
             return reply
-        return agent.localized(language, f"Hay {count} reglas activas." if count else "No hay reglas activas.",
-                               f"There are {count} active rules." if count else "There are no active rules.",
-                               f"有 {count} 条活动规则。" if count else "没有活动规则。")
+        return agent.localized(language, "No pude confirmar que se creara la regla.",
+                               "I could not confirm that the rule was created.", "无法确认规则已创建。")
 
     async def decide(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None,
                      backend=None, key=None):

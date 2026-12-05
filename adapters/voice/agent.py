@@ -335,7 +335,7 @@ def rule_intent(text):
     return None
 
 
-def rule_prompt(text, language, devices, action, key):
+def rule_prompt(text, language, devices, key):
     providers = {}
     for device in devices:
         calls = {}
@@ -358,28 +358,20 @@ def rule_prompt(text, language, devices, action, key):
                  "predicate": {"type": "object_appears", "label": "person"}},
         "then": [{"device_id": camera, "capability": "vision.capture.v1"}],
     }, separators=(",", ":"))
-    instructions = {
-        "create": (
-            "Translate the operator's conditional request into one rule for physical_os__physical_when. "
-            "Use these exact field names. Here is the payload for «Cuando aparezca una persona, haz una foto»:\n"
-            f"{example}\n"
-            "Adapt that payload to the transcript. Keep the idempotency_key and language as shown. "
-            "The server assigns the mission. Put type inside when.predicate. Use vision.detect.v1 for object "
-            "observations and English labels. 'Si alguien coge la botella' means object_disappears, label bottle. "
-            "For a threshold use a capability marked effect=read, its result field, and threshold as a number. "
-            "For an alert, use then=[{say: 'alert text in the speaker’s language'}]. The server adds a photo to "
-            "camera alerts. If a required device or condition is missing, ask a short question. "
-            "Once the tool succeeds, acknowledge it without calling another tool.\n"
-            "Ready devices and capabilities: " + json.dumps(providers, separators=(",", ":"))
-        ),
-        "list": "Call physical_os__physical_when with action=list and summarize the active conditions and actions.",
-        "cancel": (
-            "Call physical_os__physical_when with action=cancel and "
-            f"idempotency_key={key}. Omit rule_id to stop all watching. If the operator names a specific rule, "
-            "first call action=list and use the matching rule_id."
-        ),
-    }
-    return (f"{instructions[action]}\nAcknowledge confirmed results briefly. "
+    instructions = (
+        "Translate the operator's conditional request into one rule for physical_os__physical_when. "
+        "Use these exact field names. Here is the payload for «Cuando aparezca una persona, haz una foto»:\n"
+        f"{example}\n"
+        "Adapt that payload to the transcript. Keep the idempotency_key and language as shown. "
+        "The server assigns the mission. Put type inside when.predicate. Use vision.detect.v1 for object "
+        "observations and English labels. 'Si alguien coge la botella' means object_disappears, label bottle. "
+        "For a threshold use a capability marked effect=read, its result field, and threshold as a number. "
+        "For an alert, use then=[{say: 'alert text in the speaker’s language'}]. The server adds a photo to "
+        "camera alerts. If a required device or condition is missing, ask a short question. "
+        "Once the tool succeeds, acknowledge it without calling another tool.\n"
+        "Ready devices and capabilities: " + json.dumps(providers, separators=(",", ":"))
+    )
+    return (f"{instructions}\nAcknowledge confirmed results briefly. "
             f"{reply_language(language)}\nVoice transcript: {json.dumps(text, ensure_ascii=False)}")
 
 
@@ -813,6 +805,45 @@ def seen_objects(boxes, language):
         return "、".join(items)
     joiner = " y " if language == "es" else " and "
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + joiner + items[-1]
+
+
+def rules_reply(rules, language):
+    if not rules:
+        return localized(language, "No hay reglas activas.", "There are no active rules.", "没有活动规则。")
+    summaries = []
+    for rule in rules[:2]:
+        predicate = rule["when"]["predicate"]
+        kind = predicate["type"]
+        label = predicate.get("label")
+        field = predicate.get("field", "objects").replace("_", " ")
+        item = seen_objects([{"label": label}], language) if label else field
+        if kind == "object_appears":
+            condition = localized(language, f"aparezca {item}", f"{item} appears", f"出现{item}")
+        elif kind == "object_disappears":
+            condition = localized(language, f"desaparezca {item}", f"{item} disappears", f"{item}消失")
+        elif kind == "count_at_least":
+            count = predicate["threshold"]
+            condition = localized(language, f"haya al menos {count:g} elementos en {field}",
+                                  f"{field} has at least {count:g} items", f"{field}至少有{count:g}项")
+        else:
+            above = kind == "value_above"
+            threshold = predicate["threshold"]
+            condition = localized(language, f"{field} {'supere' if above else 'baje de'} {threshold:g}",
+                                  f"{field} {'exceeds' if above else 'falls below'} {threshold:g}",
+                                  f"{field}{'超过' if above else '低于'}{threshold:g}")
+        action = rule["then"][0]
+        if "say" in action:
+            response = localized(language, "te aviso", "I'll alert you", "我会提醒你")
+        elif action["capability"] == "vision.capture.v1":
+            response = localized(language, "hago una foto", "I'll take a photo", "我会拍照")
+        else:
+            response = localized(language, "ejecuto la acción", "I'll run the action", "我会执行操作")
+        summaries.append(localized(language, f"Cuando {condition}, {response}.",
+                                   f"When {condition}, {response}.", f"当{condition}时，{response}。"))
+    if len(rules) > 2:
+        summaries.insert(0, localized(language, f"Hay {len(rules)} reglas activas.", f"There are {len(rules)} active rules.",
+                                      f"有{len(rules)}条活动规则。"))
+    return " ".join(summaries)
 
 
 def best_snapshot(snapshots):
