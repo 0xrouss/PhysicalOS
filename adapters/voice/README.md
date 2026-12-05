@@ -234,3 +234,17 @@ Las frases que no piden una acción física no abren misión: saludos, gracias, 
 El idioma sale de Whisper (audio) o del propio texto (consola): español, inglés o chino, con las voces `Paulina`, `Samantha` y `Tingting` de `say`. Con `--language es` Whisper queda fijado en español; para contestar en el idioma de cada frase deja el valor por defecto (`auto`).
 
 Una pregunta de detección hace una sola llamada: en cuanto la primera operación termina bien, el puente corta el turno del modelo y resume los objetos que vio («Veo una botella», o «No veo objetos claros»). «Haz una foto y dime qué ves» hace la foto y después la detección, como llamadas directas del catálogo.
+
+### Memoria de la conversación
+
+Los turnos del StickS3 y de la consola comparten una conversación: el puente guarda los últimos 8 turnos (lo que dijo el operador, la respuesta y cada acción con su capacidad, dispositivo, objetos vistos, texto leído e ID de evidencia) y pone un resumen compacto en el prompt de OpenClaw. Cada turno sigue usando su propia sesión del Gateway y su propia misión: el prompt de un turno lleva su `mission_id` y su clave de idempotencia, y una sesión reutilizada los repetiría en el siguiente.
+
+El puente resuelve él mismo las referencias y le da a OpenClaw la llamada exacta, igual que con las frases del catálogo:
+
+- «Ejecuta la última (o la primera) acción que has dicho»: la capacidad que nombró la última respuesta que enumeraba opciones. Si necesita un dato (dirección, gesto, mensaje), OpenClaw lo pregunta.
+- «Hazlo otra vez», «repite la foto», «la última acción»: repite la última acción (la última foto, si la frase dice foto).
+- «Y ahora con la otra cámara»: la misma acción en otro dispositivo que la tenga; si no hay otro, lo dice sin llamar al modelo.
+- «Detecta objetos (o lee el texto) en esa foto»: `vision.detect.v1` u `vision.ocr.v1` con `{"source":"evidence","evidence_id":…}` de la última foto. PhysicalOS acepta la evidencia de una misión anterior del mismo modo; una misión física nunca lee una foto simulada.
+- «¿Qué has visto antes?», «¿qué has hecho?»: respuesta sin misión desde la conversación.
+
+Si OpenClaw no hace la llamada, el catálogo la ejecuta; sin Internet, el plan B usa las mismas referencias y contesta «¿qué has visto antes?» con los últimos objetos. STOP no depende de la memoria. La conversación se reinicia con **New mission** en la consola o tras 10 minutos sin hablar. Cuando el puente ya conoce la llamada, el prompt lleva solo los 2 últimos turnos; con 6 turnos completos el modelo tardaba unos 70 ms más por turno guardado. En la demo con MiniCPM5 la diferencia medida fue de unos 0,2 s por turno.

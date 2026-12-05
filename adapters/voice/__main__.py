@@ -25,6 +25,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from . import agent, audio
+from .memory import BRIEF_TURNS, Conversation, summary
 from .openclaw_acp import connect as connect_openclaw
 
 
@@ -85,6 +86,9 @@ class Bridge:
         self.devices = []
         # The StickS3 and the console share one body: run their turns one after another, never as two missions.
         self.lock = asyncio.Lock()
+        # ...and one conversation, so «otra vez» or «esa foto» work whichever of the two heard the last turn.
+        self.memory = Conversation()
+        self.turn_actions = []
 
     async def publish(self, turn_id, language, stage, text, **details):
         event = dict(turn_id=turn_id, language=language, type="voice." + stage,
@@ -121,16 +125,25 @@ class Bridge:
                 states.append(operation)
         return states, status["next_event_id"]
 
-    async def openclaw_turn(self, text, language, mission, turn_id, publish, metrics=None, on_confirmed=None):
+    async def openclaw_turn(self, text, language, mission, turn_id, publish, metrics=None, on_confirmed=None,
+                            resolved=None, history=None):
         mission_id = mission["mission_id"]
         cursor = mission["next_event_id"]
+        history = self.memory.prompt() if history is None else history
         if self.warm:
-            prompt = agent.warm_prompt(text, language, self.devices, turn_id, mission_id)
+            devices = self.devices
+            if resolved and not any(d["device_id"] == resolved["device_id"] for d in devices):
+                devices = await self.inventory()
+            prompt = agent.warm_prompt(text, language, devices, turn_id, mission_id, history, resolved)
             running = asyncio.create_task(self.warm.turn(prompt, metrics))
         else:
+            if resolved:
+                history += (f"This phrase refers to the conversation ({resolved['reason']}): invoke "
+                            f"{resolved['capability']} on {resolved['device_id']} with arguments "
+                            f"{json.dumps(resolved['arguments'], separators=(',', ':'))}.\n")
             running = asyncio.create_task(agent.openclaw(
                 text, language, mission_id, turn_id, self.args.openclaw_agent,
-                self.args.profile, self.args.openclaw_local,
+                self.args.profile, self.args.openclaw_local, history,
             ))
         operations = []
         snapshots = {}
@@ -206,11 +219,16 @@ class Bridge:
         except agent.NoAction as no_action:
             # MiniCPM5 sometimes answers a clear command without calling the tool (for example with NO_REPLY).
             # Run the catalog call that matches the phrase; the feed shows backend=catalog.
-            if not agent.discovery(text) and not agent.offline_choice(text, await self.inventory()):
+            devices = await self.inventory()
+            if (not agent.discovery(text) and not agent.offline_choice(text, devices)
+                    and not agent.referenced_choice(text, self.memory, devices)):
                 said = agent.usable_reply(str(no_action))
                 if said and (not agent.action_request(text) or said.endswith(("?", "？"))):
                     # Conversation, or OpenClaw asking which action: its own words are the answer.
                     return said
+                if gap := agent.reference_gap(text, self.memory, devices, language):
+                    # «La última que has dicho» needs a detail and the model gave no question: ask it ourselves.
+                    return gap[0]
                 if not agent.action_request(text):
                     return agent.localized(language, "No te he entendido bien. ¿Qué quieres que haga?",
                                            "I didn't quite get that. What would you like me to do?",
@@ -237,26 +255,32 @@ class Bridge:
         profile = self.args.profile
         backend = backend or self.args.agent
         key = key or f"voice:{turn_id}"
-        if agent.small_talk(text) and not agent.discovery(text):
-            # Greetings, thanks, "can you hear me?": a short answer, no mission and no device action.
+        history = self.memory.prompt()
+        if metrics is not None:
+            metrics["memory_turns"] = len(self.memory.turns)
+        remembered = agent.recall(text) and self.memory.turns and not agent.action_request(text)
+        if remembered or (agent.small_talk(text) and not agent.discovery(text)):
+            # Greetings, thanks, "can you hear me?", "what did you see before?": a short answer, no mission.
             await publish("decision", "conversation", backend=backend)
             if backend == "openclaw" and self.warm:
                 reply = await asyncio.wait_for(
-                    self.warm.turn(agent.chat_prompt(text, language, self.devices), metrics, on_text),
+                    self.warm.turn(agent.chat_prompt(text, language, self.devices, history), metrics, on_text),
                     self.openclaw_timeout())
                 if reply := agent.usable_reply(reply):
                     return reply
-            return agent.chat_reply(text, language)
+            return agent.recall_reply(self.memory, language) if remembered else agent.chat_reply(text, language)
         if agent.discovery(text):
             if backend == "openclaw":
                 if self.warm:
-                    prompt = agent.warm_prompt(text, language, self.devices, turn_id)
+                    prompt = agent.warm_prompt(text, language, self.devices, turn_id,
+                                               history=self.memory.prompt(BRIEF_TURNS))
                     reply = await asyncio.wait_for(self.warm.turn(prompt, metrics, on_text), self.openclaw_timeout())
                     if not reply:
                         raise agent.NoAction("OpenClaw returned no inventory reply")
                 else:
                     reply, tools = await asyncio.wait_for(agent.openclaw(
                         text, language, None, turn_id, self.args.openclaw_agent, profile, self.args.openclaw_local,
+                        self.memory.prompt(BRIEF_TURNS),
                     ), self.openclaw_timeout())
                     if "physical_os__physical_list" not in tools:
                         raise agent.NoAction("OpenClaw did not confirm a live inventory read")
@@ -266,7 +290,28 @@ class Bridge:
             await publish("decision", "physical_list", backend="inventory")
             return agent.inventory_reply(devices, language)
 
-        if agent.wants_photo_and_detect(text) and (pair := agent.photo_and_detect(text, await self.inventory())):
+        resolved = None
+        refers = bool(self.memory.turns) and agent.refers(text)
+        if refers:
+            # «Otra vez», «la última que has dicho», «esa foto»: the call it means, from the conversation.
+            resolved = agent.referenced_choice(text, self.memory, self.devices or await self.inventory())
+            if resolved is None and self.devices:
+                resolved = agent.referenced_choice(text, self.memory, await self.inventory())
+        if metrics is not None and resolved:
+            metrics["reference"] = resolved["reason"]
+        if resolved or (self.devices and agent.offline_choice(text, self.devices)):
+            # The call is known already: the whole history would only add model time (about 70 ms a turn).
+            history = self.memory.prompt(BRIEF_TURNS)
+        if refers and not resolved and (
+                gap := agent.reference_gap(text, self.memory, await self.inventory(), language)):
+            reply, note = gap
+            if note is None or backend != "openclaw":
+                # «Con la otra cámara» with one camera: say so instead of guessing another action.
+                await publish("decision", "No device action", backend="memory")
+                return reply
+            history += note
+
+        if not resolved and agent.wants_photo_and_detect(text) and (pair := agent.photo_and_detect(text, await self.inventory())):
             # «Haz una foto y dime qué ves»: the photo, then a detection, both direct catalog calls.
             await publish("decision", "vision.capture.v1 + vision.detect.v1", backend="catalog")
             mission = await self.open_mission(key, profile, text)
@@ -288,8 +333,8 @@ class Bridge:
 
         if backend != "openclaw":
             devices = await self.inventory()
-            choice = (await agent.llm_choice(text, devices) if backend == "llm"
-                      else agent.offline_choice(text, devices))
+            choice = resolved or (await agent.llm_choice(text, devices) if backend == "llm"
+                                  else agent.offline_choice(text, devices))
             if not choice or not choice.get("capability"):
                 await publish("decision", "No device action", backend=backend)
                 return agent.localized(
@@ -308,7 +353,8 @@ class Bridge:
         mission_id = mission["mission_id"]
         try:
             if backend == "openclaw":
-                return await self.openclaw_turn(text, language, mission, turn_id, publish, metrics, on_confirmed)
+                return await self.openclaw_turn(text, language, mission, turn_id, publish, metrics, on_confirmed,
+                                                resolved, history)
             return await self.invoke(mission_id, key, name, device, arguments, publish, language)
         finally:
             await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
@@ -373,6 +419,8 @@ class Bridge:
                 cursor = status["next_event_id"]
                 snapshot = status["snapshot"]
                 if snapshot["state"] in agent.TERMINAL:
+                    if not any(a.get("operation_id") == operation_id for a in self.turn_actions):
+                        self.turn_actions.append(dict(summary(snapshot), operation_id=operation_id))
                     return snapshot
 
     async def turn(self, *, text=None, pcm=None, send=None, reply_path=None, origin=None, speak=True):
@@ -383,6 +431,9 @@ class Bridge:
     async def _turn(self, *, text, pcm, send, reply_path, origin, speak):
         turn_id = str(uuid4())
         language = "en" if self.args.language == "auto" else self.args.language
+        if self.memory.expire():
+            print("Voice conversation expired after ten quiet minutes", flush=True)
+        self.turn_actions = []
         started = monotonic()
         metrics = {}
 
@@ -459,7 +510,7 @@ class Bridge:
                     metrics["whisper_ms"] = round((monotonic() - started) * 1000)
                 if self.args.language == "auto":
                     # Answer in the speaker's language: Whisper's guess for audio, the words themselves for text.
-                    guess = agent.text_language(text, language)
+                    guess = agent.text_language(text, self.memory.language or language)
                     if pcm is None or guess == "zh" or (language == "en" and guess == "es"):
                         language = guess
                 text = " ".join((text or "").split())[:500]
@@ -469,7 +520,7 @@ class Bridge:
                               **metrics)
                 if send:
                     await send("thinking")
-                if self.warm and not agent.small_talk(text) and not agent.discovery(text):
+                if self.warm and not agent.small_talk(text) and not agent.discovery(text) and not agent.recall(text):
                     queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment.", "好的，请稍等。"))
                 recognized = monotonic()
                 reply = await self.choose(text, language, turn_id, publish, metrics, stream_text, speak_confirmed)
@@ -491,6 +542,10 @@ class Bridge:
                 else:
                     reply = agent.localized(language, "No pude completar la solicitud.", "I could not complete the request.")
                 metrics["error"] = True
+            if text:
+                self.memory.language = language
+                self.memory.add(text, reply, [{k: v for k, v in a.items() if k != "operation_id"}
+                                              for a in self.turn_actions])
 
             try:
                 if send:
@@ -668,6 +723,11 @@ async def console_turns(bridge):
             print("Console voice input ready", flush=True)
             announced = True
         if not item:
+            continue
+        if item.get("reset"):
+            # New mission in the console: the next phrase starts a new conversation.
+            bridge.memory.reset()
+            print("Voice conversation reset by a new mission", flush=True)
             continue
         pcm = None
         if item.get("audio"):

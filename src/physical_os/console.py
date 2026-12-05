@@ -301,9 +301,13 @@ async def login(body: LoginRequest, request: Request):
 async def control(body: ControlRequest, request: Request):
     runtime = request.app.state.runtime
     if body.action == "create":
-        return _execute(runtime, dict(action="mission.create", idempotency_key=body.idempotency_key,
-                                      template_id="document_three_views", fixture_id="three_faces_v1",
-                                      goal_text=body.text or CONSOLE_GOAL, mode=runtime.settings.profile))
+        created = _execute(runtime, dict(action="mission.create", idempotency_key=body.idempotency_key,
+                                         template_id="document_three_views", fixture_id="three_faces_v1",
+                                         goal_text=body.text or CONSOLE_GOAL, mode=runtime.settings.profile))
+        if runtime.voice_inbox.bridge_online():
+            # A new mission starts a new voice conversation: «otra vez» must not reach back into the last one.
+            runtime.voice_inbox.put({"input_id": str(uuid4()), "reset": True})
+        return created
     if not body.mission_id:
         raise Problem("INVALID_ARGUMENT", "mission_id is required", status=422)
     payload = dict(action="mission." + body.action, idempotency_key=body.idempotency_key, mission_id=body.mission_id)

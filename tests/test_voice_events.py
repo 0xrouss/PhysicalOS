@@ -49,7 +49,7 @@ def test_openclaw_inventory_requires_a_successful_mcp_read(monkeypatch):
     events = []
     tool_names = []
 
-    async def openclaw(text, language, mission_id, received_turn, agent_name, profile, local):
+    async def openclaw(text, language, mission_id, received_turn, agent_name, profile, local, history=""):
         assert (text, language, mission_id) == ("¿Qué hardware tengo?", "es", None)
         assert (received_turn, agent_name, profile, local) == (turn_id, "main", "simulation", True)
         return "Tienes una cámara.", tool_names
