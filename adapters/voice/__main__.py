@@ -211,7 +211,8 @@ class Bridge:
 
     async def choose(self, text, language, turn_id, publish, metrics=None, on_text=None, on_confirmed=None):
         backend = self.args.agent
-        if agent.is_stop(text):
+        discovery = agent.discovery(text)
+        if not discovery and agent.is_stop(text):
             # Safety: stop the arm at once, without waiting for (or depending on) a language model.
             cancelled = {}
             with suppress(agent.ToolError, TimeoutError, OSError):
@@ -223,10 +224,10 @@ class Bridge:
             ):
                 return agent.localized(language, "He parado la vigilancia.", "I stopped watching.", "已停止监视。")
             return await self.decide(text, language, turn_id, publish, metrics, backend="safety")
-        if agent.stops_live(text):
+        if not discovery and agent.stops_live(text):
             await publish("decision", "Stop live", live="stop")
             return agent.localized(language, "He cerrado la vista en directo.", "I closed the live view.", "已关闭实时画面。")
-        if action := agent.rule_intent(text):
+        if not discovery and (action := agent.rule_intent(text)):
             return await self.rule_turn(text, language, turn_id, publish, metrics, action)
         fallback = self.fallback_backend() if backend == "openclaw" else None
         if fallback and (getattr(self, "gateway_down", False) or not await agent.model_reachable()):
@@ -239,30 +240,35 @@ class Bridge:
         try:
             return await self.decide(text, language, turn_id, publish, metrics, on_text, on_confirmed)
         except agent.NoAction as no_action:
+            if discovery:
+                return await self.decide(text, language, turn_id, publish, metrics, backend="inventory")
             # MiniCPM5 sometimes answers a clear command without calling the tool (for example with NO_REPLY).
-            # Run the catalog call that matches the phrase; the feed shows backend=catalog.
-            devices = await self.inventory()
-            if (not agent.discovery(text) and not agent.offline_choice(text, devices)
-                    and not agent.referenced_choice(text, self.memory, devices)):
-                said = agent.usable_reply(str(no_action))
-                if said and (not agent.action_request(text) or said.endswith(("?", "？"))):
-                    # Conversation, or OpenClaw asking which action: its own words are the answer.
+            command = agent.clear_command(text)
+            said = agent.usable_reply(str(no_action))
+            if command or (agent.refers(text) and not agent.question(text)):
+                devices = await self.inventory()
+                if ((command and agent.offline_choice(text, devices))
+                        or agent.referenced_choice(text, self.memory, devices)):
+                    if metrics is not None:
+                        metrics["fallback"] = "openclaw_no_action"
+                    return await self.decide(text, language, turn_id, publish, metrics, backend="catalog",
+                                             key=f"voice:{turn_id}:catalog")
+                if said and said.endswith(("?", "？")):
                     return said
                 if gap := agent.reference_gap(text, self.memory, devices, language):
-                    # «La última que has dicho» needs a detail and the model gave no question: ask it ourselves.
                     return gap[0]
-                if not agent.action_request(text):
-                    return agent.localized(language, "No te he entendido bien. ¿Qué quieres que haga?",
-                                           "I didn't quite get that. What would you like me to do?",
-                                           "我没听清楚。你想让我做什么？")
+            if said and not command:
+                return said
+            if command:
                 return agent.localized(
                     language, "No pude confirmar una acción del dispositivo: no se ejecutó ninguna operación.",
-                    "I could not confirm a device action: no operation ran.")
-            if metrics is not None:
-                metrics["fallback"] = "openclaw_no_action"
-            return await self.decide(text, language, turn_id, publish, metrics, backend="catalog",
-                                     key=f"voice:{turn_id}:catalog")
+                    "I could not confirm a device action: no operation ran.", "未能确认设备操作，设备没有执行任何操作。")
+            return agent.localized(language, "No te he entendido bien. ¿Qué quieres que haga?",
+                                   "I didn't quite get that. What would you like me to do?",
+                                   "我没听清楚。你想让我做什么？")
         except (agent.ToolError, TimeoutError, OSError) as error:
+            if discovery:
+                return await self.decide(text, language, turn_id, publish, metrics, backend="inventory")
             if not fallback or isinstance(error, agent.PhysicalError):
                 raise
             agent.model_failed()
@@ -352,8 +358,9 @@ class Bridge:
         history = self.memory.prompt()
         if metrics is not None:
             metrics["memory_turns"] = len(self.memory.turns)
+        discovery = agent.discovery(text)
         remembered = agent.recall(text) and self.memory.turns and not agent.action_request(text)
-        if remembered or (agent.small_talk(text) and not agent.discovery(text)):
+        if not discovery and (remembered or agent.small_talk(text)):
             # Greetings, thanks, "can you hear me?", "what did you see before?": a short answer, no mission.
             await publish("decision", "conversation", backend=backend)
             if backend == "openclaw" and self.warm:
@@ -363,26 +370,25 @@ class Bridge:
                 if reply := agent.usable_reply(reply):
                     return reply
             return agent.recall_reply(self.memory, language) if remembered else agent.chat_reply(text, language)
-        if agent.discovery(text):
+        if discovery:
             if backend == "openclaw":
                 if self.warm:
-                    prompt = agent.warm_prompt(text, language, self.devices, turn_id,
-                                               history=self.memory.prompt(BRIEF_TURNS))
-                    reply = await asyncio.wait_for(self.warm.turn(prompt, metrics, on_text), self.openclaw_timeout())
-                    if not reply:
-                        raise agent.NoAction("OpenClaw returned no inventory reply")
+                    prompt = agent.warm_prompt(text, language, [], turn_id, mode=profile)
+                    receipt = metrics if metrics is not None else {}
+                    # Wait for the tool result before speaking any of the model's reply.
+                    reply = await asyncio.wait_for(self.warm.turn(prompt, receipt), self.openclaw_timeout())
+                    tools = receipt.get("successful_tool_names", [])
                 else:
                     reply, tools = await asyncio.wait_for(agent.openclaw(
                         text, language, None, turn_id, self.args.openclaw_agent, profile, self.args.openclaw_local,
-                        self.memory.prompt(BRIEF_TURNS),
                     ), self.openclaw_timeout())
-                    if "physical_os__physical_list" not in tools:
-                        raise agent.NoAction("OpenClaw did not confirm a live inventory read")
+                if "physical_os__physical_list" not in tools or not (reply := agent.usable_reply(reply)):
+                    raise agent.NoAction("OpenClaw did not confirm a live inventory read with an answer")
                 await publish("decision", "physical_list", backend=backend)
                 return reply
             devices = await self.inventory()
             await publish("decision", "physical_list", backend="inventory")
-            return agent.inventory_reply(devices, language)
+            return agent.inventory_reply(devices, language, text)
 
         resolved = None
         refers = bool(self.memory.turns) and not agent.wants_live(text) and agent.refers(text)

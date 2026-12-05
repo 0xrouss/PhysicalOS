@@ -78,6 +78,9 @@ class Gateway:
 
     async def turn(self, prompt, metrics, on_text=None):
         self.prompts.append(prompt)
+        if "This is an inventory question." in prompt:
+            await self.body.call("physical_list", online_only=True)
+            metrics["successful_tool_names"] = ["physical_os__physical_list"]
         exact = re.search(r"with exactly these fields and no others: (\{.*\})", prompt)
         if exact and self.obey:
             await self.body.call("physical_execute", **json.loads(exact.group(1)))

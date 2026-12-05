@@ -32,6 +32,22 @@ CAPABILITIES = {
     "arm.gripper.v1": ("accionar la pinza", "operate the gripper"),
     "arm.gesture.v1": ("hacer gestos", "perform gestures"),
 }
+CHINESE_CAPABILITIES = {
+    "vision.capture.v1": "拍照",
+    PREVIEW: "显示实时画面",
+    DESCRIBE: "描述画面",
+    DETECT: "识别物体",
+    OCR: "读取文字",
+    "ui.display.v1": "显示消息",
+    "ui.prompt.v1": "请求确认",
+    "arm.state.v1": "读取位置",
+    "arm.move_joints.v1": "移动机械臂",
+    "arm.move_pose.v1": "移动机械臂",
+    "arm.nudge.v1": "微调机械臂",
+    "arm.home.v1": "回到初始位置",
+    "arm.gripper.v1": "操作夹爪",
+    "arm.gesture.v1": "做手势",
+}
 GESTURE = "arm.gesture.v1"
 
 
@@ -86,14 +102,32 @@ def text_language(text, default="en"):
     return default
 
 
+DISCOVERY = re.compile(
+    r"\b(?:que|cuales) (?:son (?:las |los )?|cosas )?(?:funciones|funcionalidades|capacidades|operaciones|"
+    r"dispositivos?|hardware|(?:hay|tienes?|tenemos) conectad[oa]s?|(?:pued[oe]s?|sabes) (?:hacer|ejecutar))\b|"
+    r"\b(?:lista|enumera) (?:los )?dispositivos\b|"
+    r"\b(?:what|which) (?:functions|functionalities|features|capabilities|hardware|devices|"
+    r"is connected|(?:can|could) .+? do)\b|\bwhat (?:does .+? (?:do|support)|is .+? capable of)\b|"
+    r"\bcapabilities of\b|\blist (?:the |connected )?devices\b|"
+    r"(?:能|会|可以)(?:(?:做|干)(?:什么|哪些)|干嘛)|(?:什么|哪些)(?:功能|设备)|"
+    r"有什么用|(?:连接|接入|接了)(?:了)?(?:什么|哪些)|列出.{0,6}设备",
+)
+
+
 def discovery(text):
-    if re.search(r"(?:你|您)?(?:能|会|可以)(?:做|干)什么|有(?:什么|哪些)设备", text or ""):
-        return True
+    """Ask what the connected hardware can do, including indirect questions from speech."""
+    return bool(DISCOVERY.search(normalized(text or "")))
+
+
+def question(text):
+    """Recognize spoken questions even when the transcript has no punctuation."""
     return bool(re.search(
-        r"que (?:cosas )?(?:puedo hacer|dispositivos|hardware|puedes? hacer|sabes hacer|hay conectado|tienes conectado)|"
-        r"lista.*dispositivos|"
-        r"what (?:can (?:i|you|it) do|hardware|devices|is connected)|list.*devices",
-        normalized(text),
+        r"[¿?？]|^\W*(?:(?:y|and|entonces|so|ahora|now)[, ]+)*(?:"
+        r"(?:que|cual(?:es)?|como|cuando|cuant[oa]s?|donde|por que|quien|"
+        r"what|which|how|when|where|why|who|can|could|would|do|does|did|is|are|(?:me )?puedes?)\b|"
+        r"(?:dime|tell me|quisiera saber|i want to know)\b.*\b(?:que|como|what|how|whether)\b)|"
+        r"[吗嗎么麼呢]|什么|甚麼|哪些|怎么|怎麼|多少|哪里|哪裡",
+        normalized(text or ""),
     ))
 
 
@@ -126,6 +160,12 @@ def small_talk(text):
 
 def action_request(text):
     return bool(ACTION_WORDS.search(normalized(text or "")))
+
+
+def clear_command(text):
+    words = normalized(text or "").lstrip(" ,.!¡")
+    words = re.sub(r"^(?:(?:vale|bueno|okay|ok|please|por favor|pues)[, ]+)+", "", words)
+    return not question(text) and bool(ACTION_WORDS.match(words) or words.strip(" .!") in {"en directo", "en vivo", "live"})
 
 
 ABOUT = ("PhysicalOS connects physical devices such as cameras and robot arms to AI agents through MCP, "
@@ -178,22 +218,46 @@ def usable_reply(reply):
     return reply
 
 
-def inventory_reply(devices, language):
-    index = 0 if language == "es" else 1
-    entries = []
-    for device in devices:
-        # Technical names of other capabilities would be read aloud verbatim; keep the spoken summary short.
-        capabilities = [
-            CAPABILITIES[cap["name"]][index]
-            for cap in device["capabilities"] if cap["health"] == "ready" and cap["name"] in CAPABILITIES
-        ]
-        label = device["label"].removeprefix("SIMULATED ")
-        values = ", ".join(dict.fromkeys(capabilities)) or localized(language, "en espera", "standing by")
-        entries.append(f"{label} puede {values}" if index == 0 and capabilities else
-                       f"{label} can {values}" if capabilities else f"{label} ({values})")
-    return ", ".join(entries) + "." if entries else localized(
-        language, "No hay dispositivos conectados.", "There are no connected devices."
+def inventory_reply(devices, language, text=""):
+    words = normalized(text)
+    named = [device for device in devices if any(
+        name and re.search(rf"(?<!\w){re.escape(normalized(name))}(?!\w)", words)
+        for name in (device.get("device_id"), device["label"].removeprefix("SIMULATED "))
+    )]
+    kinds = (
+        (r"\b(?:camara|camera)\b|摄像头|相机|摄像机", "vision.", ("La cámara", "The camera", "摄像头")),
+        (r"\b(?:brazo|arm)\b|机械臂", "arm.", ("El brazo", "The arm", "机械臂")),
+        (r"\b(?:pantalla|screen|display)\b|屏幕", "ui.", ("La pantalla", "The screen", "屏幕")),
     )
+    requested = next((prefix for pattern, prefix, _ in kinds if re.search(pattern, words)), None)
+    index = 0 if language == "es" else 1
+    capabilities = (CHINESE_CAPABILITIES if language == "zh" else
+                    {name: phrases[index] for name, phrases in CAPABILITIES.items()})
+    entries = []
+    for device in named or devices:
+        caps = device["capabilities"]
+        if not named and requested and not any(cap["name"].startswith(requested) for cap in caps):
+            continue
+        # Technical names of other capabilities would be read aloud verbatim; keep the spoken summary short.
+        values = list(dict.fromkeys(capabilities[cap["name"]] for cap in caps
+                                    if cap["health"] == "ready" and cap["name"] in capabilities))[:3]
+        label = device["label"].removeprefix("SIMULATED ")
+        if label == device.get("device_id") or re.fullmatch(r"[a-z]+(?:-[a-z]+)*-\d+", label):
+            label = next((localized(language, *labels) for _, prefix, labels in kinds
+                          if any(cap["name"].startswith(prefix) for cap in caps)),
+                         localized(language, "Un dispositivo", "A device", "一台设备"))
+        if values:
+            functions = ("、" if language == "zh" else ", ").join(values)
+            entries.append(localized(language, f"{label} puede {functions}", f"{label} can {functions}",
+                                     f"{label}可以{functions}"))
+        else:
+            entries.append(localized(language, f"{label} está conectado", f"{label} is connected", f"{label}已连接"))
+    if not entries:
+        return localized(language, "No hay dispositivos de ese tipo conectados." if requested else
+                         "No hay dispositivos conectados.", "No devices of that type are connected." if requested else
+                         "There are no connected devices.", "没有这类设备在线。" if requested else "没有设备在线。")
+    separator, stop = ("；", "。") if language == "zh" else (", ", ".")
+    return separator.join(entries) + stop
 
 
 class ToolError(Exception):
@@ -643,15 +707,23 @@ ACTION_HINT = (
     "give colours as RGB 0-255, for example red r=255 g=0 b=0, green r=0 g=255 b=0, blue r=0 g=0 b=255. "
 )
 
+
+def inventory_instructions(mode):
+    device_mode = "simulated" if mode == "simulation" else "physical"
+    return (
+        'This is an inventory question. For this turn, call physical_os__physical_list with {"online_only":true} '
+        f"before answering. Use only the returned online {device_mode} devices and their ready capabilities, "
+        "including device-declared capabilities. If the operator asks about a particular device, focus on it. "
+        "Describe what it can do using its label or an everyday name such as camera, arm or screen. "
+        "Omit device IDs, version numbers and tool names. Use at most two short spoken sentences. "
+        "Do not use earlier device results, create a mission or run any capability."
+    )
+
+
 async def openclaw(text, language, mission_id, turn_id, agent, mode, local, history="", prompt=None):
     device_mode = "simulated" if mode == "simulation" else "physical"
     if mission_id is None:
-        instructions = (
-            "Call physical_os__physical_list with online_only=true. Summarize only the "
-            f"{device_mode} devices in at most 24 words for an audio reply. Use everyday names "
-            "such as camera, arm and screen, with one or two functions per device. "
-            "Leave out device IDs, version numbers and technical capability names. This is an inventory-only turn."
-        )
+        instructions = inventory_instructions(mode)
     else:
         instructions = (
             "Call physical_os__physical_list with online_only=true. Choose a ready "
@@ -679,8 +751,9 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local, hist
             "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
             "Keep the supplied mission unchanged."
         )
-    prompt = prompt or (f"{instructions}\nReply with one plain-text sentence in {language_name(language)}.\n{history}"
-                        "Voice transcript: " + json.dumps(text, ensure_ascii=False))
+    style = (reply_language(language) if mission_id is None
+             else f"Reply with one plain-text sentence in {language_name(language)}.")
+    prompt = prompt or (f"{instructions}\n{style}\n{history}Voice transcript: " + json.dumps(text, ensure_ascii=False))
     command = ["openclaw", "agent", "--agent", agent, "--session-key", "voice-" + turn_id,
                "--timeout", "45", "--message-file", "-", "--json"]
     if local:
@@ -714,16 +787,9 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local, hist
     return reply, receipt.get("successfulToolNames", [])
 
 
-def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", resolved=None):
+def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", resolved=None, mode="physical"):
     if mission_id is None:
-        inventory = [
-            [device["label"], [cap["name"] for cap in device["capabilities"] if cap["health"] == "ready"]]
-            for device in devices
-        ]
-        goal = ("In one short spoken sentence of at most 20 words, name what is connected and only two or three "
-                "things it can do, for example: I have a PineaCam camera: I can describe what I see, detect objects and read text. "
-                "Use everyday terms such as camera, arm and screen; omit IDs and tool names. No tool call is needed.\n"
-                "Inventory: " + json.dumps(inventory, separators=(",", ":")))
+        goal = inventory_instructions(mode)
     else:
         templates = {
             "show the live camera (en directo, live, enséñame lo que ve)": (PREVIEW, {}),
@@ -780,7 +846,7 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None, history="", r
         elif wants_live(text):
             goal = "The requested camera has no ready live view. Say it is unavailable without calling a device tool."
     # MiniCPM5 answered short commands such as "Sube el brazo" with OpenClaw's silent NO_REPLY token.
-    return (f"{goal}\n{history}The speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
+    return (f"{goal}\n{history}The speaker is talking to you: never answer NO_REPLY.\n"
             "Voice transcript: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language))
 
 

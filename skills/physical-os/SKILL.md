@@ -1,6 +1,6 @@
 ---
 name: physical-os
-description: Use the body. Work with real hardware through the PhysicalOS MCP server. Find the devices plugged in, run the capabilities each one declares (camera, screen, arm), ask a person to approve, and keep working when a device is unplugged. Use it whenever a request needs to see, show or move something in the real world.
+description: Use the body. Work with real hardware through the PhysicalOS MCP server. Find the devices plugged in, explain or run the capabilities each one declares (camera, screen, arm), ask a person to approve, and keep working when a device is unplugged. Use it for questions about connected devices and their functions and for requests to see, show or move something in the real world.
 metadata: { "openclaw": { "requires": { "config": ["mcp.servers.physical_os"] } } }
 ---
 
@@ -13,6 +13,8 @@ The `physical_os` server exposes `physical_list`, `physical_execute`, `physical_
 For “when X, do Y”, use `physical_when` with `action: create`, a `when` containing the observation device, capability, arguments and predicate, and a `then` list of speech or device actions. For “tell me if they pick up the bottle”, use the camera's local `vision.detect.v1` with `{"type":"object_disappears","label":"bottle"}` and `[{"say":"They picked up the bottle."}]`. Use local detection for clear YOLO classes such as people, bottles and cups. For phones, objects outside YOLO's vocabulary, or a free-form condition about the scene, use `vision.describe.v1` with `{"type":"yes_no","question":"Is there a phone on the table?","transition":"yes_to_no"}`. Use `no_to_yes` for appearance. This calls MiniCPM-V about every three seconds with a fresh image and confirms a change with two agreeing answers. Use `action: list` to review active rules, and `action: cancel` with a rule ID to cancel one or with no ID to cancel all.
 
 ## 1. Discover the body
+
+For every inventory or capability question such as “qué funciones tiene la cámara”, “what can you do?” or “有哪些设备？”, call `physical_list` with `{"online_only": true}` before answering. Describe the current devices and their ready capabilities, including newly connected devices. Focus on the requested device when one is named. For voice, use the operator's language and at most two short sentences with everyday device names and functions. Omit IDs and technical capability names. An inventory question only needs this read, so do not create a mission or invoke a device capability.
 
 Call `physical_list` with `{}` (online devices only) or `{"capability": "<name>"}` to filter by an exact capability name. For each device note `device_id`, `connection_epoch`, `status`, `simulated`, `virtual` and the capabilities with their `health`. Use only capabilities whose health is `ready`. Capabilities marked `declared_by_device: true` carry their own `input_schema` and `output_schema`; build `arguments` from that schema and read `properties.description` when present. `operator-ui` is the browser console, a virtual display for humans, not hardware. Keep simulated devices and their results clearly labelled as SIMULATED when you report them.
 

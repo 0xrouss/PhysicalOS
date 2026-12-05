@@ -51,6 +51,7 @@ class WarmOpenClaw:
         metrics["gateway_session_ms"] = round((monotonic() - started) * 1000)
         started = monotonic()
         tools = {}
+        completed = set()
         chunks = []
 
         def update(event):
@@ -59,6 +60,8 @@ class WarmOpenClaw:
             if kind == "tool_call":
                 tools[event["toolCallId"]] = event["title"].split(":", 1)[0]
                 metrics.setdefault("model_to_tool_ms", elapsed)
+            elif kind == "tool_call_update" and event.get("status") == "completed":
+                completed.add(event["toolCallId"])
             elif kind == "agent_message_chunk":
                 content = event.get("content", {})
                 if content.get("type") == "text":
@@ -86,6 +89,7 @@ class WarmOpenClaw:
             metrics["openclaw_ms"] = round((monotonic() - started) * 1000)
             metrics["tool_calls"] = len(tools)
             metrics["tool_names"] = list(tools.values())
+            metrics["successful_tool_names"] = [name for call_id, name in tools.items() if call_id in completed]
             with suppress(OSError, TimeoutError, ToolError):
                 await self.request("session/close", {"sessionId": session_id}, timeout=3)
 

@@ -67,7 +67,7 @@ def test_openclaw_inventory_requires_a_successful_mcp_read(monkeypatch):
         return [{"label": "SIMULATED pinecone-01", "capabilities": [{"name": "vision.capture.v1", "health": "ready"}]}]
 
     monkeypatch.setattr(bridge, "inventory", inventory)
-    assert asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish)) == "pinecone-01 puede hacer fotos."
+    assert asyncio.run(bridge.choose("¿Qué hardware tengo?", "es", turn_id, publish)) == "La cámara puede hacer fotos."
     assert events[-1] == ("decision", "physical_list", {"backend": "inventory"})
     events.clear()
     tool_names.append("physical_os__physical_list")
@@ -101,6 +101,9 @@ def test_warm_openclaw_streams_only_the_current_turn(monkeypatch):
             {"id": 1, "result": {"sessionId": "current"}},
             update("old", sessionUpdate="agent_message_chunk", content={"type": "text", "text": "stale"}),
             update("current", sessionUpdate="tool_call", toolCallId="op", title="physical_os__physical_execute: input"),
+            update("current", sessionUpdate="tool_call_update", toolCallId="op", status="completed"),
+            update("current", sessionUpdate="tool_call", toolCallId="list", title="physical_os__physical_list"),
+            update("current", sessionUpdate="tool_call_update", toolCallId="list", status="failed"),
             update("current", sessionUpdate="agent_message_chunk", content={"type": "text", "text": "Foto "}),
             update("current", sessionUpdate="agent_message_chunk", content={"type": "text", "text": "lista."}),
             {"id": 2, "result": {"stopReason": "end_turn"}},
@@ -111,8 +114,9 @@ def test_warm_openclaw_streams_only_the_current_turn(monkeypatch):
         assert await client.turn("Haz una foto", metrics, snippets.append) == "Foto lista."
         assert snippets == ["Foto ", "Foto lista."]
         assert writer.methods == ["session/new", "session/prompt", "session/close"]
-        assert metrics["tool_calls"] == 1
-        assert metrics["tool_names"] == ["physical_os__physical_execute"]
+        assert metrics["tool_calls"] == 2
+        assert metrics["tool_names"] == ["physical_os__physical_execute", "physical_os__physical_list"]
+        assert metrics["successful_tool_names"] == ["physical_os__physical_execute"]
 
     asyncio.run(exercise())
 
@@ -441,6 +445,11 @@ def test_a_clear_command_openclaw_left_undone_runs_the_catalog_call(monkeypatch)
     # An action OpenClaw left undone, with no catalog call to run: say what failed.
     assert asyncio.run(bridge.choose("Enciende la luz", "es", "v", None, {})) == (
         "No pude confirmar una acción del dispositivo: no se ejecutó ninguna operación.")
+    calls.clear()
+    metrics = {}
+    assert asyncio.run(bridge.choose("Y ahora cómo cierra la pinza", "es", "w", None, metrics)) == (
+        "No te he entendido bien. ¿Qué quieres que haga?")
+    assert calls == [(None, None)] and "fallback" not in metrics
 
 
 CAMERA = {"device_id": "pinecone-01", "label": "PineaCam", "connection_epoch": 2, "simulated": False, "capabilities": [
@@ -537,14 +546,52 @@ def test_small_talk_gets_a_short_answer_without_a_mission(monkeypatch, text, lan
     assert "Do not call any tool" in prompt and {"es": "Spanish", "en": "English", "zh": "Chinese"}[language] in prompt
 
 
-def test_capabilities_question_summarizes_the_live_inventory(monkeypatch):
-    reply = "Tengo una cámara PineaCam: puedo hacer fotos, detectar objetos y leer texto."
-    body, gateway = FakeBody([]), FakeGateway(reply=reply)
+@pytest.mark.parametrize("question, language, reply", [
+    ("Te quiero preguntar qué funcionalidades puedo ejecutar con la cámara PineaCam01", "es",
+     "La PineaCam puede hacer fotos y leer texto."),
+    ("Qué funciones tiene la cámara que tenemos conectada", "es", "La PineaCam puede hacer fotos y leer texto."),
+    ("Qué sabes hacer con la cámara", "es", "La PineaCam puede hacer fotos y leer texto."),
+    ("¿Qué puedes hacer ahora mismo?", "es", "La PineaCam puede hacer fotos y leer texto."),
+    ("Qué dispositivos hay", "es", "Hay una cámara PineaCam."),
+    ("What can you do with the camera", "en", "The PineaCam can take photos and read text."),
+    ("What devices are connected?", "en", "A PineaCam is connected."),
+    ("摄像头有哪些功能", "zh", "PineaCam摄像头可以拍照和读文字。"),
+    ("你能做什么？", "zh", "PineaCam摄像头可以拍照和读文字。"),
+    ("摄像头能干嘛", "zh", "PineaCam摄像头可以拍照和读文字。"),
+    ("连接了哪些设备", "zh", "连接了一台PineaCam摄像头。"),
+])
+def test_capabilities_question_summarizes_the_live_inventory(monkeypatch, question, language, reply):
+    body, gateway = FakeBody([]), FakeGateway()
     bridge, events, publish = voice_bridge(monkeypatch, body, gateway)
-    for question in ("¿Qué puedes hacer ahora mismo?", "What can you do?", "你能做什么？"):
-        assert asyncio.run(bridge.choose(question, "es", "t", publish, {})) == reply
-    assert "vision.ocr.v1" in gateway.prompts[0] and "two or three things" in gateway.prompts[0]
-    assert not any(action == "mission.create" for _, action in body.calls)
+    bridge.devices = []
+    bridge.memory.add("Haz una foto", "No pude capturar la foto.", [])
+
+    async def turn(prompt, metrics, on_text=None):
+        assert "physical_os__physical_list" in prompt and '{"online_only":true}' in prompt
+        assert "two short spoken sentences" in prompt and "No pude capturar" not in prompt
+        assert {"es": "Spanish", "en": "English", "zh": "Chinese"}[language] in prompt
+        inventory = await body.call("physical_list", online_only=True)
+        assert inventory["devices"] == [CAMERA]
+        metrics["successful_tool_names"] = ["physical_os__physical_list"]
+        return reply
+
+    monkeypatch.setattr(gateway, "turn", turn)
+    metrics = {}
+    assert asyncio.run(bridge.choose(question, language, "t", publish, metrics)) == reply
+    assert body.calls == [("physical_list", None)]
+    assert events == [("decision", "physical_list")]
+    assert "fallback" not in metrics
+
+
+def test_warm_inventory_reads_live_hardware_if_openclaw_skips_the_tool(monkeypatch):
+    body, gateway = FakeBody([]), FakeGateway(reply="No pude capturar la foto.")
+    bridge, events, publish = voice_bridge(monkeypatch, body, gateway)
+    bridge.devices = []
+    metrics, spoken = {}, []
+    reply = asyncio.run(bridge.choose("Qué funciones tiene la cámara", "es", "t", publish, metrics, spoken.append))
+    assert reply == "PineaCam puede hacer fotos, detectar objetos, leer texto."
+    assert body.calls == [("physical_list", None)] and events == [("decision", "physical_list")]
+    assert "fallback" not in metrics and spoken == []
 
 
 def test_a_real_action_and_a_failed_one_report_their_result(monkeypatch):
