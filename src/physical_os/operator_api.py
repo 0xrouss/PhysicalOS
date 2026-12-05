@@ -11,11 +11,11 @@ ASSETS = Path(__file__).with_name("operator_assets")
 HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                               "img-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; form-action 'none'",
+                               "img-src 'self' blob:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
 }
 FILES = {"operator.js": "text/javascript", "console.js": "text/javascript", "arm.js": "text/javascript",
-         "console.css": "text/css"}
+         "console.css": "text/css", "fonts/inter.woff2": "font/woff2", "fonts/jetbrains-mono.woff2": "font/woff2"}
 
 
 @router.get("/")

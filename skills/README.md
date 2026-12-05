@@ -1,11 +1,21 @@
-# Skills de OpenClaw
+# OpenClaw skills for PhysicalOS
 
-| Skill | Qué hace | Cómo se usa |
+PhysicalOS gives OpenClaw a body over MCP, built from whatever you plug in. These two skills are how the agent uses that body and how it grows it.
+
+| Skill | What it does | Why it matters |
 | --- | --- | --- |
-| [`physical-os`](physical-os/SKILL.md) | Enseña al agente a usar el cuerpo físico por el MCP de PhysicalOS: listar dispositivos y capacidades, abrir la misión en el modo correcto, ejecutar y seguir operaciones, pedir guía o aprobación humana y reaccionar a altas y desconexiones. | El modelo la carga sola cuando la tarea toca hardware. También se invoca con `/physical-os <petición>`. |
-| [`learn-unknown-device`](learn-unknown-device/SKILL.md) | Convierte un informe de discovery de un USB desconocido en manifiesto, adaptador y autoprueba, con aprobación humana antes de escribir en el dispositivo. | Sólo manual: `/learn-unknown-device discovery/.state/unknown/<informe>.json`. Para serie por líneas, `python -m discovery.learn` y `physical-os demo --unknown-device` ([README](learn-unknown-device/README.md#dispositivo-serie-por-líneas-en-directo)). |
+| [`physical-os`](physical-os/SKILL.md): **Use the body** | Lists what the body can do, picks the right capability, runs it, checks its status and says what it did. It asks a person to approve when the task needs it, and keeps going when a device is unplugged. | OpenClaw needs no device-specific code. A camera, a screen or an arm is a list of capabilities the device declares, so the same agent works with whatever is plugged in today. |
+| [`learn-unknown-device`](learn-unknown-device/SKILL.md): **Grow the body** | Probes a USB device PhysicalOS has never seen, writes down its capabilities from its datasheet, tests them live and registers it, with no new code. It asks a person before anything that writes to the device. | The body is not limited to the hardware we planned for. A new device becomes new capabilities for OpenClaw during the demo. |
 
-Las dos usan el formato `SKILL.md` de OpenClaw 2026.12.x: carpeta con frontmatter YAML (`name`, `description` y claves opcionales) e instrucciones en Markdown. `physical-os` declara `metadata.openclaw.requires.config: ["mcp.servers.physical_os"]`, así que sólo aparece como lista cuando OpenClaw tiene configurado el servidor MCP del [§16.3](../README.md#163-configuración-openclaw).
+**How to use them.** OpenClaw loads `physical-os` on its own when a task needs hardware; you can also call `/physical-os <request>`. `learn-unknown-device` runs only when the operator calls it: `/learn-unknown-device discovery/.state/unknown/<report>.json`. For line-based serial devices there is a faster path with `python -m discovery.learn` and `physical-os demo --unknown-device` ([details, in Spanish](learn-unknown-device/README.md#dispositivo-serie-por-líneas-en-directo)).
+
+Both follow the OpenClaw 2026.12.x `SKILL.md` format: a folder with YAML frontmatter (`name`, `description` and optional keys) and Markdown instructions. `physical-os` declares `metadata.openclaw.requires.config: ["mcp.servers.physical_os"]`, so it shows as ready only when OpenClaw has the PhysicalOS MCP server configured ([§16.3](../README.md#163-configuración-openclaw)).
+
+Any hardware. One body.
+
+---
+
+*Detalles de instalación, prueba y perfil MiniCPM5, en español:*
 
 ## Instalación
 

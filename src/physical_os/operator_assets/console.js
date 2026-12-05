@@ -21,13 +21,18 @@
     const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 4, capabilities: 5 };
     const TITLES = {
         'vision.capture.v1': 'Capture photo', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text',
-        'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask the human',
+        'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask a person',
         'arm.state.v1': 'Read joints', 'arm.move_joints.v1': 'Set joint angles', 'arm.home.v1': 'Return home',
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
         'arm.move_joint.v1': 'Turn joint', 'arm.pose.v1': 'Go to posture', 'arm.move_to.v1': 'Move to point',
         'arm.wrist_rotate.v1': 'Rotate wrist', 'arm.tool_state.v1': 'Read tool pose', 'arm.stop.v1': 'Stop arm',
         'arm.gesture.v1': 'Gesture', 'arm.record.v1': 'Record gesture', 'arm.replay.v1': 'Replay gesture',
-        'arm.gesture_calibrate.v1': 'Calibrate target',
+        'arm.gesture_calibrate.v1': 'Calibrate spots',
+    };
+    // The arm library titles its gestures in Spanish for the voice bridge; the projected screen stays in English.
+    const GESTURE_TEXT = {
+        home: 'Rest', wave: 'Wave', nod: 'Nod yes', shake: 'Shake no', stretch: 'Stretch', look_down: 'Look at the table',
+        point_camera: 'Point at the camera', pick_front: 'Pick up the piece', place_box: 'Drop in the box', pick_and_place: 'Pick and store',
     };
     const KINDS = {
         pinecone: 'PineaCam', seeed_b601_dm: 'reBot Arm B601-DM', seeed_rebot_102: 'reBot Arm 102 (leader)',
@@ -226,6 +231,12 @@
     }
 
     // ---------- header ----------
+    // Goals the server writes for missions nobody named, in the words shown on screen.
+    const GOAL_TEXT = {
+        'Operator console session: manual actions from the PhysicalOS screen.': 'Manual actions from this console',
+        'Agent quick actions: capability calls without a mission.': 'Quick actions from OpenClaw',
+    };
+    const goalText = mission => GOAL_TEXT[mission.goal_text] || mission.goal_text;
     const MISSION_TEXT = { active: 'Active', awaiting_approval: 'Awaiting approval', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled' };
     function renderHeader() {
         const profile = $('#profile');
@@ -255,8 +266,8 @@
             fill(bar,
                 mission ? el('span', { class: `mission-state ${mission.status}` }, MISSION_TEXT[mission.status] || words(mission.status)) : null,
                 mission ? progress(doneViews) : null,
-                el('span', { class: 'goal' }, mission ? mission.goal_text : 'Waiting for OpenClaw to start a mission'),
-                el('div', { class: 'mission-actions' }, control('New session', 'create')));
+                el('span', { class: 'goal' }, mission ? goalText(mission) : 'No mission yet. Ask OpenClaw for something, or press any capability.'),
+                el('div', { class: 'mission-actions' }, control('New mission', 'create')));
             return;
         }
         const done = VIEWS.filter(v => mission.accepted_views[v]).length;
@@ -269,12 +280,12 @@
         bar.replaceChildren(
             el('span', { class: `mission-state ${mission.status}` }, MISSION_TEXT[mission.status] || words(mission.status)),
             progress(done),
-            el('span', { class: 'goal', title: mission.goal_text }, mission.goal_text),
+            el('span', { class: 'goal', title: mission.goal_text }, goalText(mission)),
             actions);
     }
     function tick() {
         $('#clock').textContent = time(new Date().toISOString());
-        if (S) $('#agent-activity').textContent = S.last_agent_activity_at ? `OpenClaw ${ago(S.last_agent_activity_at)}` : 'OpenClaw idle';
+        if (S) $('#agent-activity').textContent = S.last_agent_activity_at ? `OpenClaw active ${ago(S.last_agent_activity_at)}` : 'OpenClaw idle';
         for (const timer of document.querySelectorAll('[data-since]')) {
             timer.textContent = `${Math.max(0, (Date.now() - Number(timer.dataset.since)) / 1000).toFixed(0)} s`;
         }
@@ -310,8 +321,8 @@
             const name = item.hardware ? item.hardware.replace(/^SIMULATED\s+/, '') : (item.product || 'USB device');
             const via = TRANSPORTS[item.transport];
             const sub = item.stage === 'disconnected' ? 'Unplugged'
-                : item.stage === 'unknown' ? 'New hardware, not recognised yet'
-                : item.stage === 'learning' ? 'Unknown hardware · OpenClaw is learning it'
+                : item.stage === 'unknown' ? 'New hardware. PhysicalOS has no adapter for it yet'
+                : item.stage === 'learning' ? 'OpenClaw is learning this device'
                 : item.stage === 'capabilities' ? `Ready${via ? ` · over ${via}` : ''}${learned ? ` · learned live in ${learned}` : ''}`
                 : `Plugged in${via ? ` over ${via}` : ''}`;
             card.append(el('div', { class: 'ident' },
@@ -320,11 +331,11 @@
                 el('span', { class: 'sub' }, sub),
                 tech([item.device_id, item.vid && `${item.vid}:${item.pid}`, item.hardware?.startsWith('SIMULATED') ? 'simulated' : ''].filter(Boolean).join(' · '))));
             if (item.stage === 'unknown') {
-                card.append(el('div', { class: 'note' }, 'OpenClaw can learn this device with the learn-unknown-device skill.'));
+                card.append(el('div', { class: 'note' }, 'OpenClaw can learn it with the learn-unknown-device skill.'));
             } else if (item.stage === 'learning') {
                 card.append(learnSteps(item));
             } else if (item.stage === 'disconnected') {
-                card.append(el('div', { class: 'note' }, 'Its actions are withdrawn. The body keeps working without it.'));
+                card.append(el('div', { class: 'note' }, 'Its capabilities are gone. The rest of the body keeps working.'));
             } else {
                 card.append(el('ol', { class: 'stages', 'aria-label': 'Plug and play progress' }, STAGES.map(([key, label], i) => {
                     const k = i + 1;
@@ -357,7 +368,7 @@
         const steps = (item.history || []).filter(h => h.stage === 'learning');
         const started = steps.length ? new Date(steps[0].at) : new Date();
         return el('div', { class: 'learn' },
-            el('div', { class: 'learn-head' }, el('span', { class: 'spinner' }), 'Learning with the learn-unknown-device skill',
+            el('div', { class: 'learn-head' }, el('span', { class: 'spinner' }), 'Learning with learn-unknown-device',
                 el('span', { class: 'elapsed', 'data-since': String(started.getTime()) }, `${Math.max(0, (Date.now() - started) / 1000).toFixed(0)} s`)),
             el('ol', {}, steps.slice(-4).map((h, i, list) => el('li', { class: i === list.length - 1 ? 'now' : '' },
                 el('time', { class: 'tech' }, time(h.at)), el('span', {}, h.detail)))));
@@ -438,7 +449,7 @@
             return node;
         });
         if (!list.length) list.push(el('div', { class: 'empty' }, S.profile === 'physical'
-            ? [el('b', {}, 'No hardware connected'), 'Plug a PineaCam, the StickS3 or the reBot arm into USB. It appears here on its own.']
+            ? [el('b', {}, 'No hardware connected'), 'Plug a device into USB. It shows up here with the capabilities it declares.']
             : [el('b', {}, 'No devices yet'), 'Start the simulator, or type plug pinecone-02 in its terminal.']));
         sync($('#devices'), list);
         seenOnce = true;
@@ -475,7 +486,7 @@
     function gestureName(op) {
         const args = op.arguments || {};
         const value = args.name ?? args.gesture ?? Object.values(args).find(v => typeof v === 'string');
-        return value === undefined ? '' : words(value);
+        return value === undefined ? '' : GESTURE_TEXT[value] || words(value);
     }
     // What the arm was told, in words; raw arguments and joint readings stay in detail mode.
     function armAsked(capability, a) {
@@ -545,11 +556,11 @@
         'mission.created': () => 'Mission created',
         'mission.paused': e => `Mission paused${e.payload.reason ? ` · ${e.payload.reason}` : ''}`,
         'mission.active': () => 'Mission active',
-        'mission.awaiting_approval': () => 'Waiting for human approval',
+        'mission.awaiting_approval': () => 'Waiting for approval',
         'mission.completed': () => 'Mission completed · approved',
         'mission.cancelled': e => `Mission cancelled${e.payload.reason ? ` · ${e.payload.reason.replace(/_/g, ' ')}` : ''}`,
-        'agent.note': e => `Agent: ${e.payload.text}`,
-        'interaction.responded': e => `Human answered “${e.payload.choice_id}”`,
+        'agent.note': e => `OpenClaw: ${e.payload.text}`,
+        'interaction.responded': e => `Answered “${e.payload.choice_id}”`,
         'discovery.unknown': e => [`Unknown USB device ${e.payload.product || ''}`, tech(` ${e.payload.vid || ''}:${e.payload.pid || ''}`)],
     };
     function renderLog() {
@@ -600,7 +611,7 @@
         const items = [...fromJournal, ...extra].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).slice(-30);
         const box = $('#voice');
         if (!items.length) {
-            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Say something to the StickS3'), 'Hold its button and speak. What it hears and OpenClaw’s answer appear here.'));
+            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Talk to the StickS3'), 'Hold its button and ask in plain words. What it heard and what OpenClaw did show up here.'));
             return;
         }
         const role = type => type === 'voice.transcription' ? ['user', 'Heard'] : type === 'voice.response' ? ['agent', 'OpenClaw'] : ['step', ''];
@@ -658,8 +669,8 @@
         }
         if (!target) {
             spotKey = '';
-            box.replaceChildren(el('div', { class: 'frame' }, el('div', { class: 'placeholder' }, el('b', {}, 'Nothing has happened yet'),
-                'Photos, detected objects, read text and arm motion show up here as soon as OpenClaw, a voice command or this console acts.')));
+            box.replaceChildren(el('div', { class: 'frame' }, el('div', { class: 'placeholder' }, el('b', {}, 'Nothing to show yet'),
+                'Ask OpenClaw to do something. Photos, detected objects, read text and arm motion appear here.')));
             return;
         }
         const key = `${target.operation_id}:${target.state}:${target.interaction?.state || ''}`;
@@ -691,7 +702,7 @@
             const draw = img => paint(canvas, img, op, r);
             if (evidenceId) image(evidenceId).then(draw).catch(() => draw(null));
             else draw(null);
-            if (!evidenceId && op.capability !== 'vision.capture.v1') foot.append(el('div', { class: 'muted small' }, 'Analysed a live frame on the camera. That frame was not uploaded, so the boxes are drawn on a blank canvas of the same size.'));
+            if (!evidenceId && op.capability !== 'vision.capture.v1') foot.append(el('div', { class: 'muted small' }, 'Detected on a live camera frame that was not uploaded. The boxes are drawn on a blank frame of the same size.'));
         } else if (['ui.prompt.v1', 'ui.display.v1'].includes(op.capability)) {
             const args = op.arguments || {};
             const choices = (args.choices || []).map(c => el('span', { class: `choice ${op.interaction?.answer === c.id ? 'picked' : ''}` }, c.label));
@@ -717,7 +728,7 @@
             foot.append(el('div', { class: 'found' }, r.boxes.length ? r.boxes.map(b => el('span', {}, words(b.label), el('b', {}, `${Math.round(b.score * 100)}%`))) : el('span', { class: 'muted' }, 'No objects found'),
                 r.model ? tech(r.model) : null));
         }
-        if (device?.simulated) foot.append(el('div', { class: 'tech' }, 'Simulated device: fixture images and canned inference results.'));
+        if (device?.simulated) foot.append(el('div', { class: 'tech' }, 'Simulated device: fixture photos and canned results.'));
         if (op.arguments && Object.keys(op.arguments).length) foot.append(el('pre', { class: 'json tech' }, `arguments ${JSON.stringify(op.arguments, null, 2)}`));
         if (op.result || op.error) foot.append(el('pre', { class: 'json tech' }, `${op.error ? 'error' : 'result'} ${JSON.stringify(op.error || r, null, 2)}`));
         return node;
@@ -734,8 +745,8 @@
         ctx.imageSmoothingQuality = 'high';
         if (img) ctx.drawImage(img, 0, 0, width, height);
         else {
-            ctx.fillStyle = '#0a0e11'; ctx.fillRect(0, 0, width, height);
-            ctx.strokeStyle = 'rgba(120,160,170,.12)'; ctx.lineWidth = 1;
+            ctx.fillStyle = '#0d0d0d'; ctx.fillRect(0, 0, width, height);
+            ctx.strokeStyle = 'rgba(160,160,160,.1)'; ctx.lineWidth = 1;
             for (let x = 0; x < width; x += 40 * k) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); }
             for (let y = 0; y < height; y += 40 * k) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
         }
@@ -743,7 +754,7 @@
         // The frame is shown at roughly a third of canvas size on a 1080p projector: size strokes and labels for that.
         const stroke = Math.max(3, width / 170);
         const font = Math.max(18, Math.round(width / 26));
-        ctx.font = `700 ${font}px ui-sans-serif, system-ui, -apple-system, sans-serif`;
+        ctx.font = `700 ${font}px Inter, ui-sans-serif, system-ui, -apple-system, sans-serif`;
         ctx.lineJoin = 'round';
         const label = (text, x, y, color, ink = '#04140c') => {
             const w = ctx.measureText(text).width + font * 0.7;
@@ -759,18 +770,18 @@
             ctx.strokeStyle = color; ctx.lineWidth = stroke; path(); ctx.stroke();
         };
         (r.boxes || []).forEach(b => {
-            outline(() => { ctx.beginPath(); ctx.rect(b.x * sx, b.y * sy, b.w * sx, b.h * sy); }, '#6cf0a8');
-            label(`${words(b.label)} ${Math.round(b.score * 100)}%`, b.x * sx, b.y * sy, '#6cf0a8');
+            outline(() => { ctx.beginPath(); ctx.rect(b.x * sx, b.y * sy, b.w * sx, b.h * sy); }, '#6bf0a8');
+            label(`${words(b.label)} ${Math.round(b.score * 100)}%`, b.x * sx, b.y * sy, '#6bf0a8');
         });
         (r.lines || []).forEach(l => {
-            outline(() => { ctx.beginPath(); l.box.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy)); ctx.closePath(); }, '#5ad8ff');
+            outline(() => { ctx.beginPath(); l.box.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy)); ctx.closePath(); }, '#6bf0a8');
             // Under the text, so the label never covers what was read.
             const left = Math.min(...l.box.map(([x]) => x)), bottom = Math.max(...l.box.map(([, y]) => y));
-            label(l.text, left * sx, bottom * sy + stroke * 1.5 + font * 1.35, '#5ad8ff', '#021018');
+            label(l.text, left * sx, bottom * sy + stroke * 1.5 + font * 1.35, '#6bf0a8');
         });
         if (op.capability === 'vision.capture.v1' && op.validation) {
             label(op.validation.accepted ? `✓ ${words(op.target_view)} · marker ${op.validation.matched_marker}` : `✗ ${(op.validation.reason || '').replace(/_/g, ' ')}`,
-                font * 0.6, font * 2, op.validation.accepted ? '#6cf0a8' : '#ff6f61', op.validation.accepted ? '#04140c' : '#1a0402');
+                font * 0.6, font * 2, op.validation.accepted ? '#6bf0a8' : '#ff6f61', op.validation.accepted ? '#04140c' : '#1a0402');
         }
     }
 
@@ -798,7 +809,7 @@
         ui.view.set(q);
         const live = arm?.updated_at && Date.now() - new Date(arm.updated_at).getTime() < 5000;
         fill(ui.caption, el('b', {}, deviceName(device)),
-            device?.status !== 'online' ? 'Offline · showing the last known pose'
+            device?.status !== 'online' ? 'Offline · last known pose'
                 : arm?.updated_at ? `${live ? 'Live joint state' : `Joint state from ${ago(arm.updated_at)}`} · drag to rotate` : 'No joint reading yet · press Read joints',
             tech(' · URDF kinematic model'));
         if (!ui.rows) {
@@ -856,9 +867,9 @@
             caps['arm.record.v1'] && form('arm.record.v1', 'Record…', { name: 'my_gesture', duration_s: 5 }),
             recorded.map(name => button('arm.replay.v1', { name }, `▶ ${words(name)}`)),
             caps['arm.gesture_calibrate.v1'] && [
-                button('arm.gesture_calibrate.v1', { target: 'pick', mode: 'here' }, 'Pick mark = here', 'btn', 'Store the current gripper posture as the pick_front grasp'),
-                button('arm.gesture_calibrate.v1', { target: 'box', mode: 'here' }, 'Box = here', 'btn', 'Store the current gripper posture as the place_box release'),
-                form('arm.gesture_calibrate.v1', 'Adjust target…', { target: 'pick', mode: 'offset', dx_cm: 0, dy_cm: 0, dz_cm: 0 })]);
+                button('arm.gesture_calibrate.v1', { target: 'pick', mode: 'here' }, 'Pick spot here', 'btn', 'Save the current gripper posture as the pick_front grasp'),
+                button('arm.gesture_calibrate.v1', { target: 'box', mode: 'here' }, 'Box spot here', 'btn', 'Save the current gripper posture as the place_box release'),
+                form('arm.gesture_calibrate.v1', 'Adjust spot…', { target: 'pick', mode: 'offset', dx_cm: 0, dy_cm: 0, dz_cm: 0 })]);
         const grip = caps['arm.gripper.v1'];
         if (grip) {
             const props = grip.input_schema?.properties || {};
@@ -939,7 +950,7 @@
                 b.classList.add('running');
                 invoke(device, 'arm.gesture.v1', { [key]: name }).catch(() => {}).finally(() => setTimeout(() => b.classList.remove('running'), 1200));
             },
-        }, labelOf[name] || words(name))));
+        }, GESTURE_TEXT[name] || labelOf[name] || words(name))));
     }
     function lastResult(deviceId, capability) {
         const op = S.operations.find(o => o.device_id === deviceId && o.capability === capability && o.state === 'succeeded');
@@ -1010,12 +1021,12 @@
         const captures = S.operations.filter(op => op.evidence_id && op.mission_id === S.mission?.mission_id && op.state === 'succeeded');
         switch (cap.name) {
             case 'vision.capture.v1':
-                return [fieldFor('target_view', { enum: VIEWS, default: S.mission?.missing_views?.[0] || 'front', description: 'mission view to verify' }, true)];
+                return [fieldFor('target_view', { enum: VIEWS, default: S.mission?.missing_views?.[0] || 'front', description: 'The mission view to check' }, true)];
             case 'ui.display.v1':
                 return [fieldFor('text', { type: 'string', maxLength: 500, default: 'Hello from PhysicalOS' }, true)];
             case 'ui.prompt.v1': {
                 const prompt = fieldFor('prompt', { type: 'string', maxLength: 500, default: 'Please turn the object to show its side' }, true);
-                const choices = fieldFor('choices', { type: 'string', default: 'ok:OK', description: 'id:Label, comma separated (max 3)' }, true);
+                const choices = fieldFor('choices', { type: 'string', default: 'ok:OK', description: 'id:Label, separated by commas (up to 3)' }, true);
                 return [prompt, { node: choices.node, read: () => ['choices', choices.read()[1].split(',').map(s => s.trim()).filter(Boolean).slice(0, 3).map(item => {
                     const [id, label] = item.includes(':') ? item.split(':') : [item.toLowerCase().replace(/\W+/g, '_'), item];
                     return { id: id.trim(), label: (label || id).trim() };
@@ -1025,7 +1036,7 @@
             case 'vision.ocr.v1': {
                 const options = [['frame', 'Live frame on the device'], ...captures.slice(0, 8).map(op => [op.evidence_id, `Stored photo ${time(op.finished_at)} · ${op.target_view} · ${op.device_id}`])];
                 const select = el('select', { id: 'f-source' }, options.map(([value, label]) => el('option', { value }, label)));
-                return [{ node: el('label', { for: 'f-source' }, 'source', select, el('span', { class: 'help' }, 'stored photos must belong to the open mission')),
+                return [{ node: el('label', { for: 'f-source' }, 'Source', select, el('span', { class: 'help' }, 'Stored photos must belong to the open mission')),
                     read: () => ['__source', select.value] }];
             }
             default: return null;
@@ -1068,14 +1079,14 @@
     }
     function approvalDialog() {
         const screens = S.devices.filter(d => d.status === 'online' && d.capabilities.some(c => c.name === 'ui.prompt.v1' && c.health === 'ready'));
-        if (!screens.length) return toast('No online screen can show the approval.');
+        if (!screens.length) return toast('No screen is online to show the approval.');
         $('#action-device').textContent = 'Mission';
-        $('#action-title').textContent = 'Request human approval';
+        $('#action-title').textContent = 'Request approval';
         $('#action-name').textContent = 'mission.request_approval';
         $('#action-error').textContent = '';
-        $('#action-about').textContent = 'The chosen screen shows Approve and Reject; the mission completes only on Approve.';
+        $('#action-about').textContent = 'The screen shows Approve and Reject. The mission completes only on Approve.';
         const select = el('select', { id: 'f-target' }, screens.map(d => el('option', { value: d.device_id }, deviceShort(d.device_id))));
-        $('#action-fields').replaceChildren(el('label', { for: 'f-target' }, 'show it on', select));
+        $('#action-fields').replaceChildren(el('label', { for: 'f-target' }, 'Show it on', select));
         current = { approval: true, select };
         $('#action').showModal();
     }
@@ -1134,7 +1145,7 @@
             card.dataset.mode = 'prompt';
             card.classList.remove('error');
             clearTimeout(toast.timer);
-            $('#prompt-kind').textContent = kind === 'approval' ? 'Human approval needed' : 'OpenClaw asks';
+            $('#prompt-kind').textContent = kind === 'approval' ? 'Approval needed' : 'OpenClaw asks';
             $('#prompt-text').textContent = text;
             const buttons = choices.map(choice => el('button', {
                 type: 'button', disabled: true, 'data-choice': choice.id,
@@ -1190,7 +1201,7 @@
         try {
             S = await api('/api/operator/state');
         } catch (error) {
-            return logout(error.code === 'UNAUTHORIZED' ? 'That token was rejected.' : error.message);
+            return logout(error.code === 'UNAUTHORIZED' ? 'That token was not accepted.' : error.message);
         }
         $('#login').hidden = true;
         render();

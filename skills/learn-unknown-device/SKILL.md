@@ -1,11 +1,13 @@
 ---
 name: learn-unknown-device
-description: Identify an unknown USB device from a PhysicalOS discovery report, build and test a minimal adapter, and stage a manifest for future discovery.
+description: Grow the body. Teach PhysicalOS a USB device it has no code for. Identify it from the discovery report and its datasheet, write and live-test a minimal adapter with human approval before any write, and add it to the body so OpenClaw can use it.
 user-invocable: true
 disable-model-invocation: true
 ---
 
 # Learn an unknown USB device
+
+Grow the body. Probe a device PhysicalOS has never seen, write down its capabilities from its documentation, test them live once a person approves, and register it, with no new code written by hand.
 
 Work from the PhysicalOS checkout running discovery. Take a report path from the operator, or list JSON files in `discovery/.state/unknown/` and select the report for the current attachment. If several reports could refer to the target, ask the operator which connection to use. The simulator example is in `{baseDir}/examples/`.
 

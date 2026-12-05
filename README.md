@@ -1,10 +1,33 @@
-# Physical OS
+# PhysicalOS
 
-## Un cuerpo modular para OpenClaw
+**A body for OpenClaw, built from whatever you plug in.**
 
-**Physical OS permite a un agente utilizar los dispositivos físicos disponibles como un cuerpo compuesto por capacidades intercambiables.** El usuario da una misión; el agente observa qué recursos tiene, decide cómo utilizarlos y conserva el progreso cuando aparece o desaparece hardware.
+Each device says what it can do. OpenClaw picks it up over MCP and uses it when you ask out loud.
 
-**Estado de este repositorio:** especificación inicial para comenzar la implementación. Este archivo contiene el contexto, las decisiones, los contratos y los criterios de aceptación. Las rutas, herramientas y comandos propios de Physical OS descritos aquí son interfaces que hay que implementar; no implican que exista código funcional todavía.
+PhysicalOS gives OpenClaw, the AI agent, a modular physical body over MCP. Each device declares its own capabilities: a camera can capture, detect objects and read text, a screen can show a message or ask a person to choose, an arm can move, grip and play named gestures. OpenClaw and the operator console are both built from those declarations, so a new device works without changing either of them. Plugging in a device grows the body. When a device is unplugged, its capabilities disappear and the rest of the body keeps working.
+
+- **Three MCP tools.** `physical_list` shows the body, `physical_execute` runs a capability or a mission step, and `physical_status` follows the result. PhysicalOS validates every call, runs it on the device and keeps the evidence.
+- **Plug and play.** Discovery recognizes a USB device, deploys its adapter and registers its capabilities. The console shows each step as it happens.
+- **Use the body.** The [`physical-os`](skills/physical-os/SKILL.md) skill lists what the body can do, picks the right capability, checks its status and says what it did.
+- **Grow the body.** The [`learn-unknown-device`](skills/learn-unknown-device/SKILL.md) skill probes a device PhysicalOS has never seen, writes down its capabilities from its datasheet, tests them live and registers it, with no new code.
+- **Voice.** Hold the M5StickS3 button and ask. OpenClaw picks the capability and the console shows what it heard and what it did.
+- **Simulation is labeled.** Simulated devices and their results are always marked as such, in the console and in what the agent reports.
+
+Try it without hardware:
+
+```sh
+uv sync
+uv run python -m adapters.seeed_arm.sdk_setup   # once, for the simulated arm
+uv run physical-os demo                         # server, simulated body and the console, already signed in
+```
+
+The OpenClaw skills are in [`skills/`](skills/README.md). Hardware in this build: PineaCam cameras, an M5StickS3 screen with voice, and a Seeed reBot B601-DM arm.
+
+Any hardware. One body.
+
+---
+
+**Especificación técnica.** Lo que sigue es el documento de diseño en español: contexto, decisiones, contratos y criterios de aceptación. El código del repositorio lo implementa; donde el texto y el código no coincidan, manda el código y sus pruebas.
 
 **Versión del documento:** 0.1 · **Fecha de referencia:** 4 de diciembre de 2026. **Contexto inicial:** ClawHack Shenzhen. La entrega indicada por la organización es el 5 de diciembre a las 16:00, hora de China (UTC+8).
 
