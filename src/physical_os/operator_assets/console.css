@@ -437,5 +437,4 @@ body:not(.detail) .tech { display: none !important; }
 }
 
 .cap.live-on { border-color: var(--offline); color: var(--offline); }
-.shot.live .frame { aspect-ratio: 4 / 3; }
 .live-boxes { display: flex; gap: .5rem; align-items: center; color: var(--text-2); font-size: .95rem; cursor: pointer; }
