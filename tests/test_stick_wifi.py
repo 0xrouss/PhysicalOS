@@ -131,7 +131,7 @@ def test_firmware_uses_wifi_with_a_config_and_usb_without_one(monkeypatch):
     choices = []
 
     def missing(path):
-        assert path == "/flash/physicalos_wifi.json"
+        assert path in {"/flash/physicalos_ble.json", "/flash/physicalos_wifi.json"}
         raise FileNotFoundError(2, "config missing")
 
     monkeypatch.setitem(firmware, "open", missing)
@@ -167,7 +167,8 @@ def test_firmware_uses_wifi_with_a_config_and_usb_without_one(monkeypatch):
         async with wifi_listener("127.0.0.1", 0, token, handle) as server:
             host, port = server.sockets[0].getsockname()
             config = {"host": host, "port": port, "token": token, "ssid": "test", "password": ""}
-            monkeypatch.setitem(firmware, "open", lambda _: io.StringIO(json.dumps(config)))
+            monkeypatch.setitem(firmware, "open", lambda path: io.StringIO(json.dumps(config))
+                                if path == "/flash/physicalos_wifi.json" else missing(path))
             monkeypatch.setitem(firmware, "wifi", stick)
             await asyncio.to_thread(firmware["main"])
 

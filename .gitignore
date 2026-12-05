@@ -10,5 +10,7 @@ build/
 .env.local
 .physicalos-stick-wifi.json*
 physicalos_wifi.json
+.physicalos-stick-ble.json*
+physicalos_ble.json
 data/
 .DS_Store

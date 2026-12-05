@@ -1,4 +1,4 @@
-"""StickS3 voice demo over USB or Wi-Fi, with a Mac simulation input and speaker."""
+"""StickS3 voice demo over USB, Wi-Fi or Bluetooth LE, with Mac input and speaker."""
 
 import argparse
 import asyncio
@@ -28,6 +28,7 @@ from mcp.client.streamable_http import streamable_http_client
 from . import agent, audio
 from .memory import BRIEF_TURNS, Conversation, summary
 from .openclaw_acp import connect as connect_openclaw
+from .stick_ble import BleConfig, connect_ble, decode_pcmu, load_bleak
 from .stick_network import IDLE_TIMEOUT, WifiConfig, wifi_listener
 
 
@@ -521,15 +522,16 @@ class Bridge:
                         self.turn_actions.append(dict(summary(snapshot), operation_id=operation_id))
                     return snapshot
 
-    async def turn(self, *, text=None, pcm=None, send=None, reply_path=None, origin=None, speak=True):
+    async def turn(self, *, text=None, pcm=None, send=None, reply_path=None, origin=None, speak=True,
+                   mac_speaker=False):
         async with self.lock:
             await self._turn(text=text, pcm=pcm, send=send, reply_path=reply_path,
-                             origin=origin or ("stick" if send else "mac"), speak=speak)
+                             origin=origin or ("stick" if send else "mac"), speak=speak, mac_speaker=mac_speaker)
 
-    async def _turn(self, *, text, pcm, send, reply_path, origin, speak):
+    async def _turn(self, *, text, pcm, send, reply_path, origin, speak, mac_speaker=False):
         turn_id = str(uuid4())
         language = "en" if self.args.language == "auto" else self.args.language
-        stick_audio = send is not None and not getattr(self.args, "mac_speaker", False)
+        stick_audio = send is not None and not (mac_speaker or getattr(self.args, "mac_speaker", False))
         if self.memory.expire():
             print("Voice conversation expired after ten quiet minutes", flush=True)
         self.turn_actions = []
@@ -747,14 +749,19 @@ async def serial_turns(bridge, port):
         LOCK.rmdir()
 
 
-async def stick_turns(bridge, read, write, address, *, wifi=False):
-    """Run the same Stick framing and voice turns on either byte stream."""
+async def stick_turns(bridge, read, write, address, *, wifi=False, ble=False):
+    """Run Stick framing and voice turns on the selected byte stream."""
     reading, data, expected = None, bytearray(), 0
+    upload_started = None
+    max_bytes = audio.MAX_BYTES // 4 if ble else audio.MAX_BYTES
     active = None
     task = None
     buffer = b""
     deadline = monotonic() + 5
-    ready = False
+    ready = ble  # The BLE handshake already waited for VREADY.
+
+    if ready:
+        print(f"StickS3 ready on {address}", flush=True)
 
     def send_for(turn):
         async def send(phase, **fields):
@@ -769,7 +776,7 @@ async def stick_turns(bridge, read, write, address, *, wifi=False):
                     return
                 raise RuntimeError("Stick voice script did not start. Upload it with mpremote.")
             chunk = await read()
-            if wifi and not chunk:
+            if (wifi or ble) and not chunk:
                 return
             if task and task.done():
                 await task
@@ -789,17 +796,27 @@ async def stick_turns(bridge, read, write, address, *, wifi=False):
                         _, reading, size = parts
                         data.clear()
                         expected = int(size)
+                        if ble:
+                            upload_started = monotonic()
                 elif reading and line.startswith(b"VA "):
                     try:
                         data.extend(base64.b64decode(line[3:], validate=True))
-                        if len(data) > min(expected, audio.MAX_BYTES):
+                        if len(data) > min(expected, max_bytes):
                             reading = None
+                        elif ble:
+                            await write(b"VACK " + reading + b" %d\n" % len(data))
                     except binascii.Error:
                         reading = None
                 elif reading and line == b"VEND":
                     if len(data) == expected:
                         active = reading
-                        task = asyncio.create_task(bridge.turn(pcm=bytes(data), send=send_for(active)))
+                        if ble:
+                            elapsed = round((monotonic() - upload_started) * 1000)
+                            print(f"ble_upload_ms={elapsed} pcmu_bytes={len(data)}", flush=True)
+                            task = asyncio.create_task(bridge.turn(pcm=decode_pcmu(data), send=send_for(active),
+                                                                   mac_speaker=True))
+                        else:
+                            task = asyncio.create_task(bridge.turn(pcm=bytes(data), send=send_for(active)))
                     reading = None
                 elif line.startswith(b"VCANCEL "):
                     canceled = line.split()[-1]
@@ -834,6 +851,22 @@ async def wifi_turns(bridge, config):
     async with wifi_listener(config.host, config.port, config.token, partial(wifi_session, bridge)) as server:
         print(f"StickS3 Wi-Fi listening on {config.host}:{config.port}", flush=True)
         await server.serve_forever()
+
+
+async def ble_turns(bridge, config, bleak):
+    print(f"Searching for StickS3 BLE {config.name}", flush=True)
+    last_error = None
+    while True:
+        try:
+            async with connect_ble(config, bleak) as (read, write):
+                last_error = None
+                await stick_turns(bridge, read, write, "BLE", ble=True)
+                print("StickS3 BLE disconnected. Reconnecting…", flush=True)
+        except (bleak[2], OSError) as error:
+            if str(error) != last_error:
+                last_error = str(error)
+                print(f"StickS3 BLE: {last_error}", file=sys.stderr, flush=True)
+        await asyncio.sleep(2)
 
 
 async def console_turns(bridge):
@@ -907,6 +940,8 @@ async def run(args):
                 tasks.append(asyncio.create_task(serial_turns(bridge, args.usb)))
             if args.wifi:
                 tasks.append(asyncio.create_task(wifi_turns(bridge, args.wifi_config)))
+            if args.ble:
+                tasks.append(asyncio.create_task(ble_turns(bridge, args.ble_config, args.bleak)))
             try:
                 await asyncio.gather(*tasks)
             finally:
@@ -924,6 +959,7 @@ def main():
     inputs.add_argument("--mic", action="store_true")
     parser.add_argument("--usb", metavar="PORT")
     parser.add_argument("--wifi", action="store_true", help="listen for a StickS3 configured with stick_wifi setup")
+    parser.add_argument("--ble", action="store_true", help="connect to a StickS3 configured with stick_ble setup")
     parser.add_argument("--console", action="store_true", help="take text and recordings from the PhysicalOS console")
     parser.add_argument("--mic-device", default="default")
     parser.add_argument("--seconds", default=4, type=float)
@@ -950,18 +986,24 @@ def main():
     parser.add_argument("--reply-wav", type=Path, help="save the synthesized reply instead of playing it on the Mac")
     args = parser.parse_args()
     one_shot = args.text is not None or args.wav or args.mic
-    live = args.usb or args.wifi or args.console
+    live = args.usb or args.wifi or args.ble or args.console
     if not (one_shot or live) or (one_shot and live):
-        parser.error("Choose one of --text, --wav, --mic, or any combination of --usb, --wifi and --console")
+        parser.error("Choose one of --text, --wav, --mic, or any combination of --usb, --wifi, --ble and --console")
     if args.wifi:
         try:
             args.wifi_config = WifiConfig.load()
         except ValueError as error:
             parser.error(str(error))
+    if args.ble:
+        try:
+            args.ble_config = BleConfig.load()
+            args.bleak = load_bleak()
+        except (ValueError, RuntimeError) as error:
+            parser.error(str(error))
     args.url = args.url.rstrip("/")
     if not 0.5 <= args.seconds <= 10:
         parser.error("--seconds must be between 0.5 and 10")
-    if args.reply_wav and (args.usb or args.wifi or args.no_speech):
+    if args.reply_wav and (args.usb or args.wifi or args.ble or args.no_speech):
         parser.error("--reply-wav requires Mac input and speech synthesis")
     if args.wav and len(args.wav) > 1 and args.reply_wav and not args.reply_wav.is_dir():
         parser.error("Use a reply directory when providing more than one --wav")
@@ -980,7 +1022,7 @@ def main():
         if base_url.hostname not in {"127.0.0.1", "::1", "localhost"} and not os.getenv("VOICE_LLM_API_KEY"):
             parser.error("Configure VOICE_LLM_API_KEY for a remote model")
     if args.text is None and not args.model.is_file():
-        if not args.console or args.usb or args.wifi:
+        if not args.console or args.usb or args.wifi or args.ble:
             parser.error(f"Missing Whisper model: {args.model}")
         print(f"Missing Whisper model {args.model}: the console takes typed text only", file=sys.stderr, flush=True)
     try:

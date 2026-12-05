@@ -79,6 +79,11 @@ Con `--usb` el puente atiende también la caja *Talk to the body* del panel Voic
 - Si apagáis el Stick, volved a arrancar la app con `uv run python -m adapters.voice.stick_wifi start --port "$PORT"`. La app se reconecta sola si se cae la red o el puente.
 - Para volver a USB, parad el puente y borrad la configuración con `uvx mpremote connect "$PORT" resume rm :/flash/physicalos_wifi.json`. Después arrancad con `--usb "$PORT"`.
 
+**StickS3 por Bluetooth LE.** Con el puerto del Stick libre, configurad y arrancad la app con `uv run python -m adapters.voice.stick_ble setup --port "$PORT"`.
+- Ejecutad `uv run --with bleak python -m adapters.voice.stick_ble check`, autorizad Bluetooth en macOS si lo pide y desconectad el cable con el Stick encendido.
+- Arrancad con `uv run --with bleak --env-file .env python -m adapters.voice --profile physical --openclaw-warm --ble --mac-speaker`. Mantened A para hablar. El Stick muestra el texto y el Mac reproduce la respuesta.
+- Tras apagar el Stick, arrancad la app con `uv run python -m adapters.voice.stick_ble start --port "$PORT"`. Para volver al transporte previo, borrad sólo el perfil BLE con `uvx mpremote connect "$PORT" resume rm :/flash/physicalos_ble.json`.
+
 **Parada.** Usad Ctrl+C en el puente y en el Gateway. Después ejecutad `uv run python -m discovery.service uninstall`, que para el servidor y discovery y conserva logs y configuración. Antes de desenchufar, apagad la fuente de 24 V del brazo.
 
 **Logs.**
