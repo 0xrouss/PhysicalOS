@@ -73,6 +73,12 @@ uv run --env-file .env python -m adapters.voice --profile physical --openclaw-wa
 
 Con `--usb` el puente atiende también la caja *Talk to the body* del panel Voice de la consola. Sin StickS3, cambiad `--usb "$PORT"` por `--console`.
 
+**StickS3 por Wi-Fi (opcional).** Con el puente USB parado, configurad y arrancad la app con `uv run python -m adapters.voice.stick_wifi setup --port "$PORT"`.
+- Antes de arrancar el puente Wi-Fi, ejecutad `uv run python -m adapters.voice.stick_wifi check`. Si la red aísla a los clientes, probad el hotspot del móvil o del Mac y repetid la configuración.
+- Arrancad el puente con `uv run --env-file .env python -m adapters.voice --profile physical --openclaw-warm --wifi`. El panel Voice sigue disponible. Añadid `--mac-speaker` para oír las respuestas en el Mac.
+- Si apagáis el Stick, volved a arrancar la app con `uv run python -m adapters.voice.stick_wifi start --port "$PORT"`. La app se reconecta sola si se cae la red o el puente.
+- Para volver a USB, parad el puente y borrad la configuración con `uvx mpremote connect "$PORT" resume rm :/flash/physicalos_wifi.json`. Después arrancad con `--usb "$PORT"`.
+
 **Parada.** Usad Ctrl+C en el puente y en el Gateway. Después ejecutad `uv run python -m discovery.service uninstall`, que para el servidor y discovery y conserva logs y configuración. Antes de desenchufar, apagad la fuente de 24 V del brazo.
 
 **Logs.**

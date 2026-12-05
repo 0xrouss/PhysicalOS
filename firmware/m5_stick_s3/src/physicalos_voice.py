@@ -24,6 +24,105 @@ class Canceled(Exception):
     pass
 
 
+class Disconnected(OSError):
+    pass
+
+
+class UsbTransport:
+    name = "USB"
+
+    def __init__(self):
+        self.poll = select.poll()
+        self.poll.register(sys.stdin, select.POLLIN)
+        self.pending = []
+
+    def write(self, *parts):
+        print(*parts)
+
+    def lines(self, wait):
+        if not self.poll.poll(wait):
+            return
+        for _ in range(256):
+            if not self.poll.poll(0):
+                break
+            char = sys.stdin.read(1)
+            if char not in ("\r", "\n"):
+                if char and len(self.pending) < 4096:
+                    self.pending.append(char)
+                continue
+            line = "".join(self.pending)
+            self.pending.clear()
+            yield line
+
+
+class WifiTransport:
+    name = "Wi-Fi"
+
+    def __init__(self, config):
+        import socket
+
+        self.pending = b""
+        self.ping_at = None
+        self.pong_due = None
+        self.sock = socket.socket()
+        try:
+            self.sock.settimeout(2)
+            self.sock.connect((config["host"], config["port"]))
+            self.poll = select.poll()
+            self.poll.register(self.sock, select.POLLIN)
+            self.write("VAUTH", config["token"])
+            deadline = ticks_add(ticks_ms(), 4000)
+            while ticks_diff(deadline, ticks_ms()) > 0:
+                if any(line == "VAUTH OK" for line in self.lines(50)):
+                    self.write("VREADY")
+                    self.ping_at = ticks_ms()
+                    return
+            raise Disconnected()
+        except (OSError, ValueError):
+            self.close()
+            raise Disconnected()
+
+    def close(self):
+        self.sock.close()
+
+    def write(self, *parts):
+        frame = memoryview((" ".join(str(part) for part in parts) + "\n").encode())
+        try:
+            while frame:
+                sent = self.sock.send(frame)
+                if not sent:
+                    raise Disconnected()
+                frame = frame[sent:]
+        except OSError:
+            raise Disconnected()
+
+    def lines(self, wait):
+        try:
+            if self.poll.poll(wait if b"\n" not in self.pending else 0):
+                chunk = self.sock.recv(1024)
+                if not chunk:
+                    raise Disconnected()
+                self.pending += chunk
+        except OSError:
+            raise Disconnected()
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            if line == b"VPONG":
+                self.pong_due = None
+            else:
+                yield line.decode()
+        if len(self.pending) > 4096:
+            raise Disconnected()
+        now = ticks_ms()
+        if self.pong_due is not None:
+            if ticks_diff(now, self.pong_due) >= 0:
+                raise Disconnected()
+        elif self.ping_at is not None and ticks_diff(now, self.ping_at) >= 0:
+            self.write("VPING")
+            self.ping_at = ticks_add(now, 3000)
+            self.pong_due = ticks_add(now, 10000)
+
+
 def update():
     M5.update()
     if not B.value():
@@ -122,40 +221,30 @@ def record():
     return raw[:used]
 
 
-def send(turn):
+def send(turn, transport):
     audio = record()
     if len(audio) < CHUNK * 7:
         raise ValueError("Hold A while speaking")
     screen("Sending")
-    print("VBEGIN", turn, len(audio))
+    transport.write("VBEGIN", turn, len(audio))
     for pos in range(0, len(audio), 768):
         update()
-        print("VA", binascii.b2a_base64(audio[pos:pos + 768]).strip().decode())
-    print("VEND")
+        transport.write("VA", binascii.b2a_base64(audio[pos:pos + 768]).strip().decode())
+    transport.write("VEND")
 
 
-def receive(turn, poll):
+def receive(turn, transport):
     prefix = "VOICE " + str(turn) + " "
     deadline = ticks_add(ticks_ms(), 150000)
-    pending = []
+    if transport.name == "USB":
+        transport.pending.clear()
     wav = None
     length = 0
     position = 0
     reply = ""
     while ticks_diff(deadline, ticks_ms()) > 0:
         update()
-        if not poll.poll(20):
-            continue
-        for _ in range(256):
-            if not poll.poll(0):
-                break
-            char = sys.stdin.read(1)
-            if char not in ("\r", "\n"):
-                if char and len(pending) < 4096:
-                    pending.append(char)
-                continue
-            line = "".join(pending)
-            pending.clear()
+        for line in transport.lines(20):
             if not line.startswith(prefix):
                 continue
             packet = json.loads(binascii.a2b_base64(line[len(prefix):]))
@@ -199,29 +288,32 @@ def receive(turn, poll):
                 return
             elif phase == "done":
                 return
-    raise OSError("No reply over USB")
+    raise OSError("No reply over " + transport.name)
 
 
-def main():
-    M5.begin()
-    Lcd.setRotation(1)
-    poll = select.poll()
-    poll.register(sys.stdin, select.POLLIN)
+def turns(transport):
     turn = 0
-    print("VREADY")
-    screen("PhysicalOS", "Hold A and speak to OpenClaw.")
+    if transport.name == "USB":
+        transport.write("VREADY")
+        screen("PhysicalOS", "Hold A and speak to OpenClaw.")
     while True:
         M5.update()
+        if transport.name == "Wi-Fi":
+            # Drain canceled or late replies and keep the connection live between turns.
+            for _ in transport.lines(0):
+                pass
         if not A.value() and B.value():
             turn += 1
             try:
                 screen("Listening", "", "Release A to send / B cancels")
-                send(turn)
+                send(turn, transport)
                 gc.collect()
-                receive(turn, poll)
+                receive(turn, transport)
             except Canceled:
-                print("VCANCEL", turn)
+                transport.write("VCANCEL", turn)
                 screen("Canceled", "", "Hold A to try again")
+            except Disconnected:
+                raise
             except (ValueError, OSError, MemoryError) as error:
                 screen("Error", str(error), "Hold A to try again")
             while not A.value() or not B.value():
@@ -230,4 +322,69 @@ def main():
         sleep_ms(20)
 
 
-main()
+def wifi(config):
+    import network
+
+    station = network.WLAN(network.STA_IF)
+    station.active(True)
+    if station.isconnected():
+        station.disconnect()
+    while True:
+        M5.update()
+        transport = None
+        try:
+            if not station.isconnected():
+                screen("Wi-Fi", "Connecting to the network")
+                try:
+                    station.disconnect()
+                except OSError:
+                    pass
+                if config["password"]:
+                    station.connect(config["ssid"], config["password"])
+                else:
+                    station.connect(config["ssid"])
+                deadline = ticks_add(ticks_ms(), 12000)
+                while not station.isconnected() and ticks_diff(deadline, ticks_ms()) > 0:
+                    M5.update()
+                    sleep_ms(100)
+                if not station.isconnected():
+                    raise Disconnected()
+            screen("Wi-Fi", "Connecting to " + config["host"])
+            transport = WifiTransport(config)
+            screen("Wi-Fi", "Connected to " + config["host"], "Hold A to speak")
+            turns(transport)
+        except OSError:
+            status = "Bridge unavailable" if station.isconnected() else "No network"
+            screen("Wi-Fi", status, "Retrying...")
+        finally:
+            if transport:
+                transport.close()
+        sleep_ms(2000)
+
+
+def main():
+    M5.begin()
+    Lcd.setRotation(1)
+    try:
+        source = open("/flash/physicalos_wifi.json")
+    except OSError as error:
+        if error.args[0] == 2:  # ENOENT
+            turns(UsbTransport())
+            return
+        screen("Wi-Fi", "Cannot open Wi-Fi settings")
+        return
+    try:
+        with source:
+            config = json.load(source)
+        if (not all(isinstance(config[key], str) for key in ("host", "ssid", "password", "token"))
+                or not config["host"] or not config["ssid"] or not config["token"]
+                or type(config["port"]) is not int or not 1 <= config["port"] <= 65535):
+            raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError):
+        screen("Wi-Fi", "Invalid Wi-Fi settings")
+        return
+    wifi(config)
+
+
+if __name__ == "__main__":
+    main()
