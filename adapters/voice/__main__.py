@@ -133,7 +133,7 @@ class Bridge:
                 self.args.profile, self.args.openclaw_local,
             ))
         operations = []
-        snapshot = None
+        snapshots = {}
         deadline = monotonic() + self.openclaw_timeout()
         try:
             while True:
@@ -143,21 +143,30 @@ class Bridge:
                     raise TimeoutError("OpenClaw did not act in time")
                 latest, cursor = await self.operations(mission_id, cursor, publish)
                 operations.extend(latest)
-                if latest and self.warm and snapshot is None:
-                    snapshot = await self.wait_operation(latest[0]["operation_id"])
-                    if on_confirmed:
-                        on_confirmed(agent.result_reply(snapshot, language, self.args.profile))
+                if latest and self.warm and not snapshots:
+                    first = await self.wait_operation(latest[0]["operation_id"])
+                    snapshots[first["operation_id"]] = first
+                    if first["state"] == "succeeded":
+                        # One action per order: the bridge reports this result itself, so stop the model before it
+                        # repeats the call (MiniCPM5 ran a second, empty detection and reported that one).
+                        if on_confirmed:
+                            on_confirmed(agent.result_reply(first, language, self.args.profile))
+                        break
                 if running.done():
                     break
-            try:
-                said = await running
-            except (agent.ToolError, TimeoutError):
-                if not operations:
-                    raise
-                said = None
+            said = None
+            if running.done():
+                try:
+                    said = await running
+                except (agent.ToolError, TimeoutError):
+                    if not operations:
+                        raise
             if operations:
-                if snapshot is None:
-                    snapshot = await self.wait_operation(operations[-1]["operation_id"])
+                for operation in operations:
+                    if operation["operation_id"] not in snapshots:
+                        snapshots[operation["operation_id"]] = await self.wait_operation(operation["operation_id"])
+                # A retry never hides a result that found something.
+                snapshot = agent.best_snapshot(list(snapshots.values()))
                 if metrics is not None and snapshot["finished_at"]:
                     metrics["action_ms"] = round((
                         datetime.fromisoformat(snapshot["finished_at"]) -
@@ -194,12 +203,21 @@ class Bridge:
             return agent.localized(language, "Modo local. ", "Local mode. ") + reply
         try:
             return await self.decide(text, language, turn_id, publish, metrics, on_text, on_confirmed)
-        except agent.NoAction:
+        except agent.NoAction as no_action:
             # MiniCPM5 sometimes answers a clear command without calling the tool (for example with NO_REPLY).
             # Run the catalog call that matches the phrase; the feed shows backend=catalog.
             if not agent.discovery(text) and not agent.offline_choice(text, await self.inventory()):
+                said = agent.usable_reply(str(no_action))
+                if said and (not agent.action_request(text) or said.endswith(("?", "？"))):
+                    # Conversation, or OpenClaw asking which action: its own words are the answer.
+                    return said
+                if not agent.action_request(text):
+                    return agent.localized(language, "No te he entendido bien. ¿Qué quieres que haga?",
+                                           "I didn't quite get that. What would you like me to do?",
+                                           "我没听清楚。你想让我做什么？")
                 return agent.localized(
-                    language, "No pude confirmar una acción del dispositivo.", "I could not confirm a device action.")
+                    language, "No pude confirmar una acción del dispositivo: no se ejecutó ninguna operación.",
+                    "I could not confirm a device action: no operation ran.")
             if metrics is not None:
                 metrics["fallback"] = "openclaw_no_action"
             return await self.decide(text, language, turn_id, publish, metrics, backend="catalog",
@@ -219,6 +237,16 @@ class Bridge:
         profile = self.args.profile
         backend = backend or self.args.agent
         key = key or f"voice:{turn_id}"
+        if agent.small_talk(text) and not agent.discovery(text):
+            # Greetings, thanks, "can you hear me?": a short answer, no mission and no device action.
+            await publish("decision", "conversation", backend=backend)
+            if backend == "openclaw" and self.warm:
+                reply = await asyncio.wait_for(
+                    self.warm.turn(agent.chat_prompt(text, language, self.devices), metrics, on_text),
+                    self.openclaw_timeout())
+                if reply := agent.usable_reply(reply):
+                    return reply
+            return agent.chat_reply(text, language)
         if agent.discovery(text):
             if backend == "openclaw":
                 if self.warm:
@@ -237,6 +265,26 @@ class Bridge:
             devices = await self.inventory()
             await publish("decision", "physical_list", backend="inventory")
             return agent.inventory_reply(devices, language)
+
+        if agent.wants_photo_and_detect(text) and (pair := agent.photo_and_detect(text, await self.inventory())):
+            # «Haz una foto y dime qué ves»: the photo, then a detection, both direct catalog calls.
+            await publish("decision", "vision.capture.v1 + vision.detect.v1", backend="catalog")
+            mission = await self.open_mission(key, profile, text)
+            try:
+                devices = {device["device_id"]: device for device in await self.inventory()}
+                replies = []
+                for index, choice in enumerate(pair):
+                    snapshot = await self.run_invoke(mission["mission_id"], f"{key}:invoke{index or ''}",
+                                                     choice["capability"], devices[choice["device_id"]],
+                                                     choice["arguments"], publish)
+                    replies.append(agent.result_reply(snapshot, language, profile))
+                    if snapshot["state"] != "succeeded":
+                        break
+                return " ".join([replies[0], *(r.removeprefix(agent.localized(language, "Simulación: ", "Simulation: "))
+                                              for r in replies[1:])])
+            finally:
+                await self.call("physical_execute", action="mission.cancel", idempotency_key=f"{key}:close",
+                                mission_id=mission["mission_id"], reason="Voice turn ended")
 
         if backend != "openclaw":
             devices = await self.inventory()
@@ -302,17 +350,20 @@ class Bridge:
                 self.devices = []
 
     async def invoke(self, mission_id, key, name, device, arguments, publish, language):
+        snapshot = await self.run_invoke(mission_id, f"{key}:invoke", name, device, arguments, publish)
+        return agent.result_reply(snapshot, language, self.args.profile)
+
+    async def run_invoke(self, mission_id, idempotency_key, name, device, arguments, publish):
         device_id = device["device_id"]
         operation = await self.call(
-            "physical_execute", action="capability.invoke", idempotency_key=f"{key}:invoke",
+            "physical_execute", action="capability.invoke", idempotency_key=idempotency_key,
             mission_id=mission_id, device_id=device_id, connection_epoch=device["connection_epoch"],
             capability=name, arguments=arguments,
         )
         operation_id = operation["operation_id"]
         await publish("action", name, capability=name, device_id=device_id, arguments=arguments,
                       operation_id=operation_id, state=operation["state"])
-        snapshot = await self.wait_operation(operation_id)
-        return agent.result_reply(snapshot, language, self.args.profile)
+        return await self.wait_operation(operation_id)
 
     async def wait_operation(self, operation_id):
         cursor = 0
@@ -404,12 +455,13 @@ class Bridge:
                     if send:
                         await send("transcribing")
                     text, detected = await asyncio.to_thread(audio.transcribe, pcm, self.args.model, self.args.language)
-                    language = "es" if detected == "es" else "en"
+                    language = agent.spoken_language(detected)
                     metrics["whisper_ms"] = round((monotonic() - started) * 1000)
-                if language == "en" and self.args.language == "auto" and re.search(
-                    r"[¿¡áéíóúñ]|\b(?:haz|foto|mueve|pinza|puedo|quiero|dispositivos|brazo)\b", (text or "").lower()
-                ):
-                    language = "es"
+                if self.args.language == "auto":
+                    # Answer in the speaker's language: Whisper's guess for audio, the words themselves for text.
+                    guess = agent.text_language(text, language)
+                    if pcm is None or guess == "zh" or (language == "en" and guess == "es"):
+                        language = guess
                 text = " ".join((text or "").split())[:500]
                 if not text:
                     raise ValueError("No speech recognized")
@@ -417,8 +469,8 @@ class Bridge:
                               **metrics)
                 if send:
                     await send("thinking")
-                if self.warm:
-                    queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment."))
+                if self.warm and not agent.small_talk(text) and not agent.discovery(text):
+                    queue_speech(agent.localized(language, "Vale, un momento.", "Okay, one moment.", "好的，请稍等。"))
                 recognized = monotonic()
                 reply = await self.choose(text, language, turn_id, publish, metrics, stream_text, speak_confirmed)
                 metrics["agent_ms"] = round((monotonic() - recognized) * 1000)
@@ -675,7 +727,8 @@ def main():
                         help="no StickS3: take typed text and recordings from the PhysicalOS console only")
     parser.add_argument("--mic-device", default="default")
     parser.add_argument("--seconds", default=4, type=float)
-    parser.add_argument("--language", default="auto", choices=("auto", "es", "en"))
+    parser.add_argument("--language", default="auto", choices=("auto", "es", "en", "zh"),
+                        help="auto (default) answers in the language the speaker uses")
     parser.add_argument("--model", type=Path, default=MODEL)
     parser.add_argument("--profile", default=os.getenv("PHYSICAL_OS_PROFILE", "simulation"),
                         choices=("simulation", "physical"))

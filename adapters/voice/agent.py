@@ -36,16 +36,138 @@ def normalized(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
 
 
-def localized(language, es, en):
-    return es if language == "es" else en
+LANGUAGES = {"es": "Spanish", "en": "English", "zh": "Chinese"}
+# Whisper may label short Spanish clips as a neighbouring language; the transcript is still Spanish-like.
+WHISPER_SPANISH = {"es", "ca", "gl", "pt", "it"}
+
+
+def localized(language, es, en, zh=None):
+    if language == "es":
+        return es
+    return zh if language == "zh" and zh else en
+
+
+def language_name(language):
+    return LANGUAGES.get(language, "English")
+
+
+def reply_language(language):
+    # Last line of the prompt: MiniCPM5 otherwise drifted to English after English instructions.
+    return f"Reply only in {language_name(language)}, the operator's language; do not mix languages."
+
+
+def spoken_language(detected):
+    """Map Whisper's detected language to one the bridge answers in."""
+    detected = (detected or "").lower()
+    if detected.startswith("zh") or detected in {"yue", "chinese"}:
+        return "zh"
+    return "es" if detected in WHISPER_SPANISH else "en"
+
+
+def text_language(text, default="en"):
+    """The language of a typed or transcribed phrase: Chinese characters, then Spanish or English cues."""
+    if re.search(r"[\u4e00-\u9fff]", text or ""):
+        return "zh"
+    lowered = (text or "").lower()
+    spanish = len(re.findall(r"[¿¡áéíóúñ]|\b(?:haz|hola|gracias|foto|mueve|pinza|puedes|puedo|quiero|dispositivos|"
+                             r"brazo|que|me|oyes|escuchas|eres|estas|buenos|buenas|vale|ahora|mismo|para|abre|"
+                             r"cierra|una|el|la|los|las|de|y|muchas|dime|ves)\b", lowered))
+    english = len(re.findall(r"\b(?:the|you|what|can|hello|hi|hey|thanks|thank|please|take|photo|hear|are|is|do|"
+                             r"who|how|me|now|a|and|of|see|right)\b", lowered))
+    if spanish > english:
+        return "es"
+    if english > spanish:
+        return "en"
+    return default
 
 
 def discovery(text):
+    if re.search(r"(?:你|您)?(?:能|会|可以)(?:做|干)什么|有(?:什么|哪些)设备", text or ""):
+        return True
     return bool(re.search(
-        r"que (?:puedo hacer|dispositivos|hardware|puede hacer)|lista.*dispositivos|"
-        r"what (?:can (?:i|you|it) do|hardware|devices)|list.*devices",
+        r"que (?:puedo hacer|dispositivos|hardware|puedes? hacer|sabes hacer|hay conectado|tienes conectado)|"
+        r"lista.*dispositivos|"
+        r"what (?:can (?:i|you|it) do|hardware|devices|is connected)|list.*devices",
         normalized(text),
     ))
+
+
+# A verb that asks the body to do something: such a turn goes to the action path, never to small talk.
+ACTION_WORDS = re.compile(
+    r"\b(?:haz|hazme|toma|saca|mueve|mover|abre|cierra|sube|baja|gira|lee|leer|detecta|mira|muestra|ensena|"
+    r"enciende|apaga|coge|deja|saluda|senala|asiente|niega|estirate|vuelve|para|detente|captura|fotografia|"
+    r"take|move|open|close|raise|lower|turn|read|detect|look|show|switch|pick|put|wave|point|nod|stretch|"
+    r"stop|capture|go|grab|release|describe|que ves|what do you see|foto|photo|picture)\b|"
+    r"拍|移动|打开|关闭|停|看到什么|读",
+)
+SMALL_TALK = re.compile(
+    r"^\W*(?:hola|buenas|buenos dias|buenas (?:tardes|noches)|hey|hi|hello|good (?:morning|afternoon|evening))\b|"
+    r"\b(?:gracias|thank(?:s| you)|genial|perfecto|great|awesome|adios|hasta luego|bye|goodbye)\b|"
+    r"\b(?:me (?:oyes|escuchas)|me estas (?:oyendo|escuchando)|(?:can|do) you hear me|are you (?:there|listening))\b|"
+    r"\b(?:quien eres|que eres|como te llamas|como estas|que tal|who are you|what are you|what is your name|"
+    r"how are you)\b|physical ?os|open ?claw|"
+    r"你好|您好|谢谢|听(?:得)?到|你是谁|再见",
+)
+
+
+def small_talk(text):
+    """Greetings, thanks, "can you hear me?" and questions about PhysicalOS: answer, do not open a mission."""
+    words = normalized(text or "")
+    if ACTION_WORDS.search(words) and not re.search(r"que (?:es|hace) (?:physical ?os|open ?claw)", words):
+        return False
+    return bool(SMALL_TALK.search(words))
+
+
+def action_request(text):
+    return bool(ACTION_WORDS.search(normalized(text or "")))
+
+
+ABOUT = ("PhysicalOS connects physical devices such as cameras and robot arms to AI agents through MCP, "
+         "with missions, safety checks and a live console. OpenClaw is the agent listening to this voice: "
+         "it hears the operator and drives the devices through PhysicalOS.")
+
+
+def chat_prompt(text, language, devices):
+    inventory = [
+        [device["label"].removeprefix("SIMULATED "),
+         [cap["name"] for cap in device["capabilities"] if cap["health"] == "ready"]]
+        for device in devices
+    ]
+    return (
+        "You are the friendly voice of a PhysicalOS hardware demo. The operator is chatting with you, not asking "
+        "for a device action. Answer naturally, warmly and briefly: one or two short spoken sentences, at most 25 words, in "
+        f"{language_name(language)}. Do not call any tool. If they ask whether you hear them, say yes and ask what "
+        "they would like you to do. If they thank you, answer kindly. If they ask about you, PhysicalOS or "
+        f"OpenClaw, use this: {ABOUT} Use everyday names (camera, arm), never IDs or tool names. "
+        "Never answer NO_REPLY.\nConnected devices: " + json.dumps(inventory, separators=(",", ":"), ensure_ascii=False) +
+        "\nOperator said: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language)
+    )
+
+
+def chat_reply(text, language):
+    """Small talk without a model (plan B): short and in the speaker's language."""
+    words = normalized(text or "")
+    if re.search(r"gracias|thank|谢谢", words):
+        return localized(language, "¡De nada! ¿Algo más?", "You're welcome! Anything else?", "不客气！还需要什么吗？")
+    if re.search(r"oyes|escuchas|hear|listening|are you there|听", words):
+        return localized(language, "Sí, te oigo. ¿Qué quieres que haga?", "Yes, I can hear you. What should I do?",
+                         "是的，我听得到。你想让我做什么？")
+    if re.search(r"physical ?os|open ?claw|quien eres|que eres|who are you|what are you|你是谁", words):
+        return localized(language,
+                         "Soy OpenClaw, la voz de PhysicalOS: conecto cámaras y brazos robóticos con agentes de IA.",
+                         "I'm OpenClaw, the voice of PhysicalOS: I connect cameras and robot arms to AI agents.",
+                         "我是 OpenClaw，PhysicalOS 的声音：我把摄像头和机械臂连接到 AI 智能体。")
+    if re.search(r"adios|hasta luego|bye|再见", words):
+        return localized(language, "¡Hasta luego!", "Goodbye!", "再见！")
+    return localized(language, "¡Hola! ¿Qué quieres que haga?", "Hi! What would you like me to do?", "你好！你想让我做什么？")
+
+
+def usable_reply(reply):
+    """The model's own words, unless it stayed silent (NO_REPLY) or was interrupted."""
+    reply = " ".join(str(reply or "").split())
+    if not reply or reply.upper().strip(" .") == "NO_REPLY" or reply.startswith(INTERRUPTION):
+        return None
+    return reply
 
 
 def inventory_reply(devices, language):
@@ -193,6 +315,30 @@ def is_stop(text):
                 or re.search(r"\bpara el brazo\b|\bdetente\b|\bstop the arm\b", words))
 
 
+def sees(words):
+    return bool(re.search(r"que (?:objetos |cosas )?(?:ves|hay delante)|describe (?:la escena|lo que ves)|"
+                          r"what (?:objects |things )?(?:do |can )?you see|what is in front|describe the scene|"
+                          r"看到(?:了)?什么", words))
+
+
+def wants_photo_and_detect(text):
+    words = normalized(text)
+    return bool(re.search(r"foto|photo|picture|拍", words) and sees(words))
+
+
+def photo_and_detect(text, devices):
+    """«Haz una foto y dime qué ves»: both catalog calls, the photo first."""
+    if not wants_photo_and_detect(text):
+        return None
+    choices = []
+    for name, arguments in (("vision.capture.v1", {"target_view": "front"}), (DETECT, {"source": "frame"})):
+        device = next((d for d in devices if supports(d, name, arguments)), None)
+        if device is None:
+            return None
+        choices.append(dict(capability=name, device_id=device["device_id"], arguments=arguments))
+    return choices
+
+
 def offline_choice(text, devices):
     """Recognize the fixed demo prompts using the live provider declarations."""
     if gesture := gesture_choice(text, devices):
@@ -203,7 +349,7 @@ def offline_choice(text, devices):
         name, arguments = "arm.stop.v1", {}
     elif re.search(r"foto|photo|picture", words):
         name, arguments = "vision.capture.v1", {"target_view": "front"}
-    elif re.search(r"que ves|what do you see", words):
+    elif sees(words):
         name, arguments = "vision.detect.v1", {"source": "frame"}
     elif re.search(r"(?:abre|open).*(?:pinza|gripper)", words):
         name, arguments = "arm.gripper.v1", {"action": "open"}
@@ -336,7 +482,7 @@ async def openclaw(text, language, mission_id, turn_id, agent, mode, local):
             "After submitting the action, acknowledge it briefly. The voice bridge checks its result. "
             "Keep the supplied mission unchanged."
         )
-    prompt = (f"{instructions}\nReply with one plain-text sentence in {language}.\n"
+    prompt = (f"{instructions}\nReply with one plain-text sentence in {language_name(language)}.\n"
               "Voice transcript: " + json.dumps(text, ensure_ascii=False))
     command = ["openclaw", "agent", "--agent", agent, "--session-key", "voice-" + turn_id,
                "--timeout", "45", "--message-file", "-", "--json"]
@@ -377,8 +523,9 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             [device["label"], [cap["name"] for cap in device["capabilities"] if cap["health"] == "ready"]]
             for device in devices
         ]
-        goal = ("In at most 24 words, say what the available devices can do. Use everyday terms "
-                "such as camera, arm and screen; omit IDs and tool names. No tool call is needed.\n"
+        goal = ("In one short spoken sentence of at most 20 words, name what is connected and only two or three "
+                "things it can do, for example: I have a PineaCam camera: I can take photos, detect objects and read text. "
+                "Use everyday terms such as camera, arm and screen; omit IDs and tool names. No tool call is needed.\n"
                 "Inventory: " + json.dumps(inventory, separators=(",", ":")))
     else:
         templates = {
@@ -412,7 +559,8 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
             "Do not call inventory or status tools. A question about something a device can measure, such as "
             "the temperature, requests that reading: when one call offers it, make that call without asking "
             "which device. " + ACTION_HINT +
-            "Otherwise, if unclear, ask without acting. "
+            "Otherwise, if unclear, ask without acting. If the transcript is conversation rather than a device "
+            "request, answer it in one or two short sentences without calling any tool. "
             "After the tool returns, say a short acknowledgement and stop.\n"
             "Available calls: " + json.dumps(options, separators=(",", ":"))
         )
@@ -427,7 +575,7 @@ def warm_prompt(text, language, devices, turn_id, mission_id=None):
                      + json.dumps(call, separators=(",", ":")))
     # MiniCPM5 answered short commands such as "Sube el brazo" with OpenClaw's silent NO_REPLY token.
     return (f"{goal}\nThe speaker is talking to you: a short command is a request, never answer NO_REPLY.\n"
-            f"Reply in {language}.\nVoice transcript: " + json.dumps(text, ensure_ascii=False))
+            "Voice transcript: " + json.dumps(text, ensure_ascii=False) + "\n" + reply_language(language))
 
 
 def declared_options(devices, skip=()):
@@ -458,21 +606,16 @@ def declared_reply(result, language):
 
 
 def result_reply(snapshot, language, mode):
-    if snapshot["state"] != "succeeded":
-        return localized(language, "No pude confirmar la acción.", "I could not confirm the action.")
     name = snapshot["capability"]
+    if snapshot["state"] != "succeeded":
+        return failure_reply(snapshot, language)
     if name == "vision.detect.v1":
-        boxes = (snapshot.get("result") or {}).get("result", {}).get("boxes", [])
-        labels = list(dict.fromkeys(box["label"] for box in boxes))[:4]
-        if language == "es":
-            labels = [{"person": "persona"}.get(label, label) for label in labels]
-        if not labels:
-            return localized(language, "No se detectaron objetos.", "No objects were detected.")
-        values = ", ".join(labels)
-        if mode == "simulation":
-            return localized(language, f"La cámara simulada detecta: {values}.",
-                             f"The simulated camera detects: {values}.")
-        return localized(language, f"La cámara detecta: {values}.", f"The camera detects: {values}.")
+        seen = seen_objects(boxes_of(snapshot), language)
+        if seen is None:
+            reply = localized(language, "No veo objetos claros.", "I don't see any clear objects.", "我没有看到明显的物体。")
+        else:
+            reply = localized(language, f"Veo {seen}.", f"I see {seen}.", f"我看到{seen}。")
+        return localized(language, "Simulación: ", "Simulation: ") + reply if mode == "simulation" else reply
     replies = {
         "vision.capture.v1": ("Foto capturada.", "Photo captured."),
         "arm.move_joints.v1": ("Movimiento completado.", "Movement completed."),
@@ -488,3 +631,71 @@ def result_reply(snapshot, language, mode):
     if mode == "simulation":
         es, en = "Simulación: " + es, "Simulation: " + en
     return localized(language, es, en)
+
+
+def failure_reply(snapshot, language):
+    """Say which action failed and why, e.g. «No pude hacer la foto: la cámara no responde (DEVICE_OFFLINE).»"""
+    name = snapshot.get("capability") or ""
+    es, en = CAPABILITIES.get(name, ("ejecutar la acción", "run the action"))
+    error = snapshot.get("error") or {}
+    reason = " ".join(str(error.get("message") or "").split())[:120].rstrip(".")
+    code = error.get("code") or snapshot.get("state", "failed")
+    detail = f"{reason} ({code})" if reason else code
+    return localized(language, f"No pude {es}: {detail}.", f"I could not {en}: {detail}.",
+                     f"I could not {en}: {detail}.")
+
+
+# COCO labels the PineaCam's YOLOv5 returns most often in a demo, with Spanish articles and plurals.
+OBJECTS_ES = {
+    "person": ("una persona", "personas"), "bottle": ("una botella", "botellas"), "cup": ("una taza", "tazas"),
+    "cell phone": ("un móvil", "móviles"), "laptop": ("un portátil", "portátiles"), "book": ("un libro", "libros"),
+    "chair": ("una silla", "sillas"), "keyboard": ("un teclado", "teclados"), "mouse": ("un ratón", "ratones"),
+    "tv": ("una pantalla", "pantallas"), "remote": ("un mando", "mandos"), "scissors": ("unas tijeras", "tijeras"),
+    "dining table": ("una mesa", "mesas"), "backpack": ("una mochila", "mochilas"), "clock": ("un reloj", "relojes"),
+    "wine glass": ("una copa", "copas"), "bowl": ("un cuenco", "cuencos"), "potted plant": ("una planta", "plantas"),
+    "banana": ("un plátano", "plátanos"), "apple": ("una manzana", "manzanas"), "orange": ("una naranja", "naranjas"),
+    "handbag": ("un bolso", "bolsos"), "umbrella": ("un paraguas", "paraguas"), "teddy bear": ("un peluche", "peluches"),
+    "spoon": ("una cuchara", "cucharas"), "knife": ("un cuchillo", "cuchillos"), "fork": ("un tenedor", "tenedores"),
+    "car": ("un coche", "coches"), "dog": ("un perro", "perros"), "cat": ("un gato", "gatos"), "vase": ("un jarrón", "jarrones"),
+}
+OBJECTS_ZH = {"person": "人", "bottle": "瓶子", "cup": "杯子", "cell phone": "手机", "laptop": "笔记本电脑",
+              "book": "书", "chair": "椅子", "keyboard": "键盘", "mouse": "鼠标", "tv": "屏幕"}
+
+
+def boxes_of(snapshot):
+    result = (snapshot.get("result") or {}).get("result") or {}
+    return result.get("boxes") or [] if isinstance(result, dict) else []
+
+
+def seen_objects(boxes, language):
+    """«una botella y 2 personas» from the detected boxes, most frequent first; None when nothing was found."""
+    counts = {}
+    for box in boxes:
+        counts[box["label"]] = counts.get(box["label"], 0) + 1
+    if not counts:
+        return None
+    items = []
+    for label, count in sorted(counts.items(), key=lambda item: -item[1])[:4]:
+        if language == "es":
+            one, many = OBJECTS_ES.get(label, (label, label))
+            items.append(one if count == 1 else f"{count} {many}")
+        elif language == "zh":
+            items.append(OBJECTS_ZH.get(label, label) if count == 1 else f"{count}个{OBJECTS_ZH.get(label, label)}")
+        else:
+            article = "an" if label[0] in "aeiou" else "a"
+            items.append(f"{article} {label}" if count == 1 else f"{count} {label}s")
+    if language == "zh":
+        return "、".join(items)
+    joiner = " y " if language == "es" else " and "
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + joiner + items[-1]
+
+
+def best_snapshot(snapshots):
+    """Of the operations one turn ran, the one to report: a success, and for detection the one that saw most."""
+    succeeded = [s for s in snapshots if s["state"] == "succeeded"]
+    if not succeeded:
+        return snapshots[-1]
+    detections = [s for s in succeeded if s["capability"] == DETECT]
+    if detections:
+        return max(detections, key=lambda s: len(boxes_of(s)))
+    return succeeded[-1]

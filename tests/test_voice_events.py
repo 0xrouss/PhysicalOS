@@ -303,5 +303,181 @@ def test_a_clear_command_openclaw_left_undone_runs_the_catalog_call(monkeypatch)
     assert calls == [(None, None), ("catalog", "voice:t:catalog")] and metrics["fallback"] == "openclaw_no_action"
     assert not failed  # the model answered; it is not treated as unavailable
     calls.clear()
-    assert asyncio.run(bridge.choose("Cuéntame un chiste", "es", "u", None, {})).startswith("No pude confirmar")
+    # Not an action and nothing usable from the model: ask again, never «No pude confirmar una acción».
+    assert asyncio.run(bridge.choose("Cuéntame un chiste", "es", "u", None, {})) == (
+        "No te he entendido bien. ¿Qué quieres que haga?")
     assert calls == [(None, None)]
+    calls.clear()
+    # An action OpenClaw left undone, with no catalog call to run: say what failed.
+    assert asyncio.run(bridge.choose("Enciende la luz", "es", "v", None, {})) == (
+        "No pude confirmar una acción del dispositivo: no se ejecutó ninguna operación.")
+
+
+CAMERA = {"device_id": "pinecone-01", "label": "PineaCam", "connection_epoch": 2, "simulated": False, "capabilities": [
+    {"name": "vision.capture.v1", "health": "ready", "input_schema": {"type": "object"}},
+    {"name": "vision.detect.v1", "health": "ready", "input_schema": {"type": "object"}},
+    {"name": "vision.ocr.v1", "health": "ready", "input_schema": {"type": "object"}}]}
+
+
+class FakeBody:
+    """PhysicalOS for one voice turn: missions, operations and their events, with scripted results."""
+
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls, self.events, self.snapshots = [], [], {}
+
+    def accept(self, capability, arguments):
+        operation_id = f"op{len(self.snapshots) + 1}"
+        state, result, error = self.results.pop(0)
+        self.snapshots[operation_id] = {
+            "operation_id": operation_id, "capability": capability, "device_id": CAMERA["device_id"],
+            "arguments": arguments, "state": state, "result": result and {"result": result}, "error": error,
+            "created_at": "2026-12-05T10:00:00+00:00", "finished_at": "2026-12-05T10:00:01+00:00"}
+        self.events.append({"type": "operation.accepted", "operation_id": operation_id})
+        return operation_id
+
+    async def call(self, name, **arguments):
+        self.calls.append((name, arguments.get("action") or arguments.get("operation_id") or arguments.get("mission_id")))
+        if name == "physical_list":
+            return {"devices": [CAMERA]}
+        if arguments.get("action") == "mission.create":
+            return {"mission_id": "m1", "next_event_id": len(self.events)}
+        if arguments.get("action") == "mission.cancel":
+            return {}
+        if arguments.get("action") == "capability.invoke":
+            operation_id = self.accept(arguments["capability"], arguments["arguments"])
+            return {"operation_id": operation_id, "state": "accepted"}
+        if "operation_id" in arguments:
+            return {"snapshot": self.snapshots[arguments["operation_id"]], "next_event_id": 1}
+        cursor = arguments["after_event_id"]
+        return {"events": self.events[cursor:], "next_event_id": len(self.events)}
+
+
+class FakeGateway:
+    def __init__(self, act=None, reply=""):
+        self.act, self.reply, self.prompts, self.canceled = act, reply, [], False
+
+    async def turn(self, prompt, metrics, on_text=None):
+        self.prompts.append(prompt)
+        try:
+            if self.act:
+                await self.act()
+            return self.reply
+        except asyncio.CancelledError:
+            self.canceled = True
+            raise
+
+
+def voice_bridge(monkeypatch, body, gateway):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent
+    from adapters.voice.__main__ import Bridge
+
+    async def reachable():
+        return True
+
+    monkeypatch.setattr(agent, "model_reachable", reachable)
+    args = SimpleNamespace(profile="physical", agent="openclaw", fallback="auto", openclaw_timeout=None)
+    bridge = Bridge(args, None, None, warm=gateway)
+    bridge.devices = [CAMERA]
+    monkeypatch.setattr(bridge, "call", body.call)
+    events = []
+
+    async def publish(stage, text, **details):
+        events.append((stage, text))
+
+    return bridge, events, publish
+
+
+@pytest.mark.parametrize("text, language, model, expected", [
+    ("¡Muchas gracias!", "es", "¡De nada! Aquí estoy si necesitas algo más.", "¡De nada! Aquí estoy si necesitas algo más."),
+    ("¿Me escuchas ahora mismo?", "es", "Sí, te oigo. ¿Qué quieres que haga?", "Sí, te oigo. ¿Qué quieres que haga?"),
+    ("Hello there!", "en", "NO_REPLY", "Hi! What would you like me to do?"),
+    ("你好", "zh", "你好！我能帮你做什么？", "你好！我能帮你做什么？"),
+    ("¿Qué es PhysicalOS?", "es", "PhysicalOS conecta cámaras y brazos con agentes de IA.",
+     "PhysicalOS conecta cámaras y brazos con agentes de IA."),
+])
+def test_small_talk_gets_a_short_answer_without_a_mission(monkeypatch, text, language, model, expected):
+    body, gateway = FakeBody([]), FakeGateway(reply=model)
+    bridge, events, publish = voice_bridge(monkeypatch, body, gateway)
+    assert asyncio.run(bridge.choose(text, language, "t", publish, {})) == expected
+    assert events == [("decision", "conversation")]
+    assert not any(action == "mission.create" for _, action in body.calls)
+    prompt, = gateway.prompts
+    assert "Do not call any tool" in prompt and {"es": "Spanish", "en": "English", "zh": "Chinese"}[language] in prompt
+
+
+def test_capabilities_question_summarizes_the_live_inventory(monkeypatch):
+    reply = "Tengo una cámara PineaCam: puedo hacer fotos, detectar objetos y leer texto."
+    body, gateway = FakeBody([]), FakeGateway(reply=reply)
+    bridge, events, publish = voice_bridge(monkeypatch, body, gateway)
+    for question in ("¿Qué puedes hacer ahora mismo?", "What can you do?", "你能做什么？"):
+        assert asyncio.run(bridge.choose(question, "es", "t", publish, {})) == reply
+    assert "vision.ocr.v1" in gateway.prompts[0] and "two or three things" in gateway.prompts[0]
+    assert not any(action == "mission.create" for _, action in body.calls)
+
+
+def test_a_real_action_and_a_failed_one_report_their_result(monkeypatch):
+    body = FakeBody([("succeeded", {"evidence_id": "e1"}, None),
+                     ("failed", None, {"code": "DEVICE_OFFLINE", "message": "Camera did not answer.", "retryable": True})])
+
+    async def act():
+        await body.call("physical_execute", action="capability.invoke", capability="vision.capture.v1",
+                        arguments={"target_view": "front"})
+        await asyncio.sleep(0.05)
+
+    bridge, events, publish = voice_bridge(monkeypatch, body, FakeGateway(act, "Hecho."))
+    assert asyncio.run(bridge.choose("Haz una foto", "es", "t1", publish, {})) == "Foto capturada."
+    assert ("action", "vision.capture.v1") in events
+    assert asyncio.run(bridge.choose("Haz una foto", "es", "t2", publish, {})) == (
+        "No pude hacer fotos: Camera did not answer (DEVICE_OFFLINE).")
+
+
+def test_one_detection_per_question_and_the_spoken_objects_are_the_real_ones(monkeypatch):
+    body = FakeBody([("succeeded", {"boxes": [{"label": "bottle", "score": 0.41}]}, None),
+                     ("succeeded", {"boxes": []}, None)])
+
+    async def act():
+        # MiniCPM5 called the detection twice; the bridge stops it after the first result.
+        await body.call("physical_execute", action="capability.invoke", capability="vision.detect.v1",
+                        arguments={"source": "frame"})
+        await asyncio.sleep(5)
+        await body.call("physical_execute", action="capability.invoke", capability="vision.detect.v1",
+                        arguments={"source": "frame"})
+
+    gateway = FakeGateway(act)
+    bridge, events, publish = voice_bridge(monkeypatch, body, gateway)
+    assert asyncio.run(bridge.choose("¿Qué objetos ves delante de la cámara?", "es", "t", publish, {})) == "Veo una botella."
+    assert gateway.canceled and len(body.snapshots) == 1
+
+    from adapters.voice import agent
+    empty = {"capability": "vision.detect.v1", "state": "succeeded", "result": {"result": {"boxes": []}}}
+    found = {**empty, "result": {"result": {"boxes": [{"label": "person"}, {"label": "person"}, {"label": "cup"}]}}}
+    assert agent.best_snapshot([found, empty]) is found and agent.best_snapshot([empty, found]) is found
+    assert agent.result_reply(found, "es", "physical") == "Veo 2 personas y una taza."
+    assert agent.result_reply(empty, "es", "physical") == "No veo objetos claros."
+    assert agent.result_reply(found, "en", "physical") == "I see 2 persons and a cup."
+
+
+def test_photo_and_detection_in_one_phrase_run_both(monkeypatch):
+    body = FakeBody([("succeeded", {"evidence_id": "e1"}, None),
+                     ("succeeded", {"boxes": [{"label": "bottle", "score": 0.41}]}, None)])
+    gateway = FakeGateway()
+    bridge, events, publish = voice_bridge(monkeypatch, body, gateway)
+    assert asyncio.run(bridge.choose("Haz una foto y dime qué ves", "es", "t", publish, {})) == (
+        "Foto capturada. Veo una botella.")
+    assert [s["capability"] for s in body.snapshots.values()] == ["vision.capture.v1", "vision.detect.v1"]
+    assert not gateway.prompts
+
+
+def test_the_reply_language_follows_the_speaker(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice import agent, audio
+
+    assert agent.text_language("Can you hear me right now?", "es") == "en"
+    assert agent.text_language("¿Me escuchas ahora mismo?", "en") == "es"
+    assert agent.text_language("Haz una foto", "en") == "es"
+    assert agent.text_language("你能听到我吗", "es") == "zh"
+    assert [agent.spoken_language(code) for code in ("es", "gl", "en", "zh", "de")] == ["es", "es", "en", "zh", "en"]
+    assert audio.VOICES["zh"] == "Tingting"
+    assert not agent.small_talk("Hola, haz una foto") and agent.small_talk("¡Hola!")

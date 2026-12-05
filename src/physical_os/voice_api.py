@@ -70,7 +70,7 @@ class VoiceEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
     turn_id: UUID
     type: Literal["voice.transcription", "voice.decision", "voice.action", "voice.response"]
-    language: Literal["es", "en"]
+    language: Literal["es", "en", "zh"]
     text: str = Field(min_length=1, max_length=700)
     details: dict[str, JsonValue] = Field(default_factory=dict)
 

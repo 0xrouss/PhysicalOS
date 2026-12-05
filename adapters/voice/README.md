@@ -20,7 +20,7 @@ uv run python -m adapters.voice --token-dir "$SIM_DIR" --agent offline --text 'W
 uv run python -m adapters.voice --token-dir "$SIM_DIR" --agent offline --mic --seconds 4
 ```
 
-Autoriza el micrófono en macOS para la terminal que lanza `ffmpeg`. También puedes usar `--wav archivo.wav`, `--language es|en` para fijar el idioma y `--url` para cambiar el puerto. `--agent offline` usa los comandos fijos de la demo con los proveedores simulados anunciados en MCP. `--mic`, `--wav` y `--text` reproducen la respuesta en el Mac.
+Autoriza el micrófono en macOS para la terminal que lanza `ffmpeg`. También puedes usar `--wav archivo.wav`, `--language es|en|zh` para fijar el idioma (por defecto `auto`: contesta en el idioma de quien habla, con la voz de `say` de ese idioma) y `--url` para cambiar el puerto. `--agent offline` usa los comandos fijos de la demo con los proveedores simulados anunciados en MCP. `--mic`, `--wav` y `--text` reproducen la respuesta en el Mac.
 
 ### OpenClaw con ModelBest
 
@@ -140,8 +140,8 @@ El puente mantiene la sesión MCP en una tarea propia. Si PhysicalOS se reinicia
 La caja *Talk to the body* del panel Voice manda texto (Enter) o una grabación del micro (mantener pulsado, o pulsar para empezar y otra vez para enviar) a `POST /api/operator/voice-input`, con el token de operador. El servidor sólo la encola; este puente la recoge con `GET /api/operator/voice-input/next` y la ejecuta con el mismo `Bridge.turn` que una frase del Stick: el audio del navegador (WebM/Opus o MP4/AAC) pasa por `ffmpeg` al PCM de 16 kHz del Stick y por el mismo Whisper, y luego OpenClaw o su plan B. Los eventos llevan `details.origin` (`stick`, `console` o `mac`) y la consola lo muestra junto a «Heard» o «Typed». La respuesta suena en el Mac con `say`; el Stick sólo reproduce la respuesta a su propio botón. *Sound off* la silencia. Los turnos del Stick y de la consola van de uno en uno.
 
 ```sh
-uv run --env-file .env python -m adapters.voice --console --openclaw-warm --language es   # sin Stick
-uv run --env-file .env python -m adapters.voice --openclaw-warm --language es --usb "$PORT"  # Stick y consola
+uv run --env-file .env python -m adapters.voice --console --openclaw-warm   # sin Stick
+uv run --env-file .env python -m adapters.voice --openclaw-warm --usb "$PORT"  # Stick y consola
 ```
 
 Si ningún puente escucha, el servidor responde `503 VOICE_BRIDGE_OFFLINE` y la consola lo indica, en lugar de ejecutar la orden más tarde. Una orden que nadie recoge en 20 s se descarta. `physical-os demo` arranca su propio Gateway de OpenClaw (puerto libre, estado en `~/.cache/physicalos-openclaw-console-gateway`, log en `discovery/.state/console-gateway.log`) y este puente con `--console --openclaw-warm`. Un Gateway arrancado antes de la demo conoce un token MCP viejo, porque cambia en cada arranque; por eso la demo no lo reutiliza. Si el Gateway no arranca en 40 s, el puente usa OpenClaw por turno (`--openclaw-local`), y sin OpenClaw o sin `MODELBEST_API_KEY`, `--agent offline`. La consola acepta órdenes ~7 s después de lanzar la demo. Su log está en `discovery/.state/console-voice.log` y `--no-console-voice` lo desactiva. Con `--openclaw-warm`, el puente hace un turno de calentamiento antes de aceptar órdenes: sin él, el primer turno tardaba ~5 s más. El navegador sólo deja grabar en `localhost` o HTTPS; en otro origen la consola oculta el micro y deja el texto.
@@ -226,3 +226,11 @@ VoxCPM2 entregó el audio de «Simulación: foto capturada» en 863 ms, incluido
 ## Gestos del brazo
 
 El modo sin conexión y las opciones del Gateway caliente incluyen los gestos que el brazo publica en `arm.gesture.v1`, con las frases de su catálogo. «Saluda», «señala la cámara», «coge la pieza» y «déjala en la caja» eligen `wave`, `point_camera`, `pick_front` y `place_box`. Con OpenClaw y MiniCPM5 en el simulador, el modelo tardó 3,4–7,2 s hasta la llamada y el gesto empezó unos 0,4 s después de la orden MCP. [Biblioteca y calibración](../seeed_arm/README.md#gestos-con-nombre)
+
+## Conversación e idioma
+
+Las frases que no piden una acción física no abren misión: saludos, gracias, «¿me oyes?» o preguntas sobre PhysicalOS y OpenClaw reciben una respuesta corta de OpenClaw (sin herramientas) en el idioma de quien habla; «¿qué puedes hacer?» resume el inventario vivo. Sin modelo, el plan B contesta con frases fijas. «No pude confirmar una acción del dispositivo» queda solo para órdenes que no llegaron a ejecutarse, y un fallo del dispositivo dice qué capacidad falló y por qué.
+
+El idioma sale de Whisper (audio) o del propio texto (consola): español, inglés o chino, con las voces `Paulina`, `Samantha` y `Tingting` de `say`. Con `--language es` Whisper queda fijado en español; para contestar en el idioma de cada frase deja el valor por defecto (`auto`).
+
+Una pregunta de detección hace una sola llamada: en cuanto la primera operación termina bien, el puente corta el turno del modelo y resume los objetos que vio («Veo una botella», o «No veo objetos claros»). «Haz una foto y dime qué ves» hace la foto y después la detección, como llamadas directas del catálogo.

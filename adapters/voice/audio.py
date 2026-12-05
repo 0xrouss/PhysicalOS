@@ -80,8 +80,11 @@ def duration(wav):
         return reader.getnframes() / reader.getframerate()
 
 
+VOICES = {"es": "Paulina", "en": "Samantha", "zh": "Tingting"}
+
+
 def synthesize(text, language, directory):
-    voice = {"es": "Paulina", "en": "Samantha"}[language]
+    voice = VOICES.get(language, "Samantha")
     aiff, wav = directory / "reply.aiff", directory / "reply.wav"
     subprocess.run(["say", "-v", voice, "-r", "195", "-o", aiff, "--", text],
                    check=True, capture_output=True, timeout=10)
