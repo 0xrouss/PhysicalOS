@@ -151,6 +151,7 @@ class DescribeArgs(Contract):
     source: Literal["camera", "evidence"] = Field("camera", description="camera takes a new photo; evidence reuses evidence_id")
     evidence_id: Id | None = Field(None, description="Stored photo to look at when source is evidence")
     compare_evidence_id: Id | None = Field(None, description="Earlier photo to compare with, for «¿y ahora qué ha cambiado?»")
+    answer_format: Literal["text", "yes_no"] = "text"
 
     @model_validator(mode="after")
     def evidence_source(self) -> Self:

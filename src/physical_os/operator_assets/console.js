@@ -1486,13 +1486,14 @@
     });
 
     function describeCondition({ predicate, device_id }) {
-        const { type, label, field, threshold } = predicate;
+        const { type, label, field, threshold, question, transition } = predicate;
         const condition = {
             object_appears: `${label} appears`,
             object_disappears: `${label} disappears`,
             count_at_least: `at least ${threshold} ${label || field || 'objects'}`,
             value_above: `${field} > ${threshold}`,
             value_below: `${field} < ${threshold}`,
+            yes_no: `${question} · ${transition === 'no_to_yes' ? 'No → Yes' : 'Yes → No'}`,
         };
         return `${deviceShort(device_id)} · ${condition[type]}`;
     }

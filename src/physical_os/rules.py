@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import Field, JsonValue, ValidationError, model_validator
 
 from .capability_schema import validate_instance
+from .describe import yes_no_answer
 from .models import (
     BUILTIN_CAPABILITIES, CAPTURE, CLEAR, DESCRIBE, DETECT, OCR, CapabilityName, Contract, Id, Invoke, Text,
     validate_command_arguments,
@@ -18,19 +19,28 @@ from .storage import Problem, new_id, utc_now
 
 
 IN_FLIGHT = {"accepted", "running"}
-READ_CAPABILITIES = {DETECT, OCR, "arm.state.v1", "arm.tool_state.v1"}
+READ_CAPABILITIES = {DESCRIBE, DETECT, OCR, "arm.state.v1", "arm.tool_state.v1"}
 VOICES = {"es": "Paulina", "en": "Samantha", "zh": "Tingting"}
 LOG = logging.getLogger(__name__)
 
 
 class Predicate(Contract):
-    type: Literal["object_appears", "object_disappears", "count_at_least", "value_above", "value_below"]
+    type: Literal["object_appears", "object_disappears", "count_at_least", "value_above", "value_below", "yes_no"]
     label: Text | None = None
     field: Id | None = Field(None, description="Result field, with dots for nesting or $ for the result itself. Lists default to boxes or the returned array.")
     threshold: float | None = Field(None, description="Number for value predicates, positive integer for count_at_least")
+    question: Text | None = Field(None, description="Question about the current image for yes_no")
+    transition: Literal["yes_to_no", "no_to_yes"] | None = None
 
     @model_validator(mode="after")
     def check(self):
+        if self.type == "yes_no":
+            if not self.question or not self.question.strip() or any(v is not None for v in (self.label, self.field, self.threshold)):
+                raise ValueError("yes_no requires a question and an optional transition")
+            self.transition = self.transition or "yes_to_no"
+            return self
+        if self.question is not None or self.transition is not None:
+            raise ValueError("question and transition are for yes_no only")
         if self.type.startswith("object_"):
             if not self.label or self.threshold is not None:
                 raise ValueError("object predicates require a label")
@@ -42,6 +52,11 @@ class Predicate(Contract):
         return self
 
     def matches(self, result):
+        if self.type == "yes_no":
+            if not isinstance(result, dict) or result.get("fallback"):
+                return None
+            answer = result.get("answer")
+            return yes_no_answer(answer) if isinstance(answer, str) else None
         field = self.field or ("$" if isinstance(result, list) else "boxes")
         if field != "$":
             for part in field.split("."):
@@ -73,6 +88,15 @@ class Observation(Call):
 
     @model_validator(mode="after")
     def live_frame_by_default(self):
+        if self.predicate.type == "yes_no":
+            if self.capability != DESCRIBE:
+                raise ValueError("yes_no requires vision.describe.v1")
+            arguments = {"source": "camera", "question": self.predicate.question, "answer_format": "yes_no"}
+            if any(arguments.get(key) != value for key, value in self.arguments.items()):
+                raise ValueError("yes_no uses a fresh camera image and predicate.question")
+            self.arguments = arguments
+        elif self.capability == DESCRIBE:
+            raise ValueError("A vision.describe.v1 observation requires a yes_no predicate")
         if self.capability in (DETECT, OCR) and not self.arguments:
             self.arguments = {"source": "frame"}
         return self
@@ -99,6 +123,8 @@ class WhenRequest(Contract):
         if self.action == "create":
             if self.when is None or self.then is None or self.rule_id is not None:
                 raise ValueError("create requires when and then")
+            if self.when.predicate.type == "yes_no":
+                self.every_s = max(3.0, self.every_s)
         elif self.when is not None or self.then is not None:
             raise ValueError("list and cancel only accept a rule_id and an optional idempotency_key")
         return self
@@ -166,12 +192,12 @@ class Rules:
                    WHERE idempotency_key GLOB ? ORDER BY rowid""",
                 (f"{payload['rule_id']}:{payload['trigger_id']}:*",),
             )
-            payload["evidence_id"] = None
+            payload.setdefault("evidence_id", None)
             for op in operations:
                 result = op["result"] or {}
                 inner = result.get("result")
                 evidence = result.get("evidence_id") or (inner.get("evidence_id") if isinstance(inner, dict) else None)
-                if evidence:
+                if evidence and not payload["evidence_id"]:
                     payload["evidence_id"] = evidence
                     break
             payload["issues"] = [
@@ -265,6 +291,8 @@ class Rules:
             (row["mission_id"], f"{rule_id}:*"),
         ):
             self.operations.transition(op, "cancelled")
+        if row["sample_operation_id"] and row["rule_spec"]["when"]["capability"] == DESCRIBE:
+            self.operations.describer.cancel(row["sample_operation_id"])
         for running_rule, task in self.firings.values():
             if running_rule == rule_id:
                 task.cancel()
@@ -307,7 +335,7 @@ class Rules:
                 return
             self.store.db.execute("UPDATE rules SET sample_operation_id=NULL WHERE rule_id=?", (rule_id,))
             if operation["state"] != "succeeded":
-                self.issue(row, "Observation did not complete")
+                self.issue(row, (operation["error"] or {}).get("message", "Observation did not complete"))
                 return
             current = self.registry.device(when.device_id)
             if current["connection_epoch"] != operation["connection_epoch"] or current["status"] != "online":
@@ -322,13 +350,21 @@ class Rules:
             latched = row["latched"]
             if latched is None and not row["issue"]:
                 self.store.event("rule.watching", mission_id=row["mission_id"], rule_id=rule_id)
-            if when.predicate.type == "object_disappears" and not matched and latched:
+            if when.predicate.type == "yes_no" and matched != latched:
+                # Two agreeing readings establish the baseline and every subsequent change.
+                candidate = 1 if matched else -1
+                if row["misses"] != candidate:
+                    self.store.db.execute("UPDATE rules SET misses=? WHERE rule_id=?", (candidate, rule_id))
+                    return
+            elif when.predicate.type == "object_disappears" and not matched and latched:
                 misses = row["misses"] + 1
                 if misses < 2:
                     self.store.db.execute("UPDATE rules SET misses=? WHERE rule_id=?", (misses, rule_id))
                     return
             self.store.db.execute("UPDATE rules SET latched=?,misses=0 WHERE rule_id=?", (matched, rule_id))
-            if when.predicate.type == "object_disappears":
+            if when.predicate.type == "yes_no":
+                triggered = latched is not None and matched != latched and matched == (when.predicate.transition == "no_to_yes")
+            elif when.predicate.type == "object_disappears":
                 triggered = bool(latched) and not matched
             elif when.predicate.type == "object_appears":
                 triggered = latched == 0 and matched
@@ -342,7 +378,8 @@ class Rules:
                 self.store.event("rule.triggered", mission_id=row["mission_id"], device_id=when.device_id,
                                  operation_id=operation["operation_id"], trigger_id=trigger_id,
                                  rule_id=rule_id, when=when.model_dump(exclude_none=True),
-                                 then=[action.model_dump() for action in spec.then])
+                                 then=[action.model_dump() for action in spec.then],
+                                 evidence_id=result.get("evidence_id") if when.predicate.type == "yes_no" else None)
                 return trigger_id
             return
         mission = self.missions.get(row["mission_id"])

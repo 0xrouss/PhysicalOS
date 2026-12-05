@@ -2,15 +2,72 @@
 
 import asyncio
 import json
+from unittest.mock import AsyncMock
+
+import pytest
 
 from physical_os.describe import MiniCPMV, VlmConfig, VlmUnavailable, fallback_answer, language, shrink
 from physical_os.markers import render_view_image
 from physical_os.models import DESCRIBE, DETECT
-from physical_os.storage import CAMERA
+from physical_os.rules import WhenRequest
+from physical_os.storage import CAMERA, utc_now
 from physical_os.verification import load_fixture
 from test_console import Device, run, settings_for
 
 JPEG = render_view_image(load_fixture("three_faces_v1"), "front")
+
+
+@pytest.mark.parametrize(("transition", "baseline", "changed"), [("yes_to_no", "YES", "NO"), ("no_to_yes", "NO", "YES")])
+def test_yes_no_rule_uses_two_valid_readings_and_the_triggering_photo(tmp_path, monkeypatch, transition, baseline, changed):
+    speech = AsyncMock()
+    monkeypatch.setattr("physical_os.rules.say", speech)
+    question = "¿Hay un móvil sobre la mesa?"
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        runtime = app.state.runtime
+        camera = Device(client, settings, "cam-01")
+        await camera.register([{"name": CAMERA, "health": "ready"}])
+        model = runtime.operations.describer.model
+        model.ask = AsyncMock(side_effect=[baseline, baseline, changed, "UNKNOWN", changed, VlmUnavailable("offline"),
+                                          changed, changed])
+        request = WhenRequest(action="create", when={"device_id": camera.id, "capability": DESCRIBE,
+            "predicate": {"type": "yes_no", "question": question, "transition": transition}},
+            then=[{"say": "Ha cambiado la mesa."}], language="es")
+        rule = runtime.rules.execute(request)["rule"]
+        assert rule["every_s"] == 3
+        mission = runtime.missions.get(rule["mission_id"])
+        with runtime.store.transaction():
+            busy = runtime.operations.queue(mission, camera.id, None, CAMERA, {}, "other-capture")
+        runtime.rules.tick()
+        assert not runtime.store.rows("SELECT * FROM operations WHERE capability=?", (DESCRIBE,))
+        with runtime.store.transaction():
+            operation = runtime.operations.get(busy["operation_id"])
+            runtime.operations.transition(operation, "cancelled")
+        for seq in range(1, 9):
+            with runtime.store.transaction():
+                runtime.store.db.execute("UPDATE rules SET due_at=? WHERE rule_id=?", (utc_now(), rule["rule_id"]))
+            runtime.rules.tick()
+            row = runtime.store.one("SELECT sample_operation_id FROM rules")
+            command = await camera.command()
+            assert command["capability"] == CAMERA
+            await upload(client, camera, command, seq)
+            operation = await runtime.operations.describer.wait(row["sample_operation_id"], 1)
+            assert operation["state"] == ("failed" if seq == 6 else "succeeded")
+            runtime.rules.tick()
+            if seq < 8:
+                assert not runtime.rules.alerts()
+        alert, = runtime.rules.alerts()
+        evidence = operation["result"]["result"]["evidence_id"]
+        assert alert["payload"]["evidence_id"] == evidence
+        response = await client.get(f"/api/operator/evidence/{evidence}", headers=operator)
+        assert response.content == JPEG
+        assert all(call.args[0] == question and call.kwargs == {"yes_no": True} for call in model.ask.call_args_list)
+        assert not runtime.store.rows("SELECT * FROM operations WHERE capability=?", (DETECT,))
+        await asyncio.gather(*(task for _, task in runtime.rules.firings.values()))
+        speech.assert_awaited_once_with("Ha cambiado la mesa.", "es")
+
+    run(settings, exercise)
 
 
 class FakeModel(MiniCPMV):

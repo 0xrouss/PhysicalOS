@@ -111,7 +111,7 @@ def _operations(store, limit: int = 80) -> list[dict]:
                   e.evidence_id, e.validation, e.detected_markers, e.width, e.height, e.target_view,
                   e.simulated AS evidence_simulated
            FROM operations o LEFT JOIN evidences e ON e.operation_id=o.operation_id
-           WHERE o.capability != ? AND o.idempotency_key NOT GLOB 'rule_*:observe'
+           WHERE o.capability != ? AND o.idempotency_key NOT GLOB 'rule_*:observe*'
            ORDER BY o.rowid DESC LIMIT ?""", (CLEAR, limit),
     )
     if not rows:
