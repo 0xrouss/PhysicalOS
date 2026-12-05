@@ -1,5 +1,6 @@
 """Validate the macOS inventory when the last USB device is removed."""
 
+from dataclasses import replace
 from pathlib import Path
 
 
@@ -37,3 +38,45 @@ def test_usbs_without_network_and_tty_are_reported_passively(monkeypatch):
         probe = adapters.identify(interface)
         assert not probe.device_id
         assert probe.evidence == {"status": "descriptores USB; sin sondeo activo"}
+
+
+def test_paired_stick_waits_for_the_bridge_and_for_an_open_port(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from discovery import adapters as discovery
+    from discovery.macos import Interface
+
+    lock = tmp_path / "serial.lock"
+    lock.mkdir()
+    monkeypatch.setattr(discovery, "SERIAL_LOCK", lock)
+    adapters = discovery.Adapters({"DISCOVERY_DEVICE_IDS": "stick-01",
+                                   "DISCOVERY_DEVICE_STICK_01_USB_SERIAL": "stick"})
+    interface = Interface("1:stick", "serial", "/dev/cu.usbmodem-test", "303a", "832b",
+                          "StickS3_UiFlow2_", serial="stick")
+    checked = []
+    probed = []
+    monkeypatch.setattr(discovery, "serial_in_use", lambda port: checked.append(port) or True)
+
+    def probe(interface, manifest, device_id):
+        probed.append(interface.name)
+        return discovery.Probe(manifest, {}, device_id)
+
+    monkeypatch.setattr(adapters, "stick_probe", probe)
+    for variant in (replace(interface, serial="unpaired"),
+                    replace(interface, transport="usb", vid="1234", product="StickS3_Variant")):
+        assert adapters.identify(variant).voice_usb
+    result = adapters.identify(interface)
+    assert result.voice_usb and result.retry
+    assert lock.is_dir() and not checked and not probed
+
+    lock.rmdir()
+    assert adapters.identify(replace(interface, serial="unpaired")).voice_usb
+    assert not checked and not probed and not lock.exists()
+
+    result = adapters.identify(interface)
+    assert result.voice_usb and result.retry
+    assert checked == [interface.name] and not probed and not lock.exists()
+
+    monkeypatch.setattr(discovery, "serial_in_use", lambda port: False)
+    result = adapters.identify(interface)
+    assert result.device_id == "stick-01"
+    assert probed == [interface.name] and not lock.exists()

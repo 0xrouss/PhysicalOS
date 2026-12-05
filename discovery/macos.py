@@ -195,6 +195,22 @@ def ssh_banner(interface, peer):
     return match[0].decode() if match else None
 
 
+def serial_in_use(port):
+    """Check both macOS serial device names without opening either one."""
+    dialin = port.replace("/dev/cu.", "/dev/tty.", 1)
+    paths = [port]
+    if dialin != port and Path(dialin).exists():
+        paths.append(dialin)
+    try:
+        result = subprocess.run(
+            ["/usr/sbin/lsof", "-t", "--", *paths], capture_output=True,
+            stdin=subprocess.DEVNULL, timeout=2, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return bool(result.stdout or result.stderr) or result.returncode != 1
+
+
 def serial_banner(port):
     try:
         import serial

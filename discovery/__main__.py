@@ -20,7 +20,7 @@ import urllib.request
 from time import monotonic
 
 from .adapters import Adapters, BUILTIN_ADAPTERS, HERE, ROOT, Probe, read_env
-from .macos import Interface, SERIAL_LOCK, usb_snapshot, virtual_snapshot
+from .macos import Interface, SERIAL_LOCK, serial_in_use, usb_snapshot, virtual_snapshot
 
 
 STATE = HERE / ".state"
@@ -272,6 +272,17 @@ def advance(attachment, adapters, executor, state, active, observe):
             probe = None
             attachment.record_probe_failure(state, {"error": type(error).__name__})
         attachment.future = None
+        if probe is not None and probe.voice_usb:
+            if probe.evidence != attachment.last_evidence:
+                detail = probe.evidence.get("serial") or probe.evidence.get("repl") or ""
+                log(interface.name, "StickS3 → entrada de voz por USB" + (f" ({detail})" if detail else ""))
+                stage(interface, "voice_usb", probe, detail)
+                attachment.last_evidence = probe.evidence
+            if probe.retry:
+                attachment.retry_later()
+            else:
+                attachment.probe = probe
+            return
         if probe is None or probe.retry:
             if probe:
                 attachment.record_probe_failure(state, probe.evidence)
@@ -308,6 +319,11 @@ def advance(attachment, adapters, executor, state, active, observe):
                 attachment.retry_later()
                 return
             attachment.serial_locked = True
+            if serial_in_use(interface.name):
+                log(interface.name, f"{probe.device_id} → puerto ocupado")
+                attachment.stop()
+                attachment.retry_later()
+                return
         attachment.stage = TemporaryDirectory(prefix="deploy-", dir=state)
         argv, env = adapters.launch(interface, probe, Path(attachment.stage.name), replace=attachment.replace)
         attachment.replacing, attachment.replace = attachment.replace, False

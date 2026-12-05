@@ -1,12 +1,15 @@
 """Operator console API: snapshot, manual actions, evidence bytes, discovery stages and the stream."""
 
 import asyncio
+from concurrent.futures import Future
 import json
 from pathlib import Path
+from queue import SimpleQueue
 import secrets
 import socket
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -237,6 +240,54 @@ def test_arm_results_fold_into_joint_state_and_voice_keys_are_attributed(tmp_pat
         caps = {c["name"]: c for c in state["devices"][0]["capabilities"]}
         assert caps["arm.move_joints.v1"]["input_schema"]["required"] == ["delta_rad"]
     run(settings, exercise)
+
+
+def test_voice_stick_and_unknown_usb_report_different_stages(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from discovery import __main__ as daemon
+    from discovery import adapters as discovery
+    from discovery.macos import Interface
+
+    lock = tmp_path / "serial.lock"
+    lock.mkdir()
+    monkeypatch.setattr(discovery, "SERIAL_LOCK", lock)
+    monkeypatch.setattr(daemon, "SERIAL_LOCK", lock)
+
+    def forbidden(*args):
+        pytest.fail("USB descriptor classification must not probe, open or launch a serial device")
+
+    monkeypatch.setattr(discovery, "serial_banner", forbidden)
+    monkeypatch.setattr(discovery, "serial_in_use", forbidden)
+    monkeypatch.setattr(discovery.Adapters, "stick_probe", forbidden)
+    monkeypatch.setattr(discovery.Adapters, "launch", forbidden)
+    reports = SimpleQueue()
+    monkeypatch.setattr(daemon, "REPORTER", SimpleNamespace(queue=reports))
+    adapters = discovery.Adapters({})
+    stick = Interface("1:stick", "serial", "/dev/cu.usbmodem-simulated", "303a", "832b",
+                      "StickS3_UiFlow2_", serial="simulated")
+    other = Interface("2:other", "usb", "usb-simulated", "303a", "832b", "Other ESP32-S3")
+    for interface in (stick, other):
+        attachment = daemon.Attachment(interface, future=Future())
+        attachment.future.set_result(adapters.identify(interface))
+        daemon.advance(attachment, adapters, None, tmp_path, {interface.connection: attachment}, False)
+        assert attachment.process is None
+    unknown, = (tmp_path / "unknown").glob("*.json")
+    assert json.loads(unknown.read_text())["product"] == other.product
+    assert lock.is_dir()
+
+    async def exercise(app, client, operator):
+        while not reports.empty():
+            reply = await client.post("/api/discovery/report", json=reports.get_nowait())
+            assert reply.is_success, reply.text
+        state = (await client.get("/api/operator/state", headers=operator)).json()
+        items = {item["connection"]: item for item in state["discovery"]}
+        voice = items[stick.connection]
+        assert voice["stage"] == "voice_usb" and voice["hardware"] == "StickS3"
+        assert "device_id" not in voice
+        assert items[other.connection]["stage"] == "unknown"
+        assert not state["devices"]
+
+    run(settings_for(tmp_path), exercise)
 
 
 def test_discovery_stages_are_kept_and_journaled_outside_mission_events(tmp_path):

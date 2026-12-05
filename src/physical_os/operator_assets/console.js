@@ -302,7 +302,8 @@
         const now = Date.now();
         const items = (S.discovery || []).filter(item => {
             const age = (now - new Date(item.updated_at).getTime()) / 1000;
-            if (item.stage === 'disconnected') return age < 15;
+            if (item.stage === 'voice_usb') return false;
+            if (item.stage === 'disconnected') return item.history?.at(-2)?.stage !== 'voice_usb' && age < 15;
             if (item.stage === 'capabilities') {
                 // A device already attached when discovery started reports every stage at once: no ceremony.
                 const took = (new Date(item.updated_at) - new Date(item.first_seen_at)) / 1000;
@@ -631,6 +632,8 @@
 
     // ---------- voice ----------
     function renderVoice() {
+        $('#voice-source').textContent = S.discovery?.some(item => item.stage === 'voice_usb')
+            ? 'StickS3 · voice input via USB' : 'StickS3 or console → OpenClaw';
         const fromJournal = (S.voice || []).map(e => ({ id: `j${e.event_id}`, type: e.type, created_at: e.created_at, ...e.payload }));
         const seen = new Set(fromJournal.map(v => `${v.turn_id}|${v.type}|${v.text}`));
         const extra = voiceExtra.filter(v => !seen.has(`${v.turn_id}|${v.type}|${v.text}`)).map(v => ({ id: `v${v.event_id}`, ...v }));
