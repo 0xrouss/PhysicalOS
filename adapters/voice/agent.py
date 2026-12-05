@@ -371,7 +371,7 @@ def open_vocabulary_rule(text):
         return True
     if re.search(r"\b(?:temperatura|grados|humedad|presion|voltaje|temperature|humidity|voltage|lux)\b", words):
         return False
-    if not re.search(r"\b(?:mesa|camera|camara|veas|ves|visible|aparezca|desaparezca|se vea|se ve|"
+    if not re.search(r"\b(?:mesa|camera|camara|vea|veas|ves|veo|hay|haya|visible|aparezca|desaparezca|se vea|se ve|"
                      r"appear|disappear|see|visible|on the table)\b|看见|出现|消失", words):
         return False
     if re.search(r"\b(?:de pie|tumbad[oa]|azul|roja?|rojo|verde|open|closed|standing|blue|red|green)\b", words):
@@ -380,6 +380,16 @@ def open_vocabulary_rule(text):
     for one, many in OBJECTS_ES.values():
         labels.update((one.split(" ", 1)[-1], many))
     return not any(re.search(r"\b" + re.escape(normalized(label)) + r"\b", words) for label in labels)
+
+
+def visual_transition(text):
+    words = normalized(text)
+    if re.search(r"\b(?:coge[nsr]?|coja[ns]?|recoge[nsr]?|quita[ns]?|retir[ae][ns]?|se lleve|desaparezca|"
+                 r"desaparece|deje de verse|no se vea|no aparezca|picks? up|takes? away|removes?|disappears?)\b", words):
+        return "yes_to_no"
+    if re.search(r"\b(?:aparezca|aparece|veas|appears?|see)\b", words):
+        return "no_to_yes"
+    return None
 
 
 def rule_prompt(text, language, devices, key):
@@ -416,7 +426,8 @@ def rule_prompt(text, language, devices, key):
     visual_hint = ""
     if use_describe:
         describe_camera = next((device_id for device_id, calls in providers.items() if DESCRIBE in calls), "camera-id")
-        appearance = bool(re.search(r"\b(?:aparezca|aparece|appear|appears|veas|see)\b", normalized(text)))
+        direction = visual_transition(text)
+        appearance = direction == "no_to_yes"
         phrase = "Cuando aparezca una tarjeta azul sobre la mesa, avísame" if appearance else "Si alguien coge el móvil, avísame"
         sample["when"] = {"device_id": describe_camera, "capability": DESCRIBE, "predicate": {
             "type": "yes_no",
@@ -427,9 +438,11 @@ def rule_prompt(text, language, devices, key):
             sample["then"] = [{"say": "Ha aparecido la tarjeta azul." if appearance else "Han cogido el móvil."}]
         visual_hint = (
             "\nUse vision.describe.v1 with a yes_no predicate for this transcript. "
-            "Write a fresh question about the exact object and colour or state asked for in the transcript. "
-            "Use no_to_yes for appearance and yes_to_no for removal."
+            "Write a fresh question about the exact object and colour or state in the transcript. "
+            "For an object being removed, ask whether it is still present. "
         )
+        if direction:
+            visual_hint += f"Set when.predicate.transition to exactly {direction}."
     example = json.dumps(sample, ensure_ascii=False, separators=(",", ":"))
     instructions = (
         "Translate the operator's conditional request into one rule for physical_os__physical_when. "

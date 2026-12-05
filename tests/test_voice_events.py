@@ -301,6 +301,45 @@ def test_voice_rule_prompt_keeps_the_requested_observation_mode(monkeypatch, phr
     assert when["capability"] == (agent.DESCRIBE if use_describe else agent.DETECT)
 
 
+def test_voice_repairs_reversed_yes_no_transition(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from adapters.voice.__main__ import Bridge
+
+    calls = []
+    bridge = Bridge(SimpleNamespace(profile="simulation", agent="openclaw"), None, None)
+    rule = {
+        "rule_id": "reversed", "when": {"device_id": "cam", "capability": "vision.describe.v1",
+            "predicate": {"type": "yes_no", "question": "¿Hay una botella?", "transition": "no_to_yes"}},
+        "then": [{"say": "Han cogido la botella."}], "every_s": 3, "cooldown_s": 10,
+        "once": True, "language": "es", "expires_in_s": 600,
+    }
+
+    async def inventory():
+        return []
+
+    async def turn(prompt, metrics):
+        assert "exactly yes_to_no" in prompt
+        return "Regla creada."
+
+    async def call(name, **arguments):
+        assert name == "physical_when"
+        calls.append(arguments)
+        if arguments["action"] == "list":
+            return {"receipt": {"rule": rule}}
+        return {"rule": {**rule, "rule_id": "corrected", "when": arguments.get("when", rule["when"])}}
+
+    async def publish(*args, **kwargs):
+        assert kwargs["rule_id"] == "corrected"
+
+    monkeypatch.setattr(bridge, "inventory", inventory)
+    monkeypatch.setattr(bridge, "call", call)
+    bridge.warm = SimpleNamespace(turn=turn)
+    reply = asyncio.run(bridge.choose("Usa MiniCPM-V y avísame si alguien coge la botella.", "es", "t", publish))
+    assert reply.startswith("Regla creada")
+    assert [item["action"] for item in calls] == ["list", "cancel", "create"]
+    assert calls[-1]["when"]["predicate"]["transition"] == "yes_to_no"
+
+
 def test_bridge_reopens_the_mcp_session_after_a_server_restart(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from adapters.voice import agent

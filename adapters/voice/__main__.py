@@ -322,6 +322,15 @@ class Bridge:
                 return agent.localized(language, "No pude configurar esa condición visual y cancelé la regla.",
                                        "I couldn't set up that visual condition, so I cancelled the rule.",
                                        "未能设置该视觉条件，已取消规则。")
+            when = rule["when"]
+            direction = agent.visual_transition(text) if when["capability"] == agent.DESCRIBE else None
+            if direction and when["predicate"]["transition"] != direction:
+                await self.call("physical_when", action="cancel", rule_id=rule["rule_id"], idempotency_key=f"{key}:cancel")
+                options = {field: rule[field] for field in ("then", "every_s", "cooldown_s", "once", "language", "expires_in_s")}
+                corrected = {**when, "predicate": {**when["predicate"], "transition": direction}}
+                replacement = await self.call("physical_when", action="create", when=corrected,
+                                              idempotency_key=f"{key}:correct", **options)
+                rule = replacement["rule"]
             await publish("decision", "physical_when", backend="openclaw", rule_id=rule["rule_id"], arguments=rule)
             if has_alert:
                 return agent.localized(language, "Regla creada. Te avisaré cuando se cumpla.",
