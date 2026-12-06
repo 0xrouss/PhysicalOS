@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="PhysicalOS">
+  <title>PhysicalOS</title>
+  <defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1C1C1F"/><stop offset="1" stop-color="#0E0E10"/></linearGradient></defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <path d="M270.19 385.678 L270.19 653.17 L499.273 786.802 L499.273 519.31 Z" fill="#2FA36F"/>
+  <path d="M524.727 519.31 L524.727 786.802 L753.81 653.17 L753.81 385.678 Z" fill="#1B6B48"/>
+  <path d="M512 229.774 L409.99 289.28 L512 348.786 L614.01 289.28 Z" fill="#5EE6A0"/>
+  <path d="M639.269 304.014 L537.258 363.52 L639.269 423.026 L741.279 363.52 Z" fill="#5EE6A0"/>
+  <path d="M512 378.254 L409.99 437.76 L512 497.266 L614.01 437.76 Z" fill="#5EE6A0"/>
+  <path d="M384.731 304.014 L282.721 363.52 L384.731 423.026 L486.742 363.52 Z" fill="#5EE6A0"/>
+</svg>

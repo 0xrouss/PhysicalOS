@@ -15,7 +15,9 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
 }
 FILES = {"operator.js": "text/javascript", "console.js": "text/javascript", "arm.js": "text/javascript",
-         "console.css": "text/css", "fonts/inter.woff2": "font/woff2", "fonts/jetbrains-mono.woff2": "font/woff2"}
+         "console.css": "text/css", "fonts/inter.woff2": "font/woff2", "fonts/jetbrains-mono.woff2": "font/woff2",
+         "brand/physicalos-logo-dark.svg": "image/svg+xml", "brand/favicon.svg": "image/svg+xml",
+         "brand/favicon.ico": "image/x-icon", "brand/favicon-32.png": "image/png", "brand/favicon-192.png": "image/png"}
 
 
 @router.get("/")
@@ -31,3 +33,5 @@ def _asset(name: str):
 
 for _name in FILES:
     router.add_api_route(f"/{_name}", _asset(_name), methods=["GET"])
+# Browsers ask for /favicon.ico on their own, whatever the page declares.
+router.add_api_route("/favicon.ico", _asset("brand/favicon.ico"), methods=["GET"])

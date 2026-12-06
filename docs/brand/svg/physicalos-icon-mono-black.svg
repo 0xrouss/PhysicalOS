@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 2 28 28" width="512" height="512" role="img" aria-label="PhysicalOS">
+  <title>PhysicalOS</title>
+  <path d="M4.6 10.045 L4.6 22.655 L15.4 28.955 L15.4 16.345 Z" fill="#000000"/>
+  <path d="M16.6 16.345 L16.6 28.955 L27.4 22.655 L27.4 10.045 Z" fill="#000000"/>
+  <path d="M16 2.695 L11.191 5.5 L16 8.305 L20.809 5.5 Z" fill="#000000"/>
+  <path d="M22 6.195 L17.191 9 L22 11.805 L26.809 9 Z" fill="#000000"/>
+  <path d="M16 9.695 L11.191 12.5 L16 15.305 L20.809 12.5 Z" fill="#000000"/>
+  <path d="M10 6.195 L5.191 9 L10 11.805 L14.809 9 Z" fill="#000000"/>
+</svg>

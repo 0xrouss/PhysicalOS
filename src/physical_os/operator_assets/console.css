@@ -4,20 +4,22 @@
 @font-face { font-family: "Inter"; src: url("/fonts/inter.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); font-weight: 100 800; font-display: swap; }
 :root {
-    --ink-0: #0a0a0a;
-    --ink-1: #121212;
-    --ink-2: #191919;
-    --ink-3: #232323;
-    --line: #2f2f2f;
-    --line-soft: #1e1e1e;
-    --line-strong: #444;
-    --text: #f2f2f2;
-    --text-2: #ababab;
-    --text-3: #7c7c7c;
-    /* One accent (mint) for live, done and OpenClaw; red for failure; amber means Simulation and nothing else. */
-    --accent: #6bf0a8;
-    --accent-ink: #04140c;
-    --accent-tint: #12201a;
+    /* PhysicalOS brand (docs/brand): background #141416, text #F5F5F5, cube #5EE6A0 / #2FA36F / #1B6B48. */
+    --ink-0: #141416;
+    --ink-1: #1a1a1d;
+    --ink-2: #202024;
+    --ink-3: #2a2a2f;
+    --line: #34343a;
+    --line-soft: #242428;
+    --line-strong: #4a4a52;
+    --text: #f5f5f5;
+    --text-2: #b0b0b5;
+    --text-3: #85858c;
+    /* One accent (the cube's top face) for live, done and OpenClaw; red for failure; amber means Simulation and nothing else. */
+    --accent: #5ee6a0;
+    --accent-ink: #062014;
+    --accent-tint: #15271e;
+    --brand-left: #2fa36f;
     --online: var(--accent);
     --offline: #ff6f61;
     --sim: #ffc24a;
@@ -59,12 +61,10 @@ body:not(.detail) .tech { display: none !important; }
     background: var(--ink-0);
 }
 .brand { display: flex; align-items: center; gap: .55rem; font-size: 1.4rem; font-weight: 400; letter-spacing: -.01em; white-space: nowrap; }
-.brand svg { width: 1.5rem; height: 1.5rem; fill: none; stroke: var(--accent); stroke-width: 2.2; }
-.brand b { color: var(--accent); font-weight: 700; }
-.brand.big { font-size: 1.6rem; }
+.brand img { display: block; height: 1.85rem; width: auto; }
+.brand.big img { height: 2.9rem; }
 .login .tagline { margin: 1.4rem 0 0; font-size: 2.1rem; line-height: 1.15; letter-spacing: -.02em; font-weight: 700; text-wrap: balance; }
 .login .pitch { margin: 0 0 .8rem; font-size: 1.2rem; line-height: 1.4; }
-.brand.big svg { width: 1.6rem; height: 1.6rem; }
 .profile { font-size: .85rem; font-weight: 650; padding: .2rem .55rem; border-radius: 6px; border: 1px solid currentColor; white-space: nowrap; }
 .profile.simulation { color: var(--sim); }
 .profile.physical { color: var(--online); }
@@ -158,7 +158,7 @@ body:not(.detail) .tech { display: none !important; }
 .stage.on::before { background: var(--online); transform-origin: left; }
 .stage.on .mark::before { content: "✓ "; color: var(--online); }
 .stage.wait { color: var(--text); font-weight: 600; }
-.stage.wait::before { background: var(--ink-3); background-image: linear-gradient(90deg, var(--online), var(--online)); background-size: 40% 100%; background-repeat: no-repeat; animation: sweep 1.1s ease-in-out infinite; }
+.stage.wait::before { background: var(--ink-3); background-image: linear-gradient(90deg, var(--brand-left), var(--online)); background-size: 40% 100%; background-repeat: no-repeat; animation: sweep 1.1s ease-in-out infinite; }
 .stage.now::before { animation: fill .45s ease-out; }
 .stage small { display: block; margin-top: .15rem; overflow: hidden; text-overflow: ellipsis; }
 .attach .caps { display: flex; flex-wrap: wrap; gap: .4rem; grid-column: 2; align-items: center; }
