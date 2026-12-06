@@ -140,7 +140,8 @@ class Bridge:
             devices = self.devices
             if resolved and not any(d["device_id"] == resolved["device_id"] for d in devices):
                 devices = await self.inventory()
-            prompt = agent.warm_prompt(text, language, devices, turn_id, mission_id, history, resolved)
+            prompt = agent.warm_prompt(text, language, devices, turn_id, mission_id, history, resolved,
+                                       self.args.profile)
             running = asyncio.create_task(self.warm.turn(prompt, metrics))
         else:
             if resolved:
@@ -229,6 +230,8 @@ class Bridge:
             return agent.localized(language, "He cerrado la vista en directo.", "I closed the live view.", "已关闭实时画面。")
         if not discovery and (action := agent.rule_intent(text)):
             return await self.rule_turn(text, language, turn_id, publish, metrics, action)
+        if backend == "openclaw" and not discovery and agent.camera_shortcut(text):
+            return await self.decide(text, language, turn_id, publish, metrics, backend="catalog")
         fallback = self.fallback_backend() if backend == "openclaw" else None
         if fallback and (getattr(self, "gateway_down", False) or not await agent.model_reachable()):
             # Without the model provider (no Internet at the venue) a turn would hang until the timeout.
@@ -306,7 +309,7 @@ class Bridge:
 
         reply = None
         if self.args.agent == "openclaw":
-            prompt = agent.rule_prompt(text, language, await self.inventory(), key)
+            prompt = agent.rule_prompt(text, language, await self.inventory(), key, self.args.profile)
             try:
                 if self.warm:
                     reply = await asyncio.wait_for(self.warm.turn(prompt, metrics if metrics is not None else {}),
@@ -365,7 +368,7 @@ class Bridge:
             await publish("decision", "conversation", backend=backend)
             if backend == "openclaw" and self.warm:
                 reply = await asyncio.wait_for(
-                    self.warm.turn(agent.chat_prompt(text, language, self.devices, history), metrics, on_text),
+                    self.warm.turn(agent.chat_prompt(text, language, history), metrics, on_text),
                     self.openclaw_timeout())
                 if reply := agent.usable_reply(reply):
                     return reply
@@ -433,9 +436,12 @@ class Bridge:
                                     mission_id=mission["mission_id"], reason="Voice turn ended")
 
         if backend != "openclaw":
-            devices = await self.inventory()
-            choice = resolved or (await agent.llm_choice(text, devices) if backend == "llm" and not agent.wants_live(text)
-                                  else agent.offline_choice(text, devices))
+            if not resolved and backend == "llm" and not agent.wants_live(text):
+                choice = await agent.llm_choice(text, self.inventory)
+                devices = await self.inventory(capability=choice["capability"]) if choice and choice.get("capability") else []
+            else:
+                devices = await self.inventory()
+                choice = resolved or agent.offline_choice(text, devices)
             if not choice or not choice.get("capability"):
                 await publish("decision", "No device action", backend=backend)
                 return agent.localized(
@@ -486,9 +492,9 @@ class Bridge:
     def openclaw_timeout(self):
         return getattr(self.args, "openclaw_timeout", None) or (15 if self.warm else 35)
 
-    async def inventory(self):
+    async def inventory(self, **filters):
         return [
-            device for device in (await self.call("physical_list", online_only=True))["devices"]
+            device for device in (await self.call("physical_list", online_only=True, **filters))["devices"]
             if device["simulated"] == (self.args.profile == "simulation")
         ]
 

@@ -148,7 +148,7 @@ def test_openclaw_failures_fall_back_to_the_local_agent(monkeypatch):
     monkeypatch.setattr(agent, "model_reachable", model_reachable)
     monkeypatch.setattr(agent, "model_failed", lambda: None)
     metrics = {}
-    reply = asyncio.run(bridge.choose("Haz una foto", "es", "t1", None, metrics))
+    reply = asyncio.run(bridge.choose("Haz una foto ahora", "es", "t1", None, metrics))
     assert reply == "Modo local. Simulación: Foto capturada."
     assert calls == [(None, None), ("offline", "voice:t1:fallback")]
     assert metrics["fallback"] == "ToolError"
@@ -157,20 +157,34 @@ def test_openclaw_failures_fall_back_to_the_local_agent(monkeypatch):
     calls.clear()
     failure[0] = agent.PhysicalError("MISSION_BUSY")
     with pytest.raises(agent.PhysicalError):
-        asyncio.run(bridge.choose("Haz una foto", "es", "t2", None, {}))
+        asyncio.run(bridge.choose("Haz una foto ahora", "es", "t2", None, {}))
     assert calls == [(None, None)]
 
     # Without the model provider the turn skips OpenClaw instead of waiting for a timeout.
     calls.clear()
     reachable[0] = False
-    assert asyncio.run(bridge.choose("Haz una foto", "es", "t3", None, {})).startswith("Modo local.")
+    assert asyncio.run(bridge.choose("Haz una foto ahora", "es", "t3", None, {})).startswith("Modo local.")
     assert calls == [("offline", "voice:t3:fallback")]
 
     args.fallback = "none"
     reachable[0] = True
     failure[0] = agent.ToolError("down")
     with pytest.raises(agent.ToolError):
-        asyncio.run(bridge.choose("Haz una foto", "es", "t4", None, {}))
+        asyncio.run(bridge.choose("Haz una foto ahora", "es", "t4", None, {}))
+
+
+def test_provider_probe_respects_openclaw_primary_and_fallbacks(monkeypatch, tmp_path):
+    from adapters.voice import agent
+
+    path = tmp_path / "openclaw.json"
+    monkeypatch.setenv("OPENCLAW_CONFIG_PATH", str(path))
+    config = {"agents": {"defaults": {"model": "modelbest/MiniCPM5"}},
+              "models": {"providers": {"modelbest": {"baseUrl": "https://example.org:8443/v1"}}}}
+    path.write_text(json.dumps(config))
+    assert agent.provider_endpoint() == ("example.org", 8443)
+    config["agents"]["defaults"]["model"] = {"primary": "openai/gpt-6-luna", "fallbacks": ["modelbest/MiniCPM5"]}
+    path.write_text(json.dumps(config))
+    assert agent.provider_endpoint() is None
 
 
 def test_spoken_inventory_skips_technical_capability_names(monkeypatch):
@@ -397,11 +411,10 @@ def test_voice_reaches_declared_arm_functions_and_stops_without_a_model(monkeypa
     assert agent.offline_choice("Cierra la pinza", [arm])["arguments"] == {"action": "close"}
     assert choice("Vuelve a la posición inicial") == "arm.home.v1"
     assert agent.offline_choice("Sube el brazo", [arm])["arguments"] == {"direction": "up", "cm": 1}
-    declared = {option["capability"] for option in agent.declared_options([arm])}
-    assert "arm.wrist_rotate.v1" in declared and "arm.record.v1" not in declared
     prompt = agent.warm_prompt("Cierra la pinza", "es", [arm], "t", "mission_1")
-    assert '"close the gripper (cierra la pinza)"' in prompt and "never answer NO_REPLY" in prompt
+    assert '"capability":"arm.gripper.v1"' in prompt and "never answer NO_REPLY" in prompt
     assert '"arguments":{"action":"close"},"connection_epoch":3' in prompt
+    assert "arm.wrist_rotate.v1" not in prompt and "arm.record.v1" not in prompt
 
 
 def test_a_clear_command_openclaw_left_undone_runs_the_catalog_call(monkeypatch):
@@ -567,7 +580,7 @@ def test_capabilities_question_summarizes_the_live_inventory(monkeypatch, questi
     bridge.memory.add("Haz una foto", "No pude capturar la foto.", [])
 
     async def turn(prompt, metrics, on_text=None):
-        assert "physical_os__physical_list" in prompt and '{"online_only":true}' in prompt
+        assert "physical_os__physical_list" in prompt and '{"online_only":true,"detail":"summary"}' in prompt
         assert "two short spoken sentences" in prompt and "No pude capturar" not in prompt
         assert {"es": "Spanish", "en": "English", "zh": "Chinese"}[language] in prompt
         inventory = await body.call("physical_list", online_only=True)
@@ -645,6 +658,86 @@ def test_photo_and_detection_in_one_phrase_run_both(monkeypatch):
         "Foto capturada. Veo una botella.")
     assert [s["capability"] for s in body.snapshots.values()] == ["vision.capture.v1", "vision.detect.v1"]
     assert not gateway.prompts
+
+
+@pytest.mark.parametrize(("transcript", "capability", "result", "reply"), [
+    ("Haz una foto", "vision.capture.v1", {"evidence_id": "e1"}, "Foto capturada."),
+    ("¿Qué ves?", "vision.describe.v1", {"answer": "Veo una botella."}, "Veo una botella."),
+])
+def test_clear_camera_requests_execute_once_without_openclaw(monkeypatch, transcript, capability, result, reply):
+    from adapters.voice import agent
+
+    body, gateway = FakeBody([("succeeded", result, None)]), FakeGateway()
+    bridge, _, publish = voice_bridge(monkeypatch, body, gateway)
+    camera = {**CAMERA, "capabilities": [*CAMERA["capabilities"], {"name": agent.DESCRIBE, "health": "ready"}]}
+
+    async def inventory():
+        return [camera]
+
+    monkeypatch.setattr(bridge, "inventory", inventory)
+    assert asyncio.run(bridge.choose(transcript, "es", "t", publish, {})) == reply
+    assert [s["capability"] for s in body.snapshots.values()] == [capability]
+    assert not gateway.prompts
+    assert not agent.camera_shortcut("¿Puedes hacer una foto lateral con la otra cámara?")
+
+
+def test_initial_openclaw_prompts_do_not_scale_with_the_device_catalog():
+    from adapters.voice import agent
+
+    other = {"device_id": "sensor", "connection_epoch": 3, "capabilities": [{
+        "name": "env.temperature.v1", "health": "ready", "declared_by_device": True,
+        "properties": {"description": "A device-specific description"},
+        "input_schema": {"type": "object"}, "output_schema": {"type": "number"},
+    }]}
+    for transcript in ("Haz una foto", "¿Qué temperatura hace?"):
+        prompts = {agent.warm_prompt(transcript, "es", [CAMERA, *[other] * count], "t", "m")
+                   for count in (0, 2, 5)}
+        prompt, = prompts
+        assert "A device-specific description" not in prompt and "env.temperature.v1" not in prompt
+    prompts = {agent.rule_prompt("Si alguien coge la botella, avísame", "es", [CAMERA, *[other] * count], "k")
+               for count in (0, 2, 5)}
+    rule, = prompts
+    assert "object_disappears" in rule and "env.temperature.v1" not in rule
+
+
+def test_direct_llm_reads_a_declared_contract_only_when_it_asks(monkeypatch):
+    import httpx
+    from adapters.voice import agent
+
+    requests = []
+    lookups = []
+    schema = {"type": "object", "properties": {"rgb": {"type": "array"}}}
+    simulated_replies = iter([
+        {"lookup": {"capability": "light.color.v1"}},
+        {"capability": "light.color.v1", "arguments": {"rgb": [255, 0, 0]}},
+    ])
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(next(simulated_replies))}}]})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(agent.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setenv("VOICE_LLM_BASE_URL", "http://127.0.0.1:1234/v1")
+    monkeypatch.setenv("VOICE_LLM_MODEL", "test")
+
+    async def inventory(**filters):
+        lookups.append(filters)
+        return [{"device_id": "node", "label": "Light", "capabilities": [{
+            "name": "light.color.v1", "health": "ready", "input_schema": schema,
+        }]}]
+
+    transcript = "Enciende la luz en rojo"
+    assert asyncio.run(agent.llm_choice(transcript, inventory)) == {
+        "capability": "light.color.v1", "arguments": {"rgb": [255, 0, 0]},
+    }
+    first, second = requests
+    assert json.loads(first["messages"][1]["content"]) == {"transcript": transcript}
+    assert "light.color.v1" not in json.dumps(first)
+    assert first["response_format"] == second["response_format"]
+    assert lookups == [{"device_id": None, "capability": "light.color.v1", "detail": "full"}]
+    assert json.loads(second["messages"][1]["content"])["lookup_result"][0]["capabilities"][0]["input_schema"] == schema
 
 
 def test_the_reply_language_follows_the_speaker(monkeypatch):
