@@ -111,12 +111,38 @@
     });
 
     // ---------- body map ----------
+    // Each device is drawn as the model PhysicalOS mapped it to; the scan builds it when its card appears.
     function card(device) {
-        const node = el('article', { class: 'node enter' },
+        const canvas = el('canvas', { class: 'model', 'aria-hidden': 'true' });
+        const node = el('article', { class: 'node enter' }, canvas, el('div', { class: 'info' },
             el('div', { class: 'node-head' }, el('span', { class: 'dot' }), el('span', { class: 'kind' }), el('span', { class: 'tag' }), el('span', { class: 'since' })),
-            el('div', { class: 'name' }), el('div', { class: 'meta' }), el('div', { class: 'stages' }), el('div', { class: 'acts' }));
+            el('div', { class: 'name' }), el('div', { class: 'meta' }), el('div', { class: 'stages' }), el('div', { class: 'acts' })));
         setTimeout(() => node.classList.remove('enter'), 1200);
-        return { node, born: performance.now() };
+        const model = window.Models.modelFor(device);
+        return { node, born: performance.now(), view: new window.Models.View(canvas, model, { scan: true, joints: jointsOf(device) }), model };
+    }
+    function jointsOf(device) {
+        const arm = M?.arms?.[device.id];
+        if (!arm?.joints?.length) return null;
+        return arm.joints.slice().sort((a, b) => String(a.joint_id).localeCompare(String(b.joint_id), undefined, { numeric: true })).map(j => j.position_rad);
+    }
+    // Hardware PhysicalOS can drive that is not plugged in: shown dim, without actions.
+    const shelfViews = new Map();
+    function renderShelf(m) {
+        const shelf = $('#shelf');
+        if (!shelf) return;
+        const present = m.devices.map(d => `${d.raw?.adapter_kind || ''} ${d.hardware} ${d.name} ${d.id}`).join(' | ');
+        const missing = window.Models.CATALOG.filter(item => !item.match.test(present));
+        const sig = missing.map(item => item.name).join();
+        if (shelf.dataset.sig === sig) return;
+        shelf.dataset.sig = sig;
+        shelfViews.forEach(v => v.destroy()); shelfViews.clear();
+        shelf.replaceChildren(el('div', { class: 'shelf-k', text: 'Plug in to add' }), ...missing.map(item => {
+            const canvas = el('canvas', { class: 'model', 'aria-hidden': 'true' });
+            shelfViews.set(item.name, new window.Models.View(canvas, item.model, { dim: true }));
+            return el('div', { class: 'ghost' }, canvas, el('div', {}, el('b', { text: item.name }), el('span', { text: `${item.note} · not connected` })));
+        }));
+        shelf.hidden = !missing.length;
     }
     function renderMap(m) {
         const cols = [$('#col-l'), $('#col-r')];
@@ -129,6 +155,8 @@
             const col = wide ? cols[i % 2] : cols[0];
             if (entry.node.parentNode !== col || [...col.children].indexOf(entry.node) !== Math.floor(wide ? i / 2 : i)) col.append(entry.node);
             const { node } = entry;
+            if (entry.model === 'arm') { const joints = jointsOf(device); if (joints) entry.view.setJoints(joints); }
+            if (device.fresh && !entry.scanned) { entry.scanned = true; if (performance.now() - entry.born > 2500) entry.view.scan(); }
             node.classList.toggle('fresh', !!device.fresh);
             node.classList.toggle('offline', !device.online);
             node.querySelector('.kind').textContent = device.kind;
@@ -158,7 +186,8 @@
                 }) : [el('span', { class: 'act-note', text: device.kind === 'Microphone' ? 'Voice input for OpenClaw' : 'No direct actions' })]));
             }
         });
-        for (const [id, entry] of cards) if (!seen.has(id)) { entry.node.remove(); cards.delete(id); }
+        for (const [id, entry] of cards) if (!seen.has(id)) { entry.node.remove(); entry.view.destroy(); cards.delete(id); }
+        renderShelf(m);
         $('#map-empty').hidden = m.devices.length > 0;
         requestAnimationFrame(() => wires(m));
     }
