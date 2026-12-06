@@ -155,7 +155,10 @@ def validation_message(error, action=None):
 def build_mcp(runtime):
     reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     tools = {
-        "physical_list": Tool(name="physical_list", description="List devices, capability health, declared schemas and busy resources.",
+        "physical_list": Tool(name="physical_list", description=(
+            "List devices, capability health and busy resources. Use detail=summary to omit schemas and device metadata. "
+            "Filter by device_id or capability. Use detail=full (default) to read a selected device's capability schemas."
+        ),
                               input_schema=ListInput.model_json_schema(), annotations=reads),
         "physical_execute": Tool(
             name="physical_execute",

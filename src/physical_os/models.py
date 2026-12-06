@@ -192,8 +192,10 @@ class ClearArgs(Contract):
 
 
 class ListInput(Contract):
+    device_id: Id | None = None
     capability: CapabilityName | None = None
     online_only: bool = True
+    detail: Literal["full", "summary"] = "full"
 
 
 class StatusInput(Contract):

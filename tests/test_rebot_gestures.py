@@ -122,7 +122,8 @@ def test_voice_phrases_pick_the_gesture(gestures, monkeypatch):
         choice = agent.offline_choice(text, [device])
         assert choice == {"capability": gestures.GESTURE, "device_id": "rebot-arm-01", "arguments": {"name": name}}, text
     prompt = agent.warm_prompt("saluda", "es", [device], "turn-1", "mission-1")
-    assert '"arguments":{"name":"wave"}' in prompt and "gesture wave (saluda" in prompt
+    assert '"arguments":{"name":"wave"}' in prompt and '"capability":"arm.gesture.v1"' in prompt
+    assert '"name":"nod"' not in prompt
 
 
 def test_hardware_gesture_streams_all_axes_and_disables_after(gestures, monkeypatch):

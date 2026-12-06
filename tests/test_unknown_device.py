@@ -300,4 +300,5 @@ def test_voice_speaks_values_of_declared_capabilities():
     device = {"device_id": "an2", "connection_epoch": 1, "label": "AN-2", "capabilities": [
         {**protocol.contract(capability), "declared_by_device": True} for capability in spec["capabilities"]]}
     prompt = agent.warm_prompt("Enciende la luz en rojo", "es", [device], "turn", "mission")
-    assert "light.color.v1" in prompt and "Set the RGB light ring color." in prompt
+    assert "physical_os__physical_list" in prompt and "detail=full" in prompt
+    assert "Set the RGB light ring color." not in prompt

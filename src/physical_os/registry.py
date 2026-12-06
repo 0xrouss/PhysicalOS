@@ -174,6 +174,8 @@ class Registry:
         self.expire()
         visible = []
         for device in self.store.rows("SELECT * FROM devices ORDER BY device_id"):
+            if request.device_id is not None and device["device_id"] != request.device_id:
+                continue
             if device["simulated"] and self.settings.profile == "physical":
                 continue
             if request.online_only and device["status"] != "online":
@@ -201,6 +203,16 @@ class Registry:
                                             "MiniCPM-V from a new photo: «¿qué ves?», «¿qué tengo en la mano?», «¿qué ha cambiado?»."},
                              "input_schema": COMMAND_ARGUMENTS[DESCRIBE].json_schema(),
                              "output_schema": DescribeResult.model_json_schema()})
+            if request.detail == "summary":
+                device = {field: device[field] for field in
+                          ("device_id", "label", "simulated", "status", "connection_epoch")}
+                caps = [
+                    {"name": cap["name"], "health": cap["health"], "properties": {
+                        field: value for field, value in (cap.get("properties") or {}).items()
+                        if field in {"description", "effect", "read_only"}
+                    }}
+                    for cap in caps
+                ]
             device.update(schema_version=1, capabilities=caps,
                           busy_resources=sorted(self.busy(device["device_id"], device["connection_epoch"])))
             visible.append(device)

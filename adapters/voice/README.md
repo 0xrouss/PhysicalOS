@@ -39,13 +39,15 @@ uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --opencla
 
 El perfil aísla el estado de la demo y carga un prompt dedicado al equipo. OpenClaw consulta el inventario real y decide e invoca la capacidad MCP. El puente comprueba el estado devuelto por PhysicalOS antes de anunciar el resultado. `--reply-wav` guarda la voz sintetizada en silencio. Omítelo para reproducirla en el Mac.
 
+Para usar GPT-6 Luna como principal y MiniCPM5 como reserva, inicia sesión en OpenClaw con la suscripción de ChatGPT y usa `{"primary":"openai/gpt-6-luna","fallbacks":["modelbest/MiniCPM5-15B-A2.5B"]}` en `agents.defaults.model` de tu copia del perfil. Ambos usan el prompt compacto. OpenClaw se encarga del cambio de proveedor.
+
 El perfil sube `maxTokens` a 2048: con 1024, MiniCPM5 a veces gastaba la salida en razonamiento y el turno terminaba sin respuesta. Apagar el razonamiento empeora la voz: el modelo dejó de llamar a la herramienta en inventario, foto y «¿qué ves?». Las intenciones del prompt caliente llevan frases de ejemplo; sin ellas «¿qué ves?» hacía una foto en lugar de `vision.detect.v1`. Ensayo de la madrugada del 5 de diciembre, dos rondas de las cinco órdenes del guion con el Gateway caliente: 10 de 10 acciones correctas, acuse a los 0,65–0,69 s y respuesta útil a los 5,5–11,8 s. ModelBest respondió más lento que en la primera medición.
 
 ### Cualquier capacidad declarada
 
-El prompt caliente ofrece las llamadas de ejemplo (foto, escena, mover, abrir y cerrar la pinza, posición inicial, posición de la herramienta, STOP), cada gesto de `arm.gesture.v1` con sus frases y el resto de capacidades que declaran los dispositivos con su descripción y `input_schema`. Quedan fuera `arm.record.v1`, `arm.replay.v1`, `arm.gesture_calibrate.v1` y los movimientos a destinos absolutos. Cuando la frase coincide con el catálogo, el prompt lo indica y OpenClaw sigue decidiendo la llamada. Sin esa pista, MiniCPM5 abrió la pinza al oír «cierra la pinza» y no actuó ante «vuelve a la posición inicial».
+El prompt inicial de OpenClaw se mantiene del mismo tamaño al conectar más dispositivos. El puente consulta el catálogo por MCP y, cuando reconoce un gesto u otra orden, puede pasar una sola llamada resuelta con sus argumentos y época de conexión. Para una capacidad que el puente no reconoce, OpenClaw empieza con `physical_list(detail="summary")` y consulta el contrato del proveedor con `physical_list(device_id=..., detail="full")` si lo necesita. También puede filtrar por capacidad. Las consultas explícitas de inventario muestran el hardware disponible en ese momento. Las operaciones de grabación, reproducción, calibración y movimiento absoluto del brazo quedan fuera del catálogo de voz.
 
-MiniCPM5 respondía con `NO_REPLY` a algunas órdenes cortas. Si OpenClaw termina sin actuar ante una orden clara que coincide con el catálogo, el puente ejecuta la llamada y registra `backend: catalog` y `details.fallback: openclaw_no_action`. Preguntas como «¿qué hardware tengo?» o «¿qué funciones tiene la cámara?» piden a OpenClaw una consulta nueva a `physical_list`. Si el modelo omite la consulta o la respuesta, el puente lee el inventario y responde directamente. «Para» y «para el brazo» ejecutan `arm.stop.v1` directamente.
+«Haz una foto» y «¿qué ves?» se resuelven en el puente contra el inventario actual. «¿Qué ves?» llama a `vision.describe.v1`, que usa MiniCPM-V para describir la imagen. Si OpenClaw termina sin actuar ante otra orden clara que coincide con el catálogo, el puente ejecuta la llamada y registra `backend: catalog` y `details.fallback: openclaw_no_action`. Si el modelo omite una consulta de inventario o su respuesta, el puente consulta y responde directamente. «Para» cancela la vigilancia y pide al brazo que pare si está disponible.
 
 Ensayo del 5 de diciembre con el brazo DM simulado y el Gateway caliente. Las 16 órdenes ejecutaron la capacidad y los argumentos correctos, con la respuesta lista en 0,8–8,2 s:
 
@@ -91,7 +93,7 @@ uv run --env-file .env python -m adapters.voice --token-dir "$SIM_DIR" --opencla
   --reply-wav /tmp/physicalos-respuestas
 ```
 
-El puente conserva una conexión ACP con OpenClaw y refresca el inventario MCP cada diez segundos. El modelo recibe las opciones de cámara, escena, movimiento relativo y pinza con los IDs y épocas de conexión válidos. OpenClaw decide y llama a MCP. Se oye «Vale, un momento» mientras se ejecuta el turno. El inventario empieza a sintetizarse en cuanto llega una frase del stream de OpenClaw. Para una acción, se sintetiza el resultado en cuanto MCP lo confirma.
+El puente conserva una conexión ACP con OpenClaw y refresca su catálogo MCP cada diez segundos. Cuando entrega una llamada resuelta a OpenClaw, incluye el ID y la época de conexión del proveedor elegido. Se oye «Vale, un momento» mientras se ejecuta el turno. El puente sintetiza la respuesta cuando confirma la consulta o la operación por MCP.
 
 | Orden | Antes, primer WAV listo | Después, acuse listo | Después, respuesta útil lista | Llamadas de herramienta después |
 | --- | ---: | ---: | ---: | ---: |
@@ -115,7 +117,7 @@ El Gateway se preparó en ~6 s y la conexión ACP en ~1,1 s, una vez antes de ha
 
 Para los comandos del brazo, registra en el mismo servidor un [reBot en simulación cinemática](../seeed_arm/README.md#simulación) que anuncie `arm.nudge.v1` y `arm.gripper.v1`. Para usar otro agente existente, sigue la [configuración MCP](../../README.md#163-configuración-openclaw) y pasa `--openclaw-agent <id>`. El Gateway se usa cuando se omite `--openclaw-local`. [Referencia de OpenClaw](https://docs.openclaw.ai/cli/agent).
 
-El agente LLM independiente usa `--agent llm` con `VOICE_LLM_BASE_URL` y `VOICE_LLM_MODEL`. Para un proveedor remoto, guarda también `VOICE_LLM_API_KEY` en el `.env` local. El endpoint debe servir Chat Completions con salida JSON (`json_schema` en loopback, `json_object` en remoto). El modelo selecciona la capacidad y el puente valida sus argumentos y elige un proveedor que la anuncie.
+El agente LLM independiente usa `--agent llm` con `VOICE_LLM_BASE_URL` y `VOICE_LLM_MODEL`. Para un proveedor remoto, guarda también `VOICE_LLM_API_KEY` en el `.env` local. El endpoint debe servir Chat Completions con salida JSON (`json_schema` en loopback, `json_object` en remoto). La petición inicial contiene instrucciones fijas y la transcripción. Cuando el modelo devuelve `lookup`, el puente consulta `physical_list` y le pasa el resumen o el contrato filtrado. Para ejecutar la acción, el puente valida sus argumentos y elige un proveedor que la anuncie.
 
 Para usar [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) desde un GGUF local en el Mac, inicia `llama-server` en una terminal y el puente en otra.
 

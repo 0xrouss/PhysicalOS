@@ -17,7 +17,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 from physical_os.app import create_app
-from physical_os.models import DETECT, OCR
+from physical_os.models import DESCRIBE, DETECT, OCR
 from physical_os.storage import CAMERA, Settings, init_config
 
 
@@ -49,6 +49,17 @@ def test_sdk_gets_camera_events_and_images_over_streamable_http(tmp_path, monkey
                     inventory = (await session.call_tool("physical_list", {"capability": CAMERA})).structured_content
                     provider = next(device for device in inventory["devices"] if device["device_id"] == "sim-camera-01")
                     assert provider["simulated"] and provider["status"] == "online"
+                    describe = next(cap for cap in provider["capabilities"] if cap["name"] == DESCRIBE)
+                    assert describe["input_schema"]["type"] == "object" and "output_schema" in describe
+                    lookup = {"device_id": provider["device_id"], "capability": DESCRIBE, "detail": "summary"}
+                    Draft202012Validator(tools["physical_list"].input_schema).validate(lookup)
+                    summary, = (await session.call_tool("physical_list", lookup)).structured_content["devices"]
+                    assert summary["connection_epoch"] == provider["connection_epoch"]
+                    assert next(cap for cap in summary["capabilities"] if cap["name"] == DESCRIBE) == {
+                        "name": DESCRIBE, "health": "ready", "properties": describe["properties"],
+                    }
+                    assert (await session.call_tool("physical_list", {**lookup, "device_id": "missing"})
+                            ).structured_content["devices"] == []
                     create = dict(action="mission.create", idempotency_key="create", mode="simulation",
                                   template_id="document_three_views", fixture_id="three_faces_v1", goal_text="Test native image")
                     Draft202012Validator(tools["physical_execute"].input_schema).validate(create)
