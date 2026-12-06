@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhysicalOS · Dashboard (camera)</title>
+<link rel="icon" href="/brand/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/dash/dash.css">
+<link rel="stylesheet" href="/dash/d2.css">
+</head>
+<body data-map="column">
+<main class="stage" id="stage">
+    <header class="top">
+        <img class="logo" src="/brand/physicalos-logo-dark.svg" alt="PhysicalOS">
+        <div class="counters">
+            <div class="counter key"><b id="n-tools">4</b><span>MCP tools<small>fixed</small></span></div>
+            <div class="counter"><b id="n-devices">0</b><span>Devices</span></div>
+            <div class="counter"><b id="n-actions">0</b><span>Capabilities</span></div>
+        </div>
+        <div class="tools" id="tools"></div>
+        <div class="status"><span class="live-dot"></span><span id="profile"></span><span id="clock"></span></div>
+        <button type="button" class="stop" id="stop" title="Stop every arm, cancel every rule and close Live">STOP</button>
+    </header>
+    <section class="panel map-panel">
+        <div class="panel-head"><span>Body</span><span class="sub">one MCP · every device</span></div>
+        <div class="map" id="map">
+            <svg class="wires" id="wires" aria-hidden="true"></svg>
+            <div class="col" id="col-l"></div>
+            <div class="core"><div class="halo"></div><div class="cube" id="cube"></div><div class="core-label">PhysicalOS</div></div>
+            <div class="col" id="col-r"></div>
+            <div class="map-empty" id="map-empty" hidden><b>Plug in a device</b><span>It is discovered, identified and its actions appear here.</span></div>
+        </div>
+    </section>
+    <section class="panel result-panel">
+        <div class="panel-head result-head" id="result-head"></div>
+        <div class="frame-wrap"><canvas id="frame" width="640" height="480"></canvas><div class="result-empty" id="result-empty">Take a photo, open Live or detect objects on a camera.</div></div>
+        <div class="answer" id="answer" hidden></div>
+    </section>
+    <section class="panel voice-panel">
+        <div class="panel-head"><span>OpenClaw</span><span class="sub" id="voice-status"></span></div>
+        <div class="turns" id="turns"></div>
+        <form class="talk" id="talk"><input id="talk-text" autocomplete="off" placeholder="Talk to OpenClaw: “¿qué ves?”, “saluda”, “avísame si se va la botella”" aria-label="Message to OpenClaw"><button type="submit">Send</button></form>
+    </section>
+    <section class="panel rules-panel">
+        <div class="panel-head"><span>Rules</span><span class="sub">physical_when</span></div>
+        <div class="rule-list" id="rule-list"></div>
+        <form class="rule-form" id="rule-form">
+            <select id="rule-device" aria-label="Camera"></select>
+            <select id="rule-when" aria-label="Condition">
+                <option value="object_appears:person">a person appears</option>
+                <option value="object_disappears:person">the person leaves</option>
+                <option value="object_appears:bottle">a bottle appears</option>
+                <option value="object_disappears:bottle">the bottle leaves</option>
+                <option value="object_appears:cup">a cup appears</option>
+            </select>
+            <select id="rule-then" aria-label="Then"><option value="say">say</option><option value="photo">take a photo</option></select>
+            <input id="rule-say" placeholder="what to say (optional)" aria-label="What to say">
+            <button type="submit" id="rule-create">Create rule</button>
+        </form>
+    </section>
+    <section class="panel activity-panel">
+        <div class="panel-head"><span>Activity</span><span class="sub">operations</span></div>
+        <div class="activity" id="activity"></div>
+    </section>
+    <div class="toast" id="toast" hidden></div>
+</main>
+<div class="show-login" id="show-login" hidden>
+    <form id="show-login-form">
+        <img src="/brand/physicalos-logo-dark.svg" alt="PhysicalOS">
+        <p>Paste the operator token to open the dashboard.</p>
+        <input id="show-token" type="password" autocomplete="off" placeholder="Operator token" aria-label="Operator token">
+        <div class="error" id="show-login-error"></div>
+    </form>
+</div>
+<script src="/dash/core.js"></script>
+<script src="/dash/dash.js"></script>
+</body>
+</html>

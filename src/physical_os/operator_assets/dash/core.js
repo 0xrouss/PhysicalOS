@@ -1,8 +1,8 @@
-// Shared data layer for the /show demo views: sign in with the operator token, read
+// Shared data layer for the /dashboard views: sign in with the operator token, read
 // /api/operator/state, follow /api/operator/stream, and turn the raw snapshot into the few
 // facts a stage audience needs (devices, actions, arrivals, voice turns, rules).
 (() => {
-    const KEY = 'physical-os-show-token';
+    const KEY = 'physical-os-dashboard-token';
     const $ = (selector, root = document) => root.querySelector(selector);
     let token = null;
     let state = null;
@@ -74,7 +74,7 @@
             return {
                 id: d.device_id, name: plain(d.label || d.device_id), kind: kind(d), online: d.status === 'online',
                 hardware: plain(attachment?.hardware || ''), transport: attachment?.transport || d.transport || d.peer || '',
-                simulated: !!d.simulated,
+                simulated: !!d.simulated, raw: d,
                 actions: (d.capabilities || []).filter(c => !/^ui\.clear/.test(c.name)).map(c => ({ name: c.name, label: action(c.name), ready: c.health !== 'unavailable' })),
                 since: Math.max(joined.get(d.device_id) || 0, ms(attachment?.first_seen_at)),
             };
@@ -175,6 +175,7 @@
                                                         evidence: a.payload?.evidence_id }));
         const lastOp = (S.operations || [])[0];
         return {
+            operations: S.operations || [], names, mission: S.mission, profile: S.profile,
             now, devices, arrival, turns: list, photo, rules, alerts,
             tools: S.mcp_tools || [], capabilities: devices.reduce((n, d) => n + d.actions.length, 0),
             busy: lastOp && !['succeeded', 'failed', 'cancelled', 'expired', 'rejected'].includes(lastOp.state)
@@ -201,8 +202,11 @@
     }
 
     // ---------- API ----------
-    async function api(path) {
-        const response = await fetch(path, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' });
+    async function api(path, body, method = body ? 'POST' : 'GET') {
+        const response = await fetch(path, {
+            method, cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
+            headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || data.ok === false) {
             const error = new Error(data.error?.message || `HTTP ${response.status}`);
@@ -285,7 +289,7 @@
         $('#show-login').hidden = true;
         paint();
         follow();
-        setInterval(() => soon(0), 2500);
+        setInterval(() => soon(0), 3000);
         setInterval(paint, 1000);
     }
 
@@ -324,5 +328,5 @@
     const CUBE = '<svg viewBox="2 2 28 28" aria-hidden="true"><path d="M4.6 10.045 L4.6 22.655 L15.4 28.955 L15.4 16.345 Z" fill="#2FA36F"/><path d="M16.6 16.345 L16.6 28.955 L27.4 22.655 L27.4 10.045 Z" fill="#1B6B48"/><path d="M16 2.695 L11.191 5.5 L16 8.305 L20.809 5.5 Z" fill="#5EE6A0"/><path d="M22 6.195 L17.191 9 L22 11.805 L26.809 9 Z" fill="#5EE6A0"/><path d="M16 9.695 L11.191 12.5 L16 15.305 L20.809 12.5 Z" fill="#5EE6A0"/><path d="M10 6.195 L5.191 9 L10 11.805 L14.809 9 Z" fill="#5EE6A0"/></svg>';
     const ago = ms => ms < 5000 ? 'just now' : ms < 60000 ? `${Math.round(ms / 1000)} s ago` : ms < 3600000 ? `${Math.round(ms / 60000)} min ago` : `${Math.round(ms / 3600000)} h ago`;
 
-    window.Show = { start, el, image, action, CUBE, ago, $ };
+    window.Show = { start, el, image, action, CUBE, ago, $, api, refresh: () => soon(0), token: () => token };
 })();
