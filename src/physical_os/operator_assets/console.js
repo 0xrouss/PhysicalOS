@@ -3,23 +3,12 @@
 (() => {
     const $ = selector => document.querySelector(selector);
     const VIEWS = ['front', 'side', 'back'];
-    const STAGES = [['connected', 'Connected'], ['identified', 'Identified'], ['deployed', 'Adapter deployed'],
-        ['registered', 'Registered'], ['capabilities', 'Capabilities live']];
-    const LEARN_STAGES = [['connected', 'Connected'], ['unknown', 'Not recognised'], ['learning', 'Learning with an OpenClaw skill'], ['capabilities', 'Online']];
+    const STAGES = [['connected', 'Connected'], ['identified', 'Identified'], ['deployed', 'Adapter deployed'], ['capabilities', 'Online']];
+    const LEARN_STAGES = [['connected', 'Connected'], ['unknown', 'Not recognised'], ['learning', 'Learned by OpenClaw'], ['capabilities', 'Online']];
     const TRANSPORTS = { network: 'USB network', usb: 'USB', serial: 'USB serial', wifi: 'Wi-Fi' };
     const WHO = { agent: 'OpenClaw', voice: 'Voice', operator: 'Console', system: 'System' };
     const STATE_TEXT = { succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled', running: 'Running…', accepted: 'Starting…', unknown: 'Unknown' };
-    // Server error codes in words the room understands; the raw code stays in detail mode.
-    const ERROR_TEXT = {
-        DEVICE_OFFLINE: 'is offline. Plug it back in and try again.',
-        DEVICE_BUSY: 'is busy with another action. Try again when it finishes.',
-        CAPABILITY_UNAVAILABLE: 'cannot do that right now.',
-        UNSUPPORTED_CAPABILITY: 'does not support that action.',
-        STALE_SESSION: 'reconnected. Try again.',
-        INVALID_ARGUMENT: 'rejected those settings.',
-        NO_VALID_EVIDENCE: 'has no verified photo to use.',
-    };
-    const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 4, capabilities: 5 };
+    const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 3.5, capabilities: 4 };
     const TITLES = {
         'vision.capture.v1': 'Capture photo', 'vision.preview.v1': 'Live view', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text', 'vision.describe.v1': 'Describe scene',
         'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask a person',
@@ -46,6 +35,7 @@
         screen: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M10 6.5h4M10.5 18h3"/>',
         arm: '<path d="M5 21h8M9 21v-4l-3-5 6-6 5 3"/><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="6" r="1.6"/><path d="M17 9l3-1M17 9l2 3"/>',
         operator: '<rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M8.5 20h7M12 16.5V20"/>',
+        mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
         sensor: '<circle cx="12" cy="12" r="3"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4M3.5 3.5a12 12 0 0 0 0 17M20.5 3.5a12 12 0 0 1 0 17"/>',
     };
 
@@ -244,7 +234,8 @@
     const MISSION_TEXT = { active: 'Active', awaiting_approval: 'Awaiting approval', paused: 'Paused', completed: 'Completed', cancelled: 'Cancelled' };
     function renderHeader() {
         const profile = $('#profile');
-        profile.hidden = false;
+        // Simulation is the one profile the audience must be told about; Hardware is the normal case.
+        profile.hidden = S.profile !== 'simulation' && !detailOn();
         profile.className = `profile ${S.profile}`;
         profile.textContent = S.profile === 'simulation' ? 'Simulation' : 'Hardware';
         profile.title = S.profile === 'simulation' ? 'Simulated devices, fixture images and canned inference' : 'Real devices';
@@ -293,9 +284,54 @@
     function tick() {
         $('#clock').textContent = time(new Date().toISOString());
         if (S) $('#agent-activity').textContent = S.last_agent_activity_at ? `OpenClaw active ${ago(S.last_agent_activity_at)}` : 'OpenClaw idle';
+        if (S) renderHeadline();
         for (const timer of document.querySelectorAll('[data-since]')) {
             timer.textContent = `${Math.max(0, (Date.now() - Number(timer.dataset.since)) / 1000).toFixed(0)} s`;
         }
+    }
+
+    // ---------- the body as the audience sees it ----------
+    // Registered hardware plus the StickS3 voice input, which reaches OpenClaw over USB without registering as a device.
+    // This screen (operator-ui) is how the console answers prompts, not part of the body: it shows only in Details.
+    const detailOn = () => document.body.classList.contains('detail');
+    function voiceSticks() {
+        const registered = S.devices.some(d => d.status === 'online' && /stick/i.test(`${d.adapter_kind} ${d.device_id}`));
+        if (registered) return [];
+        return (S.discovery || []).filter(item => item.stage === 'voice_usb');
+    }
+    function bodyDevices() {
+        return S.devices.filter(d => !d.virtual || detailOn());
+    }
+    // A short, friendly reason an action cannot run right now; the health value itself stays in Details.
+    function unavailableReason(device, cap) {
+        if (device.status !== 'online') return `${deviceShort(device.device_id)} is offline. Plug it back in to use this.`;
+        if (device.virtual) return 'This screen answers prompts from OpenClaw.';
+        if (cap.health === 'ready') return '';
+        if (cap.name.startsWith('vision.')) return 'The camera is not answering right now. Unplug it and plug it back in.';
+        if (cap.name.startsWith('arm.')) return 'The arm is not ready. Check its power and USB cable.';
+        return 'Not available right now.';
+    }
+    function needsAttention(device) {
+        return device.status === 'online' && !device.virtual && device.capabilities.some(c => c.health !== 'ready');
+    }
+    function renderHeadline() {
+        const box = $('#headline');
+        const linked = $('#link').dataset.state === 'live';
+        const setting = (S.discovery || []).find(item => !['capabilities', 'voice_usb', 'disconnected', 'error', 'unknown'].includes(item.stage)
+            && Date.now() - new Date(item.updated_at).getTime() < 60000);
+        const online = bodyDevices().filter(d => d.status === 'online' && !d.virtual);
+        const count = online.length + voiceSticks().length;
+        const trouble = online.find(needsAttention);
+        const agent = S.last_agent_activity_at && Date.now() - new Date(S.last_agent_activity_at).getTime() < 600000;
+        let text, tone = '';
+        if (!linked && box.dataset.ever) { text = 'Reconnecting to PhysicalOS…'; tone = 'wait'; }
+        else if (setting) { text = `Setting up ${setting.hardware || setting.product || 'a new device'}…`; tone = 'wait'; }
+        else if (!count) { text = 'Plug in a device to start.'; tone = 'wait'; }
+        else if (trouble) { text = `${deviceShort(trouble.device_id)} needs a replug`; tone = 'warn'; }
+        else { text = `${count} device${count === 1 ? '' : 's'} ready${agent ? ' · OpenClaw is working' : ''}`; tone = 'ok'; }
+        if (linked) box.dataset.ever = '1';
+        if (box.textContent !== text) box.textContent = text;
+        box.dataset.tone = tone;
     }
 
     // ---------- surface: what the agent sees ----------
@@ -304,10 +340,12 @@
     const surfaceSeen = {};
     const surfaceMarks = {};
     function renderSurface() {
-        const body = S.devices.filter(d => d.status === 'online');
+        const body = bodyDevices().filter(d => d.status === 'online' && !d.virtual);
         const tools = S.mcp_tools || [];
+        const toolLine = tools.join(' · ');
+        if ($('#tool-names').textContent !== toolLine) $('#tool-names').textContent = toolLine;
         const figures = [
-            ['devices', 'Devices', body.length, 'Devices online, the same count as Body'],
+            ['devices', 'Devices', body.length + voiceSticks().length, 'Devices online, the same count as Body'],
             ['capabilities', 'Capabilities', body.reduce((n, d) => n + d.capabilities.length, 0), 'Actions those devices declare, read by the agent with physical_list'],
             ['tools', 'MCP tools', tools.length, `One MCP server with fixed tools: ${tools.join(', ')}. Plugging in hardware adds inventory, never tools.`],
         ];
@@ -331,7 +369,7 @@
             const change = !mark ? null : mark.delta ? `${mark.delta > 0 ? '+' : '−'}${Math.abs(mark.delta)}` : 'unchanged';
             return el('div', { class: `figure fig-${name} ${mark ? (mark.delta ? 'moved' : 'held') : ''}`, title: about },
                 el('span', { class: 'label' }, label), el('b', {}, String(value)), change && el('span', { class: 'change' }, change));
-        }), el('div', { class: 'tool-names' }, tools.join(' · '), el('span', {}, 'Same tools for every device.')));
+        }));
         if (Object.values(surfaceMarks).some(m => m.until > now)) setTimeout(() => S && renderSurface(), 8100);
     }
 
@@ -447,11 +485,13 @@
         return out.slice(0, 6);
     }
     function renderDevices() {
-        const devices = [...S.devices].sort((a, b) => (a.status === 'online' ? 0 : 1) - (b.status === 'online' ? 0 : 1)
+        const devices = bodyDevices().sort((a, b) => (a.status === 'online' ? 0 : 1) - (b.status === 'online' ? 0 : 1)
             || (a.virtual ? 1 : 0) - (b.virtual ? 1 : 0) || a.device_id.localeCompare(b.device_id));
         const now = Date.now();
-        const online = devices.filter(d => d.status === 'online').length;
-        $('#body-count').textContent = `${online} online${devices.length > online ? ` · ${devices.length - online} offline` : ''}`;
+        const sticks = voiceSticks();
+        const online = devices.filter(d => d.status === 'online').length + sticks.length;
+        const offline = devices.length + sticks.length - online;
+        $('#body-count').textContent = `${online} online${offline ? ` · ${offline} offline` : ''}`;
         const list = devices.map(device => {
             const id = device.device_id;
             const previous = lastStatus.get(id);
@@ -475,10 +515,13 @@
                 : isOnline ? transport(device).join(' · ')
                 : `Last seen ${ago(device.last_seen_at)}`;
             const known = facts(device);
+            const trouble = needsAttention(device);
             fill(node.top,
                 el('div', { class: 'device-head' }, icon(deviceKind(device)),
                     el('div', {}, el('div', { class: 'device-name' }, deviceShort(id)), el('div', { class: 'device-sub' }, sub)),
-                    el('span', { class: 'status' }, isOnline ? 'Online' : 'Offline')),
+                    el('span', { class: `status ${trouble ? 'attention' : ''}` }, !isOnline ? 'Offline' : trouble ? 'Needs a replug' : 'Online')),
+                trouble ? el('div', { class: 'device-note' }, device.capabilities.some(c => c.name.startsWith('vision.') && c.health !== 'ready')
+                    ? 'The camera stopped answering. Unplug it and plug it back in.' : 'Some actions are not ready. Unplug it and plug it back in.') : null,
                 busy.length ? el('div', { class: 'busy-note' }, `Busy: ${busy.map(words).join(', ')}`) : null,
                 el('div', { class: 'meta tech' },
                     el('span', {}, id),
@@ -488,25 +531,49 @@
                     el('span', { title: device.boot_id }, `seen ${ago(device.last_seen_at)}`),
                     known.map(([k, v]) => el('span', {}, `${k} ${v}`))));
             // Buttons are rebuilt only when they change, so a click never lands on a node replaced mid-press.
-            const capsKey = JSON.stringify([device.status, device.virtual, device.connection_epoch, device.capabilities.map(c => [c.name, c.health, !!c.declared_by_device])]);
+            const capsKey = JSON.stringify([detailOn(), device.status, device.virtual, device.connection_epoch, device.capabilities.map(c => [c.name, c.health, !!c.declared_by_device])]);
             if (node.caps.dataset.key !== capsKey) {
                 node.caps.dataset.key = capsKey;
-                node.caps.replaceChildren(...device.capabilities.map(cap => el('button', {
-                    type: 'button', class: `cap ${cap.health}`,
-                    title: cap.properties?.description ? `${cap.name} · ${cap.properties.description}` : cap.name,
-                    disabled: device.status !== 'online' || cap.health !== 'ready' || device.virtual,
-                    onclick: () => cap.name === 'vision.preview.v1' ? toggleLive(byId(id) || device)
-                        : openAction(byId(id) || device, (byId(id) || device).capabilities.find(c => c.name === cap.name) || cap),
-                    'data-live': cap.name === 'vision.preview.v1' ? id : undefined,
-                }, cap.name === 'vision.preview.v1' ? 'Live' : capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared tech' }, 'declared') : null)));
+                // Unavailable actions stay visible but inert, with the reason on hover (aria-disabled keeps hover events).
+                // Calibration is an operator tool: Details only.
+                node.caps.replaceChildren(...device.capabilities.filter(cap => detailOn() || !/calibrat/.test(cap.name)).map(cap => {
+                    const reason = unavailableReason(device, cap);
+                    return el('button', {
+                        type: 'button', class: `cap ${reason ? 'off' : ''}`,
+                        'aria-disabled': reason ? 'true' : undefined,
+                        'data-reason': reason || cap.properties?.description || undefined,
+                        onclick: () => reason ? null : cap.name === 'vision.preview.v1' ? toggleLive(byId(id) || device)
+                            : openAction(byId(id) || device, (byId(id) || device).capabilities.find(c => c.name === cap.name) || cap),
+                        'data-live': cap.name === 'vision.preview.v1' ? id : undefined,
+                    }, cap.name === 'vision.preview.v1' ? 'Live view' : capTitle(cap.name), cap.declared_by_device ? el('span', { class: 'declared tech' }, 'declared') : null);
+                }));
             }
             node.caps.querySelectorAll('[data-live]').forEach(button => {
                 const on = live?.deviceId === id;
                 button.classList.toggle('live-on', on);
-                button.textContent = on ? '■ Stop live' : '● Live';
+                button.textContent = on ? 'Stop live view' : 'Live view';
             });
             return node;
         });
+        for (const stick of sticks) {
+            const key = `voice:${stick.connection}`;
+            let node = nodes.devices.get(key);
+            if (!node) { node = el('article', { class: 'device voice-device' }); nodes.devices.set(key, node); }
+            const listening = bridgeOnline !== false;
+            const sig = `${listening}`;
+            if (node.dataset.sig !== sig) {
+                node.dataset.sig = sig;
+                fill(node, el('div', { class: 'device-top' },
+                    el('div', { class: 'device-head' }, icon('mic'),
+                        el('div', {}, el('div', { class: 'device-name' }, stick.hardware || 'StickS3'), el('div', { class: 'device-sub' }, `Microphone · ${TRANSPORTS[stick.transport] || 'USB'}`)),
+                        el('span', { class: 'status' }, 'Online')),
+                    el('div', { class: 'meta tech' }, el('span', {}, stick.interface || ''), stick.vid ? el('span', {}, `${stick.vid}:${stick.pid}`) : null)),
+                el('div', { class: 'caps-list' },
+                    el('span', { class: 'cap static', 'data-reason': 'Hold the StickS3 button and speak. OpenClaw answers on the right.' }, 'Push to talk'),
+                    el('span', { class: 'cap static', 'data-reason': 'What it hears goes to OpenClaw, which uses the same four MCP tools.' }, 'Voice orders')));
+            }
+            list.push(node);
+        }
         if (!list.length) list.push(el('div', { class: 'empty' }, S.profile === 'physical'
             ? [el('b', {}, 'No hardware connected'), 'Plug a device into USB. It shows up here with the capabilities it declares.']
             : [el('b', {}, 'No devices yet'), 'Start the simulator, or type plug pinecone-02 in its terminal.']));
@@ -548,10 +615,24 @@
 
     // ---------- summaries ----------
     function inner(op) { return op.result?.result ?? op.result; }
-    function failure(op) {
-        const reason = ERROR_TEXT[op.error?.code];
-        return reason ? `${deviceShort(op.device_id)} ${reason}` : (op.error?.message || op.error?.code || 'Failed');
+    // A failure in two short lines for the room: what happened and what to do. Code and message stay in Details.
+    function humanError(op) {
+        const name = deviceShort(op.device_id);
+        const code = op.error?.code;
+        const known = {
+            DEVICE_OFFLINE: [`${name} is not connected.`, 'Plug it back in and try again.'],
+            DEVICE_BUSY: [`${name} is busy.`, 'Wait a moment and try again.'],
+            STALE_SESSION: [`${name} just reconnected.`, 'Try again.'],
+            INVALID_ARGUMENT: ['Those settings did not work.', 'Check them and try again.'],
+            UNSUPPORTED_CAPABILITY: [`${name} cannot do that.`, 'Pick another action.'],
+            MISSION_NOT_ACTIVE: ['A paused mission is holding actions.', 'Resume or cancel it in Details.'],
+        }[code];
+        if (known) return known;
+        if (op.capability?.startsWith('vision.')) return ['The camera is not responding.', 'Unplug it and plug it back in.'];
+        if (op.capability?.startsWith('arm.')) return ['The arm did not respond.', 'Check its power and USB cable, then try again.'];
+        return [`${name} did not respond.`, 'Unplug it and plug it back in.'];
     }
+    function failure(op) { return humanError(op).join(' '); }
     function gestureName(op) {
         const args = op.arguments || {};
         const value = args.name ?? args.gesture ?? Object.values(args).find(v => typeof v === 'string');
@@ -625,7 +706,8 @@
     // ---------- log ----------
     const EVENT_TEXT = {
         'device.joined': e => [`${deviceShort(e.device_id)} joined the body`, tech(` epoch ${e.payload.connection_epoch}`)],
-        'device.offline': e => [`${deviceShort(e.device_id)} went offline`, tech(e.payload.reason ? ` ${e.payload.reason}` : '')],
+        'device.offline': e => [`${deviceShort(e.device_id)} disconnected`, tech(e.payload.reason ? ` ${e.payload.reason}` : '')],
+        'runtime.restarted': () => 'PhysicalOS restarted · devices reconnected',
         'view.accepted': e => `View ${e.payload.view} accepted`,
         'mission.created': () => 'Mission created',
         'mission.paused': e => `Mission paused${e.payload.reason ? ` · ${e.payload.reason}` : ''}`,
@@ -635,12 +717,52 @@
         'mission.cancelled': e => `Mission cancelled${e.payload.reason ? ` · ${e.payload.reason.replace(/_/g, ' ')}` : ''}`,
         'agent.note': e => `OpenClaw: ${e.payload.text}`,
         'interaction.responded': e => `Answered “${e.payload.choice_id}”`,
-        'discovery.unknown': e => [`Unknown USB device ${e.payload.product || ''}`, tech(` ${e.payload.vid || ''}:${e.payload.pid || ''}`)],
+        'discovery.unknown': e => [`New hardware not recognised yet: ${e.payload.product || 'USB device'}`, tech(` ${e.payload.vid || ''}:${e.payload.pid || ''}`)],
     };
+    // The room sees what changed, once: no repeated joins, no joins of this screen, one line per restart, and no
+    // "not recognised" for hardware discovery identified later. Details shows the journal as it is.
+    const RESTART_WINDOW = 90000;
+    function curated(events) {
+        if (detailOn()) return events;
+        const out = [];
+        const restarts = [];
+        const at = e => new Date(e.created_at).getTime();
+        for (const e of events) {
+            if (e.payload?.reason === 'runtime_restarted' && ['device.offline', 'mission.paused'].includes(e.type)) {
+                if (!restarts.some(r => Math.abs(at(r) - at(e)) < RESTART_WINDOW)) restarts.push(e);
+            }
+        }
+        const afterRestart = e => restarts.some(r => at(e) >= at(r) && at(e) - at(r) < RESTART_WINDOW);
+        const resolved = new Set((S.discovery || []).filter(i => i.device_id || i.stage === 'voice_usb').map(i => String(i.connection).split(':')[0]));
+        const unknownSeen = new Set();
+        const lastByDevice = new Map();
+        for (const e of [...events].sort((x, y) => x.event_id - y.event_id)) {
+            if (e.payload?.reason === 'runtime_restarted') continue;
+            if (e.type.startsWith('mission.') && !['mission.completed', 'mission.awaiting_approval'].includes(e.type)) continue;
+            if (e.device_id && (byId(e.device_id)?.virtual || e.device_id === 'operator-ui')) continue;
+            if (e.type === 'discovery.unknown') {
+                const product = e.payload.product || '';
+                if (resolved.has(String(e.payload.connection).split(':')[0]) || !e.payload.vid || /^IOUSB/.test(product)) continue;
+                unknownSeen.add(product);
+            }
+            if (e.type === 'device.joined' && afterRestart(e)) { lastByDevice.set(e.device_id, e.type); continue; }
+            if (e.type === 'device.joined' || e.type === 'device.offline') {
+                if (lastByDevice.get(e.device_id) === e.type) continue;
+                lastByDevice.set(e.device_id, e.type);
+            }
+            out.push(e);
+        }
+        // One line per unknown product: the newest.
+        const newest = new Map();
+        for (const e of out) if (e.type === 'discovery.unknown') newest.set(e.payload.product || '', e.event_id);
+        return [...out.filter(e => e.type !== 'discovery.unknown' || newest.get(e.payload.product || '') === e.event_id),
+            ...restarts.map(r => ({ ...r, type: 'runtime.restarted', event_id: `r${r.event_id}`, device_id: null }))];
+    }
     function renderLog() {
-        const ops = S.operations.map(op => ({ at: op.created_at, op }));
-        const events = (S.events || []).filter(e => EVENT_TEXT[e.type]).map(e => ({ at: e.created_at, event: e }));
-        const items = [...ops, ...events].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 90);
+        const events = curated((S.events || []).filter(e => EVENT_TEXT[e.type] || e.payload?.reason === 'runtime_restarted'))
+            .filter(e => EVENT_TEXT[e.type]).map(e => ({ at: e.created_at, event: e }));
+        const shown = detailOn() ? S.operations : S.operations.filter(op => !(op.capability === 'ui.prompt.v1' && op.requested_by === 'system'));
+        const items = [...shown.map(op => ({ at: op.created_at, op })), ...events].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 90);
         $('#log-count').textContent = `${S.operations.length} recent`;
         const now = Date.now();
         const list = items.map(item => {
@@ -653,7 +775,7 @@
                 nodes.log.set(key, node);
             }
             if (item.event) {
-                const tone = { 'device.offline': 'bad', 'mission.cancelled': 'bad', 'device.joined': 'good', 'view.accepted': 'good', 'mission.completed': 'good' }[item.event.type] || '';
+                const tone = { 'device.offline': 'bad', 'mission.cancelled': 'bad', 'runtime.restarted': 'quiet', 'device.joined': 'good', 'view.accepted': 'good', 'mission.completed': 'good' }[item.event.type] || '';
                 node.className = `entry event-line ${tone} ${node.dataset.enter ? 'enter' : ''}`;
                 node.replaceChildren(el('time', {}, time(item.at)), el('div', { class: 'what' }, EVENT_TEXT[item.event.type](item.event)));
                 return node;
@@ -673,21 +795,24 @@
                     op.finished_at && op.dispatched_at ? tech(`${Math.max(0, new Date(op.finished_at) - new Date(op.created_at))} ms`) : null));
             return node;
         });
-        if (!list.length) list.push(el('li', { class: 'empty' }, 'No actions yet. Ask OpenClaw, or press a capability on the left.'));
+        if (!list.length) list.push(el('li', { class: 'empty' }, 'Nothing yet. Ask OpenClaw, or press an action on the left.'));
         sync($('#log'), list);
     }
 
     // ---------- voice ----------
     function renderVoice() {
-        $('#voice-source').textContent = S.discovery?.some(item => item.stage === 'voice_usb')
-            ? 'StickS3 · voice input via USB' : 'StickS3 or console → OpenClaw';
+        $('#voice-source').textContent = voiceSticks().length || S.devices.some(d => d.status === 'online' && /stick/i.test(d.device_id))
+            ? 'StickS3 · OpenClaw' : 'OpenClaw';
         const fromJournal = (S.voice || []).map(e => ({ id: `j${e.event_id}`, type: e.type, created_at: e.created_at, ...e.payload }));
         const seen = new Set(fromJournal.map(v => `${v.turn_id}|${v.type}|${v.text}`));
         const extra = voiceExtra.filter(v => !seen.has(`${v.turn_id}|${v.type}|${v.text}`)).map(v => ({ id: `v${v.event_id}`, ...v }));
-        const items = [...fromJournal, ...extra].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')).slice(-30);
+        const sorted = [...fromJournal, ...extra].sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+        // A decision and the action that carried it out read the same: show the step once, with its outcome.
+        const lastStep = new Map(sorted.filter(i => !['voice.transcription', 'voice.response'].includes(i.type)).map(i => [`${i.turn_id}|${i.text}`, i.id]));
+        const items = sorted.filter(i => ['voice.transcription', 'voice.response'].includes(i.type) || lastStep.get(`${i.turn_id}|${i.text}`) === i.id).slice(-30);
         const box = $('#voice');
         if (!items.length) {
-            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Talk to the body'), 'Hold the StickS3 button, or type or record below. What it heard and what OpenClaw did show up here.'));
+            box.replaceChildren(el('div', { class: 'empty' }, el('b', {}, 'Talk to the body'), 'Hold the StickS3 button, or type below. What it heard, what OpenClaw did and its answer show up here.'));
             return;
         }
         // Where each turn came from, read off its transcription: the StickS3, this console or the Mac.
@@ -716,23 +841,31 @@
                 const sig = `${text}|${state}`;
                 if (node.dataset.sig !== sig) {
                     node.dataset.sig = sig;
-                    node.className = `turn step ${item.type === 'voice.action' ? 'step-action' : 'step-decision'}`;
-                    node.title = text;
-                    fill(node, el('div', { class: 'text' }, '→ ', TITLES[text] ? `${TITLES[text]}${device}` : text,
+                    node.className = 'turn step';
+                    fill(node, el('div', { class: 'text' }, TITLES[text] ? `${TITLES[text]}${device}` : text,
                         state ? el('span', { class: `state ${state}` }, ` ${stateText}`) : null));
                 }
                 return node;
             }
             if (!node) {
-                const text = item.text || (item.details ? JSON.stringify(item.details) : '');
+                const raw = item.text || (item.details ? JSON.stringify(item.details) : '');
+                const text = cls === 'agent' ? plainReply(raw) : raw;
                 node = el('div', { class: `turn ${cls}` }, el('div', { class: 'who-said' }, label, origin && el('span', { class: 'origin' }, origin), tech(` ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`)),
-                        el('div', { class: 'text' }, text));
+                        el('div', { class: 'text' }, text), text !== raw ? el('div', { class: 'tech' }, raw) : null);
                 nodes.voice.set(item.id, node);
             }
             node.classList.toggle('old', cls !== 'step' && index < lastUser);
             return node;
         }));
         if (box.lastElementChild !== before || box.dataset.pinned !== '0') box.scrollTop = box.scrollHeight;
+    }
+
+    // A spoken reply that ends in a raw error ("…: The camera could not take the photo: … (NO_VALID_EVIDENCE).") keeps
+    // its first sentence for the room; the technical tail stays in Details.
+    function plainReply(text) {
+        if (!/\([A-Z][A-Z_]{3,}\)|could not capture|Traceback|Error:/.test(text)) return text;
+        const head = text.split(':')[0].trim();
+        return head && head.length < text.length ? `${head.replace(/[.\s]+$/, '')}.` : text;
     }
 
     // The newest exchange stays in view when the column shrinks (a plug card appears) unless someone scrolled back.
@@ -745,7 +878,7 @@
     // ---------- talk: typed or recorded orders from this console ----------
     // The voice bridge takes them like a StickS3 phrase: speech-to-text, OpenClaw (or its local plan B), the body, the reply.
     const talk = { recorder: null, chunks: [], started: 0, down: null, timer: null, sending: false, message: false, noteTimer: null };
-    const OFFLINE = 'Nothing is listening: start the voice bridge (see DEMO.md).';
+    const OFFLINE = 'Voice is not connected right now.';
     // A message about the last thing you did; when it times out the line goes back to the standing hint.
     function note(message, { error = false, hold = false } = {}) {
         const line = $('#talk-note');
@@ -1061,7 +1194,9 @@
         const evidenceId = op.evidence_id || r.evidence_id || (op.arguments?.source === 'evidence' ? op.arguments.evidence_id : null);
         const isVision = visual(op) && !op.error;
         if (op.error || op.state === 'failed') {
-            frame.append(el('div', { class: 'outcome failed' }, `✗ ${failure(op)}`, op.error?.code ? el('small', { class: 'tech' }, op.error.code) : null));
+            const [what, advice] = humanError(op);
+            frame.append(el('div', { class: 'outcome failed' }, el('b', {}, what), el('span', { class: 'advice' }, advice),
+                op.error ? el('small', { class: 'tech' }, [op.error.code, op.error.message].filter(Boolean).join(' · ')) : null));
         } else if (isVision) {
             const canvas = el('canvas', { role: 'img', 'aria-label': summary(op) });
             frame.append(canvas);
@@ -1208,7 +1343,7 @@
         const caps = Object.fromEntries((device?.capabilities || []).map(c => [c.name, c]));
         const online = device?.status === 'online';
         const sig = JSON.stringify([Object.values(caps).map(c => [c.name, c.health]), online, device?.connection_epoch,
-            caps['arm.replay.v1']?.properties?.recorded]);
+            caps['arm.replay.v1']?.properties?.recorded, detailOn()]);
         if (sig === ui.sig) return;
         ui.sig = sig;
         ui.controls.replaceChildren(...armControls(device, caps, online));
@@ -1240,7 +1375,7 @@
         group('Teach', 'three',
             caps['arm.record.v1'] && form('arm.record.v1', 'Record…', { name: 'my_gesture', duration_s: 5 }),
             recorded.map(name => button('arm.replay.v1', { name }, `▶ ${words(name)}`)),
-            caps['arm.gesture_calibrate.v1'] && [
+            detailOn() && caps['arm.gesture_calibrate.v1'] && [
                 button('arm.gesture_calibrate.v1', { target: 'pick', mode: 'here' }, 'Pick spot here', 'btn', 'Save the current gripper posture as the pick_front grasp'),
                 button('arm.gesture_calibrate.v1', { target: 'box', mode: 'here' }, 'Box spot here', 'btn', 'Save the current gripper posture as the place_box release'),
                 form('arm.gesture_calibrate.v1', 'Adjust spot…', { target: 'pick', mode: 'offset', dx_cm: 0, dy_cm: 0, dz_cm: 0 })]);
@@ -1353,9 +1488,7 @@
             refreshSoon(0);
             return result;
         } catch (error) {
-            const reason = ERROR_TEXT[error.code];
-            toast(reason ? `${deviceShort(device.device_id)} ${reason}` : `${capTitle(capability)} on ${deviceShort(device.device_id)}: ${error.message}`,
-                { error: true, title: `${capTitle(capability)} failed` });
+            toast(failure({ device_id: device.device_id, capability, error }), { error: true, title: `${capTitle(capability)} did not run` });
             throw error;
         }
     }
@@ -1489,8 +1622,7 @@
             }
             $('#action').close();
         } catch (error) {
-            const reason = ERROR_TEXT[error.code];
-            $('#action-error').textContent = reason && current.device ? `${deviceShort(current.device.device_id)} ${reason}` : error.message;
+            $('#action-error').textContent = error.code === 'INVALID_ARGUMENT' ? error.message : current.device ? failure({ device_id: current.device.device_id, capability: current.cap.name, error }) : error.message;
         } finally {
             button.disabled = false;
         }
@@ -1543,6 +1675,24 @@
         status(text) { $('#link').title = text; },
     };
 
+    // ---------- hover reasons: one floating tip, kept inside the window so it never covers the header ----------
+    {
+        const tip = $('#tip');
+        document.addEventListener('pointerover', event => {
+            const target = event.target.closest?.('[data-reason]');
+            if (!target) { tip.hidden = true; return; }
+            tip.textContent = target.dataset.reason;
+            tip.hidden = false;
+            const box = target.getBoundingClientRect();
+            const width = tip.offsetWidth, height = tip.offsetHeight;
+            const left = Math.min(Math.max(8, box.left), window.innerWidth - width - 8);
+            const below = box.bottom + 6;
+            tip.style.left = `${left}px`;
+            tip.style.top = `${below + height > window.innerHeight - 8 ? box.top - height - 6 : below}px`;
+        });
+        document.addEventListener('scroll', () => { tip.hidden = true; }, true);
+    }
+
     // ---------- presentation mode: larger type and a calmer layout for a projector or a recording ----------
     function presenting() { return document.documentElement.classList.contains('presenting'); }
     function setPresenting(on, remember = true) {
@@ -1563,6 +1713,7 @@
         document.body.classList.toggle('detail', on);
         $('#detail-toggle').setAttribute('aria-pressed', String(on));
         try { localStorage.setItem('physical-os-detail', on ? '1' : ''); } catch (error) { /* private window */ }
+        if (S) { $('#devices').replaceChildren(); nodes.devices.clear(); render(); }
     }
     try { setDetail(localStorage.getItem('physical-os-detail') === '1'); } catch (error) { setDetail(false); }
     $('#detail-toggle').addEventListener('click', () => setDetail(!document.body.classList.contains('detail')));
@@ -1595,7 +1746,7 @@
     let ruleAlertsKey = '';
     function renderRules() {
         const rules = S.rules || [];
-        $('.rules-wrap').classList.toggle('idle', !rules.length && !(S.rule_alerts || []).length);
+        $('.rules-wrap').hidden = !rules.length && !(S.rule_alerts || []).length;
         const key = JSON.stringify(rules);
         if (key !== rulesKey) {
             rulesKey = key;
@@ -1671,7 +1822,7 @@
         follow();
         setInterval(tick, 1000);
         setInterval(() => refreshSoon(0), 4000);
-        window.OperatorScreen.start(candidate, operatorView).catch(error => toast(`This screen stopped answering prompts (${error.message}). Reload the page.`, { error: true, title: 'Operator screen stopped' }));
+        window.OperatorScreen.start(candidate, operatorView).catch(error => { console.warn('operator screen stopped', error); toast('This screen stopped answering prompts from OpenClaw. Reload the page.', { error: true, title: 'Reload needed' }); });
     }
 
     $('#login-form').addEventListener('submit', event => {

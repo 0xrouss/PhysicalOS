@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import Field, JsonValue, ValidationError
 
 from .mcp_server import tool_catalog
-from .missions import CONSOLE_GOAL
+from .missions import CONSOLE_GOAL, QUICK_GOAL
 from .models import CLEAR, Contract, Id, ListInput, Text, execute_input
 from .rules import WhenRequest
 from .storage import Problem, utc_now
@@ -198,6 +198,12 @@ def _open_mission(store) -> dict | None:
     return store.one("SELECT * FROM missions WHERE status NOT IN ('completed','cancelled') ORDER BY rowid DESC LIMIT 1")
 
 
+def _restart_paused_session(mission: dict | None) -> bool:
+    """An unnamed session (console or agent quick actions) that only a runtime restart paused."""
+    return bool(mission and mission["status"] == "paused" and mission.get("reason") == "runtime_restarted"
+                and mission["goal_text"] in {CONSOLE_GOAL, QUICK_GOAL})
+
+
 def snapshot(runtime, after_event_id: int = 0) -> dict:
     store, registry, missions = runtime.store, runtime.registry, runtime.missions
     console: ConsoleState = runtime.console
@@ -353,6 +359,12 @@ async def invoke(body: InvokeRequest, request: Request):
                                          template_id="document_three_views", fixture_id="three_faces_v1",
                                          goal_text=CONSOLE_GOAL, mode=runtime.settings.profile))
         mission = runtime.missions.get(created["mission_id"])
+    elif _restart_paused_session(mission):
+        # A restart pauses every open mission; for the console's own session that only left a stale banner.
+        # The operator pressing an action is the explicit go-ahead, and nothing was in flight across the restart.
+        _execute(runtime, dict(action="mission.resume", idempotency_key=f"console-resume-{uuid4().hex}",
+                               mission_id=mission["mission_id"]))
+        mission = runtime.missions.get(mission["mission_id"])
     device = runtime.registry.device(body.device_id)
     result = _execute(runtime, dict(action="capability.invoke", idempotency_key=body.idempotency_key,
                                     mission_id=mission["mission_id"], device_id=body.device_id,
