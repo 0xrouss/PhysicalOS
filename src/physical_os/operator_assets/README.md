@@ -68,4 +68,4 @@ La red del evento, MUSZ_Guest, aísla a los clientes entre sí: un dispositivo e
 
 ## Marca
 
-Casi negro con grises neutros, un solo acento verde menta `#6BF0A8` (en línea, hecho, OpenClaw y acción principal), rojo para fallos y desconexiones, y ámbar sólo para `Simulation`. Tipografía Inter, con JetBrains Mono para ids, horas y datos técnicos; las dos van en `fonts/` (OFL 1.1, subconjunto latino) para que la consola se vea igual sin red. El logotipo es una cuadrícula 2×2 de cuadrados redondeados con «Physical» en peso normal y «OS» en negrita verde.
+Fondo `#141416` de la marca con grises neutros, un solo acento verde `#5EE6A0` (la cara superior del cubo: en línea, hecho, OpenClaw y acción principal), rojo para fallos y desconexiones, y ámbar sólo para `Simulation`. Tipografía Inter, con JetBrains Mono para ids, horas y datos técnicos; las dos van en `fonts/` (OFL 1.1, subconjunto latino) para que la consola se vea igual sin red. La cabecera y el login usan el logo oficial en variante oscura (`brand/physicalos-logo-dark.svg`) y el favicon del cubo, copiados de [`docs/brand`](../../../docs/brand/README.md).

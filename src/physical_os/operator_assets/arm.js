@@ -142,7 +142,7 @@
             if (this.trail.length > 90) this.trail.shift();
             this.trail.forEach((p, i) => {
                 const [x, y] = P(p);
-                ctx.fillStyle = `rgba(107,240,168,${i / this.trail.length * 0.35})`;
+                ctx.fillStyle = `rgba(94,230,160,${i / this.trail.length * 0.35})`;
                 ctx.fillRect(x - 1.5, y - 1.5, 3, 3);
             });
 
@@ -161,7 +161,7 @@
                 .sort((s, t) => (t.pa[2] + t.pb[2]) - (s.pa[2] + s.pb[2]))
                 .forEach(s => {
                     const g = ctx.createLinearGradient(s.pa[0], s.pa[1], s.pb[0], s.pb[1]);
-                    const tone = s.finger ? ['#6bf0a8', '#3fb47a'] : s.gripper ? ['#5e5e5e', '#404040'] : ['#e2e2e2', '#9c9c9c'];
+                    const tone = s.finger ? ['#5ee6a0', '#2fa36f'] : s.gripper ? ['#5e5e5e', '#404040'] : ['#e2e2e2', '#9c9c9c'];
                     g.addColorStop(0, tone[0]); g.addColorStop(1, tone[1]);
                     ctx.beginPath(); ctx.moveTo(s.pa[0], s.pa[1]); ctx.lineTo(s.pb[0], s.pb[1]);
                     ctx.strokeStyle = '#060606'; ctx.lineWidth = s.width + 4; ctx.stroke();
@@ -174,7 +174,7 @@
                 const r = lw(9 - i * 0.6);
                 ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
                 ctx.fillStyle = '#0f0f0f'; ctx.fill();
-                ctx.strokeStyle = '#6bf0a8'; ctx.lineWidth = 2.5; ctx.stroke();
+                ctx.strokeStyle = '#5ee6a0'; ctx.lineWidth = 2.5; ctx.stroke();
                 ctx.fillStyle = 'rgba(236,236,236,.7)'; ctx.font = `600 ${Math.round(Math.max(12, 13 * unitScale))}px Inter, ui-sans-serif, system-ui, sans-serif`;
                 ctx.fillText(`J${i + 1}`, x + r + 5, y - r);
             });

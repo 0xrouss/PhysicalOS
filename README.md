@@ -1,4 +1,9 @@
-# PhysicalOS
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/svg/physicalos-logo-dark.svg">
+    <img src="docs/brand/svg/physicalos-logo-light.svg" alt="PhysicalOS" height="56">
+  </picture>
+</h1>
 
 PhysicalOS gives OpenClaw a modular physical body over MCP. Plug in a device and it becomes part of the body. Talk to it and it acts.
 

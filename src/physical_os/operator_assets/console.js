@@ -21,7 +21,7 @@
     };
     const LEVEL = { connected: 1, identified: 2, deploying: 2.5, deployed: 3, registered: 4, capabilities: 5 };
     const TITLES = {
-        'vision.capture.v1': 'Capture photo', 'vision.preview.v1': 'Live view', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text', 'vision.describe.v1': 'Describe (MiniCPM-V)',
+        'vision.capture.v1': 'Capture photo', 'vision.preview.v1': 'Live view', 'vision.detect.v1': 'Detect objects', 'vision.ocr.v1': 'Read text', 'vision.describe.v1': 'Describe scene',
         'ui.display.v1': 'Show message', 'ui.prompt.v1': 'Ask a person',
         'arm.state.v1': 'Read joints', 'arm.move_joints.v1': 'Set joint angles', 'arm.home.v1': 'Return home',
         'arm.gripper.v1': 'Gripper', 'arm.move_pose.v1': 'Move to pose', 'arm.pick.v1': 'Pick object', 'arm.nudge.v1': 'Nudge',
@@ -971,11 +971,11 @@
             ctx.textBaseline = 'middle';
             d.boxes.forEach(b => {
                 ctx.strokeStyle = 'rgba(0,0,0,.6)'; ctx.lineWidth = 7; ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
-                ctx.strokeStyle = '#6bf0a8'; ctx.lineWidth = 3.5; ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
+                ctx.strokeStyle = '#5ee6a0'; ctx.lineWidth = 3.5; ctx.strokeRect(b.x * sx, b.y * sy, b.w * sx, b.h * sy);
                 const text = `${words(b.label)} ${Math.round(b.score * 100)}%`;
                 const w = ctx.measureText(text).width + font * 0.6, h = font * 1.3, top = Math.max(0, b.y * sy - h);
-                ctx.fillStyle = '#6bf0a8'; ctx.fillRect(b.x * sx, top, w, h);
-                ctx.fillStyle = '#04140c'; ctx.fillText(text, b.x * sx + font * 0.3, top + h / 2 + 1);
+                ctx.fillStyle = '#5ee6a0'; ctx.fillRect(b.x * sx, top, w, h);
+                ctx.fillStyle = '#062014'; ctx.fillText(text, b.x * sx + font * 0.3, top + h / 2 + 1);
             });
         }
     }
@@ -1119,7 +1119,7 @@
         ctx.imageSmoothingQuality = 'high';
         if (img) ctx.drawImage(img, 0, 0, width, height);
         else {
-            ctx.fillStyle = '#0d0d0d'; ctx.fillRect(0, 0, width, height);
+            ctx.fillStyle = '#141416'; ctx.fillRect(0, 0, width, height);
             ctx.strokeStyle = 'rgba(160,160,160,.1)'; ctx.lineWidth = 1;
             for (let x = 0; x < width; x += 40 * k) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke(); }
             for (let y = 0; y < height; y += 40 * k) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke(); }
@@ -1130,7 +1130,7 @@
         const font = Math.max(18, Math.round(width / 26));
         ctx.font = `700 ${font}px Inter, ui-sans-serif, system-ui, -apple-system, sans-serif`;
         ctx.lineJoin = 'round';
-        const label = (text, x, y, color, ink = '#04140c') => {
+        const label = (text, x, y, color, ink = '#062014') => {
             const w = ctx.measureText(text).width + font * 0.7;
             const h = font * 1.35;
             const top = y - h < 0 ? y : y - h;
@@ -1144,18 +1144,18 @@
             ctx.strokeStyle = color; ctx.lineWidth = stroke; path(); ctx.stroke();
         };
         (r.boxes || []).forEach(b => {
-            outline(() => { ctx.beginPath(); ctx.rect(b.x * sx, b.y * sy, b.w * sx, b.h * sy); }, '#6bf0a8');
-            label(`${words(b.label)} ${Math.round(b.score * 100)}%`, b.x * sx, b.y * sy, '#6bf0a8');
+            outline(() => { ctx.beginPath(); ctx.rect(b.x * sx, b.y * sy, b.w * sx, b.h * sy); }, '#5ee6a0');
+            label(`${words(b.label)} ${Math.round(b.score * 100)}%`, b.x * sx, b.y * sy, '#5ee6a0');
         });
         (r.lines || []).forEach(l => {
-            outline(() => { ctx.beginPath(); l.box.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy)); ctx.closePath(); }, '#6bf0a8');
+            outline(() => { ctx.beginPath(); l.box.forEach(([x, y], i) => i ? ctx.lineTo(x * sx, y * sy) : ctx.moveTo(x * sx, y * sy)); ctx.closePath(); }, '#5ee6a0');
             // Under the text, so the label never covers what was read.
             const left = Math.min(...l.box.map(([x]) => x)), bottom = Math.max(...l.box.map(([, y]) => y));
-            label(l.text, left * sx, bottom * sy + stroke * 1.5 + font * 1.35, '#6bf0a8');
+            label(l.text, left * sx, bottom * sy + stroke * 1.5 + font * 1.35, '#5ee6a0');
         });
         if (viewChecked(op)) {
             label(op.validation.accepted ? `✓ ${words(op.target_view)} · marker ${op.validation.matched_marker}` : `✗ ${(op.validation.reason || '').replace(/_/g, ' ')}`,
-                font * 0.6, font * 2, op.validation.accepted ? '#6bf0a8' : '#ff6f61', op.validation.accepted ? '#04140c' : '#1a0402');
+                font * 0.6, font * 2, op.validation.accepted ? '#5ee6a0' : '#ff6f61', op.validation.accepted ? '#062014' : '#1a0402');
         }
     }
 
