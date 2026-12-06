@@ -1,0 +1,5 @@
+/* Layout 1: the body map across the top left, the result beside it, conversation, rules and activity below. */
+.stage { grid-template-columns: 560px 560px 1fr; grid-template-rows: 52px 600px 1fr;
+    grid-template-areas: "top top top" "map map result" "voice rules activity"; }
+.map { grid-template-columns: 1fr 200px 1fr; gap: 0 26px; }
+.col { overflow: auto; }

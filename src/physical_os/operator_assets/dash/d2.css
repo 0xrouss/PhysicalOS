@@ -1,0 +1,9 @@
+/* Layout 2: the result large in the middle, the body map as a column on the left, OpenClaw and rules on the right. */
+.stage { grid-template-columns: 430px 1fr 470px; grid-template-rows: 52px 1fr 300px;
+    grid-template-areas: "top top top" "map result voice" "map activity rules"; }
+.map { grid-template-rows: 190px 1fr; grid-template-columns: 1fr; }
+.core { grid-row: 1; }
+#col-l { grid-row: 2; justify-content: flex-start; padding-left: 26px; overflow: auto; }
+#col-r { display: none; }
+.cube { width: 104px; height: 104px; }
+.halo { width: 180px; height: 180px; }

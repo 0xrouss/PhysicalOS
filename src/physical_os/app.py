@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from . import console, device_api, operator_api, voice_api
+from . import console, dashboard, device_api, operator_api, voice_api
 from .console import ConsoleState
 from .mcp_server import build_mcp
 from .missions import Missions
@@ -100,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(device_api.router)
     app.include_router(console.router)
     app.include_router(operator_api.router)
+    app.include_router(dashboard.router)
     app.include_router(voice_api.router)
     app.include_router(voice_api.inputs)
     app.mount("/", transport)
