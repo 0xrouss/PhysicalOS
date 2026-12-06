@@ -442,3 +442,33 @@ def test_demo_login_code_is_single_use(tmp_path):
         expired = app.state.runtime.console.issue_login(settings.operator_token, ttl_seconds=-1)
         assert (await client.post("/api/console/login", json={"code": expired})).status_code == 401
     run(settings, exercise)
+
+
+def test_plugging_in_a_device_adds_inventory_not_mcp_tools(tmp_path):
+    settings = settings_for(tmp_path)
+
+    async def exercise(app, client, operator):
+        mcp = {"Authorization": "Bearer " + settings.mcp_token, "Accept": "application/json, text/event-stream",
+               "Host": "127.0.0.1:8000"}
+        hello = await client.post("/mcp", headers=mcp, json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}})
+        assert hello.is_success, hello.text
+        session = {**mcp, **({"mcp-session-id": hello.headers["mcp-session-id"]} if "mcp-session-id" in hello.headers else {})}
+        await client.post("/mcp", headers=session, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+        async def served_tools():
+            reply = await client.post("/mcp", headers=session, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            return [tool["name"] for tool in reply.json()["result"]["tools"]]
+
+        before = (await client.get("/api/operator/state", headers=operator)).json()
+        assert before["mcp_tools"] == await served_tools() == [
+            "physical_list", "physical_execute", "physical_status", "physical_when"]
+        online = lambda state: [d for d in state["devices"] if d["status"] == "online"]
+        await Device(client, settings, "cam-01").register([{"name": CAMERA, "health": "ready"}])
+        await Device(client, settings, "arm-01").register([{"name": "arm.state.v1", "health": "ready",
+                                                             "input_schema": ARM["arm.state.v1"]["input_schema"],
+                                                             "output_schema": ARM["arm.state.v1"]["output_schema"]}])
+        after = (await client.get("/api/operator/state", headers=operator)).json()
+        assert len(online(after)) == len(online(before)) + 2
+        assert after["mcp_tools"] == before["mcp_tools"] == await served_tools()
+    run(settings, exercise)

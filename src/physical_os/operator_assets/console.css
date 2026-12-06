@@ -80,7 +80,7 @@ body:not(.detail) .tech { display: none !important; }
 .progress i { width: 1.3rem; height: .4rem; border-radius: 2px; background: var(--ink-3); }
 .progress i.on { background: var(--online); }
 .progress span { margin-left: .35rem; }
-.mission-actions { display: flex; gap: .4rem; margin-left: auto; }
+.mission-actions { display: flex; gap: .4rem; margin-left: auto; white-space: nowrap; }
 .top-right { display: flex; align-items: center; gap: 1rem; white-space: nowrap; color: var(--text-2); }
 /* Figures that tick in place keep their width; names like B601-DM keep normal spacing. */
 #clock, .progress, .count, .when, .joint .val, .entry time { font-variant-numeric: tabular-nums; }
@@ -90,6 +90,25 @@ body:not(.detail) .tech { display: none !important; }
 .link[data-state="live"]::before { background: var(--online); }
 .link[data-state="poll"]::before { background: var(--text-3); }
 #detail-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+#present-toggle[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+
+/* ---------- surface: devices and capabilities grow, the MCP tool count does not ---------- */
+.top { flex-wrap: wrap; row-gap: .5rem; }
+/* Its own row under the bar, so the mission controls keep their room. */
+.surface { order: 5; flex-basis: 100%; display: flex; align-items: baseline; gap: 1.1rem; white-space: nowrap; }
+.figure { display: flex; align-items: baseline; gap: .4rem; color: var(--text-2); font-size: .9rem; }
+.figure b { color: var(--text); font-size: 1.15rem; font-weight: 650; font-variant-numeric: tabular-nums; transition: color .4s; }
+.figure.fig-tools { padding-left: 1.1rem; border-left: 1px solid var(--line); }
+.figure .change { font-size: .85rem; font-weight: 650; animation: rise .35s ease-out; }
+.figure.moved b, .figure.moved .change { color: var(--accent); }
+.figure.held .change { color: var(--text-2); font-weight: 500; }
+.tool-names {
+    /* The caption wraps onto a hidden second line when the row is too narrow, instead of being cut mid-word. */
+    display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 1rem; align-items: baseline; height: 1.5em; overflow: hidden;
+    flex: 1; min-width: 0; font-family: var(--mono); font-size: .78rem; line-height: 1.5; color: var(--text-3);
+}
+.tool-names span { font-family: var(--sans); font-size: .85rem; color: var(--text-3); }
 
 /* ---------- buttons ---------- */
 .btn, .primary, .ghost {
@@ -131,8 +150,9 @@ body:not(.detail) .tech { display: none !important; }
 .attach .ident b { font-size: 1.9rem; line-height: 1.1; letter-spacing: -.015em; }
 .attach .ident .sub { color: var(--text-2); font-size: 1rem; }
 .attach.disconnected .ident .sub { color: var(--offline); }
+.stages.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .stages { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .5rem; list-style: none; margin: 0; padding: 0; }
-.stage { position: relative; padding-top: 1rem; color: var(--text-3); font-size: 1.1rem; white-space: nowrap; }
+.stage { position: relative; padding-top: 1rem; color: var(--text-3); font-size: 1.1rem; }
 .stage::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: .4rem; border-radius: 3px; background: var(--ink-3); }
 .stage.on { color: var(--text); }
 .stage.on::before { background: var(--online); transform-origin: left; }
@@ -144,6 +164,7 @@ body:not(.detail) .tech { display: none !important; }
 .attach .caps { display: flex; flex-wrap: wrap; gap: .4rem; grid-column: 2; align-items: center; }
 .attach .caps .chip { font-size: 1rem; padding: .25rem .65rem; border-radius: 6px; background: var(--ink-3); color: var(--text); animation: rise .35s ease-out backwards; }
 .attach .caps .lead { color: var(--online); font-weight: 650; margin-right: .3rem; }
+.attach .caps .same-tools { margin-left: .6rem; color: var(--text-2); font-size: .95rem; }
 .attach .note { grid-column: 2; font-size: 1.1rem; color: var(--text); }
 .attach.disconnected .note, .attach.failed .note { color: var(--offline); }
 
@@ -308,6 +329,7 @@ body:not(.detail) .tech { display: none !important; }
 
 /* ---------- voice: what the room just said, and the answer ---------- */
 .voice { display: grid; gap: .6rem; align-content: start; padding-right: .2rem; }
+.voice > * { min-width: 0; }
 .turn { display: grid; gap: .15rem; animation: rise .35s ease-out; }
 .turn .who-said { font-size: .85rem; font-weight: 650; }
 .turn.user .who-said { color: var(--text-2); }
@@ -318,6 +340,7 @@ body:not(.detail) .tech { display: none !important; }
 .turn.user { padding-left: .9rem; border-left: 3px solid var(--line); margin-top: .35rem; }
 .turn.step { padding-left: 1.2rem; color: var(--text-3); font-size: .9rem; }
 .turn.step .text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.turn.step .state { font-size: inherit; }
 .turn.old .text { font-size: 1.05rem; color: var(--text-2); }
 .turn .origin { font-weight: 400; color: var(--text-3); }
 
@@ -412,6 +435,39 @@ body:not(.detail) .tech { display: none !important; }
 .login label { display: grid; gap: .4rem; color: var(--text-2); }
 .login .primary { padding: .75rem; font-size: 1.05rem; }
 
+/* ---------- presentation mode (Present button, P, or ?stage=1): read from the back of a hall or on video ----------
+   Larger type, the agent surface on its own row, Live and the voice feed take the room the idle panels leave. */
+html.presenting { font-size: clamp(17px, 1.22vw, 34px); }
+.presenting .top { row-gap: .7rem; }
+.presenting .surface { gap: 2.2rem; padding-top: .7rem; border-top: 1px solid var(--line-soft); }
+.presenting .figure { font-size: 1.05rem; gap: .6rem; }
+.presenting .figure b { font-size: 2rem; letter-spacing: -.02em; }
+.presenting .figure.fig-tools { padding-left: 2.2rem; }
+.presenting .figure .change { font-size: 1.05rem; }
+.presenting .tool-names { font-size: .85rem; color: var(--text-2); }
+@media (max-width: 1500px) { .presenting .tool-names { font-size: .72rem; } }
+.presenting .tool-names span { font-family: var(--sans); font-size: .95rem; color: var(--text-3); }
+.presenting .mission-actions .btn { font-size: .85rem; }
+.presenting .views.idle, .presenting .rules-wrap.idle, .presenting .transports { display: none; }
+.presenting .turn.step.step-decision { display: none; }
+.presenting .turn.step { font-size: 1rem; color: var(--text-2); padding-left: .9rem; }
+.presenting .turn.user .text { font-size: 1.45rem; }
+.presenting .turn.agent .text { font-size: 1.2rem; }
+.presenting .turn.old .text { font-size: .95rem; }
+.presenting .device { padding: .7rem .8rem .75rem; gap: .5rem; }
+.presenting .cap { font-size: .85rem; padding: .28rem .5rem; }
+.presenting .attach { padding: .8rem 1.2rem; gap: .6rem 1.6rem; }
+.presenting .attach .caps .chip { font-size: .95rem; padding: .2rem .55rem; }
+.presenting .stage { font-size: .95rem; }
+@media (min-width: 1101px) {
+    .presenting body { grid-template-rows: auto auto minmax(22rem, 1fr); }
+    .presenting .grid { grid-template-columns: minmax(0, 23fr) minmax(0, 47fr) minmax(0, 30fr); gap: 1.1rem; padding-top: .8rem; }
+    /* With the idle panels gone the Result panel (and Live) takes the whole column height. */
+    .presenting .stage-col { display: flex; flex-direction: column; }
+    .presenting .stage-col .spotlight { flex: 1 1 auto; min-height: 0; }
+    .presenting .feed-col { grid-template-rows: minmax(13rem, 3fr) minmax(5rem, 1fr); }
+}
+
 /* ---------- motion ---------- */
 @keyframes drop { from { opacity: 0; transform: translateY(-12px); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
@@ -432,7 +488,7 @@ body:not(.detail) .tech { display: none !important; }
     .plug { padding: 0 16px; }
     .attach { grid-template-columns: minmax(0, 1fr); }
     .attach .caps, .attach .note { grid-column: 1; }
-    .stage { font-size: .95rem; white-space: normal; }
+    .stage { font-size: .95rem; }
     .arm { grid-template-columns: minmax(0, 1fr); }
     .arm-canvas { min-height: 22rem; }
     .arm-side { border-left: 0; border-top: 1px solid var(--line-soft); }

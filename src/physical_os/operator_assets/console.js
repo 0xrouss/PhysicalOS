@@ -5,6 +5,7 @@
     const VIEWS = ['front', 'side', 'back'];
     const STAGES = [['connected', 'Connected'], ['identified', 'Identified'], ['deployed', 'Adapter deployed'],
         ['registered', 'Registered'], ['capabilities', 'Capabilities live']];
+    const LEARN_STAGES = [['connected', 'Connected'], ['unknown', 'Not recognised'], ['learning', 'Learning with an OpenClaw skill'], ['capabilities', 'Online']];
     const TRANSPORTS = { network: 'USB network', usb: 'USB', serial: 'USB serial', wifi: 'Wi-Fi' };
     const WHO = { agent: 'OpenClaw', voice: 'Voice', operator: 'Console', system: 'System' };
     const STATE_TEXT = { succeeded: 'Done', failed: 'Failed', cancelled: 'Cancelled', running: 'Running…', accepted: 'Starting…', unknown: 'Unknown' };
@@ -297,6 +298,43 @@
         }
     }
 
+    // ---------- surface: what the agent sees ----------
+    // Devices and capabilities grow as hardware is plugged in; the MCP tool list is fixed. Changes flash briefly so the
+    // room sees two numbers move and the third stay put.
+    const surfaceSeen = {};
+    const surfaceMarks = {};
+    function renderSurface() {
+        const body = S.devices.filter(d => d.status === 'online');
+        const tools = S.mcp_tools || [];
+        const figures = [
+            ['devices', 'Devices', body.length, 'Devices online, the same count as Body'],
+            ['capabilities', 'Capabilities', body.reduce((n, d) => n + d.capabilities.length, 0), 'Actions those devices declare, read by the agent with physical_list'],
+            ['tools', 'MCP tools', tools.length, `One MCP server with fixed tools: ${tools.join(', ')}. Plugging in hardware adds inventory, never tools.`],
+        ];
+        const now = Date.now();
+        let grew = false;
+        for (const [key, , value] of figures) {
+            const before = surfaceSeen[key];
+            if (before !== undefined && before !== value) {
+                surfaceMarks[key] = { delta: value - before, until: now + 8000 };
+                if (key !== 'tools') grew = true;
+            }
+            surfaceSeen[key] = value;
+        }
+        if (grew && !(surfaceMarks.tools?.until > now && surfaceMarks.tools.delta)) surfaceMarks.tools = { delta: 0, until: now + 8000 };
+        const key = JSON.stringify([figures, Object.entries(surfaceMarks).filter(([, m]) => m.until > now)]);
+        const box = $('#surface');
+        if (box.dataset.key === key) return;
+        box.dataset.key = key;
+        fill(box, figures.map(([name, label, value, about]) => {
+            const mark = surfaceMarks[name]?.until > now ? surfaceMarks[name] : null;
+            const change = !mark ? null : mark.delta ? `${mark.delta > 0 ? '+' : '−'}${Math.abs(mark.delta)}` : 'unchanged';
+            return el('div', { class: `figure fig-${name} ${mark ? (mark.delta ? 'moved' : 'held') : ''}`, title: about },
+                el('span', { class: 'label' }, label), el('b', {}, String(value)), change && el('span', { class: 'change' }, change));
+        }), el('div', { class: 'tool-names' }, tools.join(' · '), el('span', {}, 'Same tools for every device.')));
+        if (Object.values(surfaceMarks).some(m => m.until > now)) setTimeout(() => S && renderSurface(), 8100);
+    }
+
     // ---------- plug & play ----------
     function renderPlug() {
         const now = Date.now();
@@ -307,7 +345,7 @@
             if (item.stage === 'capabilities') {
                 // A device already attached when discovery started reports every stage at once: no ceremony.
                 const took = (new Date(item.updated_at) - new Date(item.first_seen_at)) / 1000;
-                return took > 1.5 && age < (learnedLive(item) ? 120 : 20);
+                return took > 1.5 && age < (learnedLive(item) ? 120 : presenting() ? 60 : 20);
             }
             return age < 180;
         }).slice(-3);
@@ -318,7 +356,7 @@
                 card = el('article', { 'data-first': item.first_seen_at });
                 nodes.plug.set(item.connection, card);
             }
-            const sig = `${item.stage}|${item.updated_at}`;
+            const sig = `${item.stage}|${item.updated_at}|${byId(item.device_id)?.capabilities.length || 0}`;
             if (card.dataset.sig === sig) return card;
             card.dataset.sig = sig;
             const failed = item.stage === 'error';
@@ -343,6 +381,9 @@
                 card.append(learnSteps(item));
             } else if (item.stage === 'disconnected') {
                 card.append(el('div', { class: 'note' }, 'Its capabilities are gone. The rest of the body keeps working.'));
+            } else if (learned || item.history?.some(h => h.stage === 'unknown')) {
+                card.append(el('ol', { class: 'stages four', 'aria-label': 'Plug and learn progress' }, LEARN_STAGES.map(([key, label]) =>
+                    el('li', { class: `stage ${item.stage === 'capabilities' || item.history?.some(h => h.stage === key) ? 'on' : ''}` }, el('span', { class: 'mark' }, label)))));
             } else {
                 card.append(el('ol', { class: 'stages', 'aria-label': 'Plug and play progress' }, STAGES.map(([key, label], i) => {
                     const k = i + 1;
@@ -352,10 +393,14 @@
                         el('small', { class: 'tech' }, history ? `${time(history.at)}${history.detail ? ` · ${history.detail}` : ''}` : ''));
                 })));
                 if (failed) card.append(el('div', { class: 'note' }, item.detail || 'Setup failed.'));
-                if (item.capabilities?.length) {
-                    card.append(el('div', { class: 'caps' }, el('span', { class: 'lead' }, `${item.capabilities.length} new capabilit${item.capabilities.length === 1 ? 'y' : 'ies'}`),
-                        item.capabilities.map((c, i) => el('span', { class: 'chip', title: c, style: `animation-delay:${i * 90}ms` }, capTitle(c)))));
-                }
+            }
+            // Once online, list every action the device registered, not just the ones discovery announced.
+            const registered = item.stage === 'capabilities' && byId(item.device_id)?.capabilities.map(c => c.name);
+            const actions = registered?.length ? registered : item.stage === 'disconnected' ? [] : item.capabilities || [];
+            if (actions.length) {
+                card.append(el('div', { class: 'caps' }, el('span', { class: 'lead' }, `${actions.length} new action${actions.length === 1 ? '' : 's'}`),
+                    actions.map((c, i) => el('span', { class: 'chip', title: c, style: `animation-delay:${i * 90}ms` }, c === 'vision.preview.v1' ? 'Live view' : capTitle(c))),
+                    el('span', { class: 'same-tools' }, `MCP tools still ${(S.mcp_tools || []).length}`)));
             }
             return card;
         }));
@@ -473,6 +518,8 @@
     function renderViews() {
         const mission = S.mission;
         const key = JSON.stringify([mission?.mission_id, mission?.accepted_views, (mission?.evidences || []).map(e => e.evidence_id)]);
+        // Presentation mode hides the three-view board until the challenge has a verified view to show.
+        $('#views').classList.toggle('idle', !VIEWS.some(v => mission?.accepted_views?.[v]));
         if ($('#views').dataset.key === key) return;
         $('#views').dataset.key = key;
         $('#views').replaceChildren(...VIEWS.map(view => {
@@ -659,18 +706,40 @@
         sync(box, items.map((item, index) => {
             let node = nodes.voice.get(item.id);
             const [cls, label, origin] = role(item);
+            if (cls === 'step') {
+                node = node || el('div');
+                nodes.voice.set(item.id, node);
+                const text = item.text || (item.details ? JSON.stringify(item.details) : '');
+                const op = item.details?.operation_id && S.operations.find(o => o.operation_id === item.details.operation_id);
+                const [state, stateText] = op ? opState(op) : [];
+                const device = item.details?.device_id ? ` · ${deviceShort(item.details.device_id)}` : '';
+                const sig = `${text}|${state}`;
+                if (node.dataset.sig !== sig) {
+                    node.dataset.sig = sig;
+                    node.className = `turn step ${item.type === 'voice.action' ? 'step-action' : 'step-decision'}`;
+                    node.title = text;
+                    fill(node, el('div', { class: 'text' }, '→ ', TITLES[text] ? `${TITLES[text]}${device}` : text,
+                        state ? el('span', { class: `state ${state}` }, ` ${stateText}`) : null));
+                }
+                return node;
+            }
             if (!node) {
                 const text = item.text || (item.details ? JSON.stringify(item.details) : '');
-                node = cls === 'step'
-                    ? el('div', { class: 'turn step', title: text }, el('div', { class: 'text' }, `→ ${text}`))
-                    : el('div', { class: `turn ${cls}` }, el('div', { class: 'who-said' }, label, origin && el('span', { class: 'origin' }, origin), tech(` ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`)),
+                node = el('div', { class: `turn ${cls}` }, el('div', { class: 'who-said' }, label, origin && el('span', { class: 'origin' }, origin), tech(` ${time(item.created_at)}${item.language ? ` · ${item.language}` : ''}`)),
                         el('div', { class: 'text' }, text));
                 nodes.voice.set(item.id, node);
             }
             node.classList.toggle('old', cls !== 'step' && index < lastUser);
             return node;
         }));
-        if (box.lastElementChild !== before) box.scrollTop = box.scrollHeight;
+        if (box.lastElementChild !== before || box.dataset.pinned !== '0') box.scrollTop = box.scrollHeight;
+    }
+
+    // The newest exchange stays in view when the column shrinks (a plug card appears) unless someone scrolled back.
+    {
+        const box = $('#voice');
+        box.addEventListener('scroll', () => { box.dataset.pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 24 ? '1' : '0'; });
+        new ResizeObserver(() => { if (box.dataset.pinned !== '0') box.scrollTop = box.scrollHeight; }).observe(box);
     }
 
     // ---------- talk: typed or recorded orders from this console ----------
@@ -1474,6 +1543,21 @@
         status(text) { $('#link').title = text; },
     };
 
+    // ---------- presentation mode: larger type and a calmer layout for a projector or a recording ----------
+    function presenting() { return document.documentElement.classList.contains('presenting'); }
+    function setPresenting(on, remember = true) {
+        document.documentElement.classList.toggle('presenting', on);
+        $('#present-toggle').setAttribute('aria-pressed', String(on));
+        if (remember) try { localStorage.setItem('physical-os-present', on ? '1' : ''); } catch (error) { /* private window */ }
+        if (S) render();
+    }
+    {
+        const asked = new URLSearchParams(location.search).get('stage');
+        if (asked !== null) setPresenting(!['0', 'false', 'off'].includes(asked), false);
+        else try { setPresenting(localStorage.getItem('physical-os-present') === '1', false); } catch (error) { setPresenting(false, false); }
+    }
+    $('#present-toggle').addEventListener('click', () => setPresenting(!presenting()));
+
     // ---------- detail mode ----------
     function setDetail(on) {
         document.body.classList.toggle('detail', on);
@@ -1483,9 +1567,10 @@
     try { setDetail(localStorage.getItem('physical-os-detail') === '1'); } catch (error) { setDetail(false); }
     $('#detail-toggle').addEventListener('click', () => setDetail(!document.body.classList.contains('detail')));
     document.addEventListener('keydown', event => {
-        if (event.key !== 'd' && event.key !== 'D') return;
+        if (!['d', 'D', 'p', 'P'].includes(event.key)) return;
         if (event.metaKey || event.ctrlKey || event.altKey || event.target.closest('input, textarea, select, dialog')) return;
-        setDetail(!document.body.classList.contains('detail'));
+        if (event.key === 'p' || event.key === 'P') setPresenting(!presenting());
+        else setDetail(!document.body.classList.contains('detail'));
     });
 
     function describeCondition({ predicate, device_id }) {
@@ -1510,6 +1595,7 @@
     let ruleAlertsKey = '';
     function renderRules() {
         const rules = S.rules || [];
+        $('.rules-wrap').classList.toggle('idle', !rules.length && !(S.rule_alerts || []).length);
         const key = JSON.stringify(rules);
         if (key !== rulesKey) {
             rulesKey = key;
@@ -1554,6 +1640,7 @@
     function render() {
         if (!S) return;
         renderHeader();
+        renderSurface();
         renderPlug();
         renderDevices();
         renderViews();

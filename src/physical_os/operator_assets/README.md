@@ -23,6 +23,10 @@ Simula dos PineaCam, un StickS3 y el reBot B601-DM del adaptador `adapters/seeed
 
 Por defecto no se ven datos técnicos: ids de dispositivo, épocas, VID:PID, nombres `*.v1`, latencias, la marca `declared`, el bloque de transportes ni el JSON de argumentos y resultados. La tecla `D` o el botón **Details** de la cabecera los muestran; la preferencia se recuerda en ese navegador. La cabecera indica una sola vez si el perfil es `Simulation` o `Hardware`.
 
+Bajo la cabecera, una fila fija muestra **Devices**, **Capabilities** y **MCP tools** (este último sale de `mcp_tools` en `/api/operator/state`, el mismo catálogo que devuelve `tools/list`). Al enchufar algo, los dos primeros suben y se resaltan con `+N`; MCP tools marca `unchanged`, porque cada dispositivo añade inventario, no herramientas.
+
+**Modo presentación** para proyector o vídeo: botón **Present**, tecla `P` o `?stage=1` (`?stage=0` lo quita sin tocar la preferencia guardada). Agranda la letra, pone las cifras y las cuatro herramientas en grande, oculta los paneles vacíos (vistas del reto sin verificar, reglas vacías, transportes) para que Live y la voz ocupen su sitio, muestra cada paso de voz como acción legible con su resultado, y deja la tarjeta del dispositivo recién enchufado 60 s con todas sus acciones.
+
 ## Qué muestra
 
 - **Body:** un panel por dispositivo registrado, con nombre legible, transporte (o «Last seen» si está offline), recursos ocupados y todas sus capacidades; la época y los datos escalares de `metadata` y `properties` van al modo detalle. Los botones se generan desde `physical_list`: un dispositivo nuevo, incluido uno aprendido con `learn-unknown-device`, aparece con sus capacidades declaradas sin cambiar la consola. En modo detalle, las capacidades declaradas por el dispositivo llevan la marca `declared`.
