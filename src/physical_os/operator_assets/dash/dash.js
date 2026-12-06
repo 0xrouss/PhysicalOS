@@ -325,7 +325,8 @@
         if (live) stopLive();
         const op = pickOp(m);
         if (!op) {
-            head.replaceChildren(el('span', { class: 'r-title', text: 'Result' }), el('span', { class: 'r-meta', text: 'Press an action on a device' }));
+            head.replaceChildren(...(simple ? [] : [el('span', { class: 'r-title', text: 'Result' }), el('span', { class: 'r-meta', text: 'Press an action on a device' })]));
+            if (simple) $('#result-empty').textContent = m.empty ? '' : 'Press Photo or Live';
             $('#result-empty').hidden = false; $('#answer').hidden = true;
             return;
         }
@@ -335,7 +336,7 @@
         head.replaceChildren(...[el('span', { class: 'r-title', text: simple ? device : `${action(op.capability)} · ${device}` }),
             simple && done(op.state) ? null : el('span', { class: `r-state s-${op.state}`, text: STATE[op.state] || op.state }),
             simple ? null : el('span', { class: 'r-meta', text: [clock(op.created_at), done(op.state) ? secs(op.created_at, op.finished_at) : ''].filter(Boolean).join(' · ') })].filter(Boolean));
-        const text = op.error ? (simple ? humanFailure(op, m) : op.error.message) : r.answer || (r.lines ? r.lines.map(l => l.text).join(' · ') : '')
+        const text = op.error ? (simple ? humanFailure(op, m) : op.error.message) : (simple ? clean(r.answer) : r.answer) || (r.lines ? r.lines.map(l => l.text).join(' · ') : '')
             || (r.boxes ? (r.boxes.length ? r.boxes.map(b => `${b.label} ${Math.round(b.score * 100)}%`).join(' · ') : 'No objects found') : '');
         const answer = $('#answer');
         answer.hidden = !text;
@@ -419,6 +420,7 @@
         const input = $('#talk-text');
         const text = input.value.trim();
         if (!text) return;
+        if (window.Show.scene) { input.value = ''; return toast('This is a staged scene: nothing is sent.', false); }
         input.disabled = true;
         try {
             const response = await fetch('/api/operator/voice-input?speak=1', {
@@ -449,7 +451,7 @@
 
     function renderLastTurn(m) {
         const t = m.turns[m.turns.length - 1];
-        const sig = t ? `${t.id}${t.reply}${t.calls.map(c => c.state)}` : '';
+        const sig = t ? `${t.id}${t.reply}${t.calls.map(c => c.state)}` : (m.empty ? 'E' : '');
         if (sig === voiceSig) return;
         const fresh = voiceSig !== null && t && !voiceSig.startsWith(t.id);
         voiceSig = sig;
@@ -458,7 +460,7 @@
             el('div', { class: 'said', text: `“${t.said || '…'}”` }),
             el('div', { class: 'reply-row' }, call ? el('span', { class: 'did', text: `${call.device} · ${call.label}` }) : null,
                 el('span', { class: `reply${t.reply ? '' : ' wait'}`, text: t.reply || 'OpenClaw is working…' })))]
-            : [el('div', { class: 'said hint', text: 'Say “what do you see?”' })]));
+            : m.empty ? [] : [el('div', { class: 'said hint', text: 'Say “what do you see?”' })]));
     }
 
     // ---------- rules ----------
@@ -564,7 +566,32 @@
     }
     $('#clear-activity')?.addEventListener('click', () => { clearedAt = Date.now(); actSig = null; if (M) renderDrawer(M); });
 
+    // Replies never show engine or model names, or a "Simulation:" prefix.
+    const ENGINE = /\b(MiniCPM[\w-]*|YOLO\w*|Gemma\w*|Qwen\w*|Llama\w*|GPT[\w.-]*|Claude|Gemini|ModelBest|OpenAI)\b/i;
+    function clean(text) {
+        if (!text) return text;
+        let t = String(text).replace(/^\s*Simulaci(on|ón)\s*:\s*/i, '').replace(/^\s*Simulat(ion|ed)\s*:\s*/i, '');
+        const seen = t.match(/detec\S*[^:]*:\s*([^.;]+)/i);
+        if (seen && ENGINE.test(t)) {
+            const labels = seen[1].split(/,|\by\b|\band\b/).map(x => x.trim()).filter(Boolean);
+            const a = w => (/^[aeiou]/i.test(w) ? `an ${w}` : `a ${w}`);
+            return labels.length ? `I see ${labels.map(a).join(' and ')}.` : 'I do not see anything.';
+        }
+        const kept = t.split(/(?<=[.;!?])\s+/).filter(x => !ENGINE.test(x));
+        return kept.join(' ').trim() || 'I could not look right now.';
+    }
+    // Simple layout: only what is connected counts and is shown; with nothing connected the dashboard is empty.
+    function visible(m) {
+        const devices = m.devices.filter(d => d.online || d.fresh);
+        const empty = !devices.length;
+        return { ...m, devices, capabilities: devices.reduce((n, d) => n + d.actions.length, 0),
+                 turns: empty ? [] : m.turns.map(t => ({ ...t, reply: clean(t.reply) })),
+                 rules: empty ? [] : m.rules, alerts: empty ? [] : m.alerts, operations: empty ? [] : m.operations,
+                 lastOp: empty ? null : m.lastOp, arrival: empty ? null : m.arrival, empty };
+    }
+
     function render(m) {
+        if (simple) { m = visible(m); if (m.empty && live) stopLive(); document.body.dataset.empty = m.empty ? '1' : ''; }
         M = m;
         if (simple) tellFailures(m);
         renderTop(m);

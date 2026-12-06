@@ -45,6 +45,7 @@
         const adapter = device.adapter_kind || '';
         const caps = (device.capabilities || []).map(c => c.name || c).join(' ');
         if (adapter === 'voice') return 'Microphone';
+        if (/lamp/i.test(`${adapter} ${device.label || ''}`)) return 'Lamp';
         if (adapter === 'pinecone' || /^vision\./.test(caps) && !/arm\.|motion\./.test(caps)) return 'Camera';
         if (/seeed|rebot|arm/.test(adapter) || /arm\.|motion\.|joint/.test(caps)) return 'Robot arm';
         if (/serial|learned/.test(adapter)) return 'Learned device';
@@ -201,8 +202,45 @@
         return { label: action(step.capability), who: names.get(step.device_id) || step.device_id || '' };
     }
 
+    // ---------- scenes ----------
+    // /dashboard/1?scene=connected or ?scene=empty draws a fixed staged state in the browser for recordings.
+    // Nothing is read from or sent to PhysicalOS in a scene: actions only light up locally.
+    const SCENE = (() => { const s = new URLSearchParams(location.search).get('scene'); return ['connected', 'empty'].includes(s) ? s : null; })();
+    const cap = (name, extra = {}) => ({ name, health: 'ready', properties: {}, ...extra });
+    function sceneState() {
+        const now = new Date(), iso = new Date(now - 10 * 60000).toISOString();
+        const base = { server_time: now.toISOString(), devices: [], arms: {}, operations: sceneOps, events: [], voice: [], rules: [], rule_alerts: [], discovery: [],
+                       mcp_tools: ['physical_list', 'physical_execute', 'physical_status', 'physical_when'], next_event_id: 0 };
+        if (SCENE === 'empty') return base;
+        const device = (id, label, adapter, capabilities) => ({ device_id: id, label, adapter_kind: adapter, capabilities, status: 'online', simulated: false });
+        base.devices = [
+            device('pineacam', 'PineaCam', 'pinecone', [cap('vision.capture.v1'), cap('vision.preview.v1'), cap('vision.describe.v1'), cap('vision.detect.v1'), cap('vision.ocr.v1')]),
+            device('rebot-arm', 'reBot Arm B601', 'seeed_arm', [cap('arm.home.v1'), cap('arm.stop.v1'), cap('arm.state.v1'),
+                cap('arm.gesture.v1', { input_schema: { properties: { name: { enum: ['wave', 'nod', 'look_down', 'shake'] } } } })]),
+            device('autonomous-lamp', 'Autonomous Lamp', 'lamp', [cap('lamp.light_on.v1'), cap('lamp.follow.v1'), cap('lamp.nod.v1'), cap('lamp.light_off.v1'), cap('lamp.look_down.v1')]),
+        ];
+        base.discovery = [{ connection: 'sticks3', stage: 'voice_usb', hardware: 'StickS3', transport: 'serial', first_seen_at: iso, updated_at: iso, history: [] }];
+        base.events = base.devices.map(d => ({ type: 'device.joined', device_id: d.device_id, created_at: iso }));
+        base.arms = { 'rebot-arm': { joints: [0, -0.5, 1.1, 0.4, 0, 0.2].map((position_rad, i) => ({ joint_id: `j${i + 1}`, position_rad })) } };
+        return base;
+    }
+    const sceneOps = [];
+    function sceneApi(path, body, method) {
+        if (path.startsWith('/api/operator/state')) return sceneState();
+        if (path.startsWith('/api/operator/voice-events')) return { bridge_online: true, events: [] };
+        if (path === '/api/operator/invoke' && body) {
+            const at = new Date().toISOString();
+            const op = { operation_id: `scene-${Date.now()}`, device_id: body.device_id, capability: body.capability, arguments: body.arguments, state: 'succeeded', created_at: at, finished_at: at, result: {} };
+            sceneOps.unshift(op);
+            return op;
+        }
+        if (method !== 'GET') return { ok: true };
+        throw Object.assign(new Error('Not available in this scene'), { code: 'SCENE' });
+    }
+
     // ---------- API ----------
     async function api(path, body, method = body ? 'POST' : 'GET') {
+        if (SCENE) return sceneApi(path, body, method);
         const response = await fetch(path, {
             method, cache: 'no-store', body: body ? JSON.stringify(body) : undefined,
             headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
@@ -320,6 +358,12 @@
                 .catch(() => signOut('That sign-in link has expired. Paste the operator token.'));
             return;
         }
+        if (SCENE) {
+            document.body.dataset.scene = SCENE;
+            state = sceneState(); $('#show-login').hidden = true; paint();
+            setInterval(() => { state = sceneState(); paint(); }, 1000);
+            return;
+        }
         let saved = null;
         try { saved = sessionStorage.getItem(KEY); } catch (error) { /* private window */ }
         if (saved) open(saved); else signOut('');
@@ -328,5 +372,5 @@
     const CUBE = '<svg viewBox="2 2 28 28" aria-hidden="true"><path d="M4.6 10.045 L4.6 22.655 L15.4 28.955 L15.4 16.345 Z" fill="#2FA36F"/><path d="M16.6 16.345 L16.6 28.955 L27.4 22.655 L27.4 10.045 Z" fill="#1B6B48"/><path d="M16 2.695 L11.191 5.5 L16 8.305 L20.809 5.5 Z" fill="#5EE6A0"/><path d="M22 6.195 L17.191 9 L22 11.805 L26.809 9 Z" fill="#5EE6A0"/><path d="M16 9.695 L11.191 12.5 L16 15.305 L20.809 12.5 Z" fill="#5EE6A0"/><path d="M10 6.195 L5.191 9 L10 11.805 L14.809 9 Z" fill="#5EE6A0"/></svg>';
     const ago = ms => ms < 5000 ? 'just now' : ms < 60000 ? `${Math.round(ms / 1000)} s ago` : ms < 3600000 ? `${Math.round(ms / 60000)} min ago` : `${Math.round(ms / 3600000)} h ago`;
 
-    window.Show = { start, el, image, action, CUBE, ago, $, api, refresh: () => soon(0), token: () => token };
+    window.Show = { start, el, image, action, CUBE, ago, $, api, refresh: () => (SCENE ? (state = sceneState(), paint()) : soon(0)), token: () => token, scene: SCENE };
 })();

@@ -157,3 +157,12 @@
 .col:has(.node.expanded), .map-panel:has(.node.expanded) { z-index: 50; }
 .node .name { overflow-wrap: normal; font-size: 28px; }
 .node .name .word { white-space: nowrap; }
+/* Nothing connected: the four devices PhysicalOS knows wait as faint silhouettes around the prompt */
+.map-panel:has(#map-empty:not([hidden])) .shelf { position: absolute; left: 0; right: 0; bottom: 24px; justify-content: center; gap: 56px; opacity: .32; }
+.map-panel:has(#map-empty:not([hidden])) .shelf-k { display: none; }
+.map-panel:has(#map-empty:not([hidden])) .ghost { flex-direction: column; gap: 10px; padding: 0; }
+.map-panel:has(#map-empty:not([hidden])) .ghost canvas.model { width: 120px; height: 120px; background: transparent; }
+.map-panel:has(#map-empty:not([hidden])) .ghost b { font-size: 18px; }
+.map-panel:has(#map-empty:not([hidden])) .map-empty { inset: 60px 0 auto; }
+.map-panel:has(#map-empty:not([hidden])) .core { opacity: .5; }
+body[data-empty="1"] #new-rule { display: none; }
