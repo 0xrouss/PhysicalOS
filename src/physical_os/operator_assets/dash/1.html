@@ -8,61 +8,65 @@
 <link rel="stylesheet" href="/dash/dash.css">
 <link rel="stylesheet" href="/dash/d1.css">
 </head>
-<body data-map="wide">
+<body data-map="wide" data-simple="1">
 <main class="stage" id="stage">
     <header class="top">
         <img class="logo" src="/brand/physicalos-logo-dark.svg" alt="PhysicalOS">
         <div class="counters">
-            <div class="counter key"><b id="n-tools">4</b><span>MCP tools<small>fixed</small></span></div>
+            <div class="counter key"><b id="n-tools">4</b><span>MCP tools<small id="tool-used">always</small></span></div>
             <div class="counter"><b id="n-devices">0</b><span>Devices</span></div>
             <div class="counter"><b id="n-actions">0</b><span>Capabilities</span></div>
         </div>
-        <div class="tools" id="tools"></div>
-        <div class="status"><span class="live-dot"></span><span id="profile"></span><span id="clock"></span></div>
+        <div class="tools" id="tools" hidden></div>
+        <div class="status" hidden><span id="profile"></span><span id="clock"></span></div>
+        <button type="button" class="ghost-btn" id="show-activity">Activity</button>
         <button type="button" class="stop" id="stop" title="Stop every arm, cancel every rule and close Live">STOP</button>
     </header>
     <section class="panel map-panel">
-        <div class="panel-head"><span>Body</span><span class="sub">one MCP · every device</span></div>
         <div class="map" id="map">
             <svg class="wires" id="wires" aria-hidden="true"></svg>
             <div class="col" id="col-l"></div>
             <div class="core"><div class="halo"></div><div class="cube" id="cube"></div><div class="core-label">PhysicalOS</div></div>
             <div class="col" id="col-r"></div>
-            <div class="map-empty" id="map-empty" hidden><b>Plug in a device</b><span>It is discovered, identified and its actions appear here.</span></div>
+            <div class="map-empty" id="map-empty" hidden><b>Plug in a device</b><span>It appears here on its own.</span></div>
         </div>
         <div class="shelf" id="shelf" hidden></div>
     </section>
     <section class="panel result-panel">
         <div class="panel-head result-head" id="result-head"></div>
-        <div class="frame-wrap"><canvas id="frame" width="640" height="480"></canvas><div class="result-empty" id="result-empty">Take a photo, open Live or detect objects on a camera.</div></div>
+        <div class="frame-wrap"><canvas id="frame" width="640" height="480"></canvas><div class="result-empty" id="result-empty">Press Photo or Live</div></div>
         <div class="answer" id="answer" hidden></div>
     </section>
     <section class="panel voice-panel">
-        <div class="panel-head"><span>OpenClaw</span><span class="sub" id="voice-status"></span></div>
+        <div class="voice-k">OpenClaw<span id="voice-status"></span></div>
         <div class="turns" id="turns"></div>
-        <form class="talk" id="talk"><input id="talk-text" autocomplete="off" placeholder="Talk to OpenClaw: “¿qué ves?”, “saluda”, “avísame si se va la botella”" aria-label="Message to OpenClaw"><button type="submit">Send</button></form>
+        <form class="talk" id="talk"><input id="talk-text" autocomplete="off" placeholder="Talk to OpenClaw" aria-label="Message to OpenClaw"><button type="submit">Send</button></form>
+        <div class="rules-strip"><div class="rule-list" id="rule-list"></div><button type="button" class="ghost-btn" id="new-rule">+ Rule</button></div>
     </section>
-    <section class="panel rules-panel">
-        <div class="panel-head"><span>Rules</span><span class="sub">physical_when</span></div>
-        <div class="rule-list" id="rule-list"></div>
-        <form class="rule-form" id="rule-form">
-            <select id="rule-device" aria-label="Camera"></select>
-            <select id="rule-when" aria-label="Condition">
-                <option value="object_appears:person">a person appears</option>
-                <option value="object_disappears:person">the person leaves</option>
-                <option value="object_appears:bottle">a bottle appears</option>
-                <option value="object_disappears:bottle">the bottle leaves</option>
-                <option value="object_appears:cup">a cup appears</option>
-            </select>
-            <select id="rule-then" aria-label="Then"><option value="say">say</option><option value="photo">take a photo</option></select>
-            <input id="rule-say" placeholder="what to say (optional)" aria-label="What to say">
-            <button type="submit" id="rule-create">Create rule</button>
-        </form>
-    </section>
-    <section class="panel activity-panel">
-        <div class="panel-head"><span>Activity</span><span class="sub">operations</span></div>
-        <div class="activity" id="activity"></div>
-    </section>
+    <div class="overlay" id="rule-modal" hidden>
+        <div class="sheet">
+            <div class="sheet-head"><b>New rule</b><button type="button" class="ghost-btn" data-close>Close</button></div>
+            <form class="rule-form" id="rule-form">
+                <select id="rule-device" aria-label="Camera"></select>
+                <select id="rule-when" aria-label="Condition">
+                    <option value="object_appears:person">a person appears</option>
+                    <option value="object_disappears:person">the person leaves</option>
+                    <option value="object_appears:bottle">a bottle appears</option>
+                    <option value="object_disappears:bottle">the bottle leaves</option>
+                    <option value="object_appears:cup">a cup appears</option>
+                </select>
+                <select id="rule-then" aria-label="Then"><option value="say">say</option><option value="photo">take a photo</option></select>
+                <input id="rule-say" placeholder="what to say" aria-label="What to say">
+                <button type="submit" id="rule-create">Create rule</button>
+            </form>
+        </div>
+    </div>
+    <div class="overlay drawer" id="activity-drawer" hidden>
+        <div class="sheet">
+            <div class="sheet-head"><b>Activity</b><span><button type="button" class="ghost-btn" id="clear-activity" title="Clears this view only; nothing is deleted">Clear</button><button type="button" class="ghost-btn" data-close>Close</button></span></div>
+            <div class="activity" id="activity"></div>
+        </div>
+    </div>
     <div class="toast" id="toast" hidden></div>
 </main>
 <div class="show-login" id="show-login" hidden>

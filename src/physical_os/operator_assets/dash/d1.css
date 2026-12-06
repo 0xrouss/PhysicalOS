@@ -1,5 +1,168 @@
-/* Layout 1: the body map across the top left, the result beside it, conversation, rules and activity below. */
-.stage { grid-template-columns: 560px 560px 1fr; grid-template-rows: 52px 600px 1fr;
-    grid-template-areas: "top top top" "map map result" "voice rules activity"; }
-.map { grid-template-columns: 1fr 200px 1fr; gap: 0 26px; }
-.col { overflow: auto; }
+/* Dashboard 1 · simple: big models, three actions per device, one conversation strip. Built for a screen seen from afar. */
+.stage { grid-template-columns: 1fr 660px; grid-template-rows: 92px 1fr 210px; gap: 20px; padding: 22px 28px 26px;
+    grid-template-areas: "top top" "map result" "voice voice"; font-size: 18px; }
+.panel { border-color: transparent; border-radius: 20px; padding: 18px 22px; }
+
+/* Header: logo, three big numbers, Activity, STOP */
+.top { gap: 28px; }
+.top .logo { height: 44px; }
+.counters { gap: 14px; margin-left: 12px; }
+.counter { padding: 10px 22px; border-radius: 16px; border-color: transparent; gap: 14px; }
+.counter b { font-size: 48px; }
+.counter span { font-size: 21px; }
+.counter small { font-size: 14px; letter-spacing: .04em; text-transform: none; font-family: var(--mono); margin-top: 2px; }
+.counter.key { transition: background .3s, box-shadow .3s; }
+.counter.key.hot { background: rgba(94, 230, 160, .22); box-shadow: 0 0 0 2px var(--green), 0 0 40px rgba(94, 230, 160, .35); }
+.counter.key.hot small { color: var(--green); }
+.ghost-btn { margin-left: auto; padding: 12px 22px; border-radius: 14px; border: 1px solid var(--line-2); background: transparent; color: var(--fg-2); font: inherit; font-size: 19px; font-weight: 600; cursor: pointer; }
+.ghost-btn:hover { color: var(--fg); border-color: var(--fg-3); }
+.top .stop { font-size: 26px; padding: 14px 40px; border-radius: 16px; margin-left: 0; }
+
+/* Body map: the models are the protagonists */
+.map { grid-template-columns: 1fr 190px 1fr; gap: 0 34px; }
+.col { overflow: auto; gap: 18px; }
+.cube { width: 150px; height: 150px; }
+.halo { width: 270px; height: 270px; }
+.core-label { font-size: 18px; }
+.node { grid-template-columns: 210px 1fr; gap: 20px; padding: 16px 20px 16px 16px; border-radius: 20px; border-color: transparent; align-items: center; }
+.node canvas.model { width: 210px; height: 210px; border-radius: 16px; }
+.node-head { font-size: 16px; }
+.node-head .dot { width: 12px; height: 12px; }
+.node-head .since, .node .meta { display: none; }
+.node-head .tag:not(.new) { display: none; }
+.node .name { font-size: 34px; font-weight: 700; line-height: 1.1; margin-top: 6px; }
+.node-head .kind { font-size: 18px; letter-spacing: .06em; }
+.stages span { font-size: 13px; }
+.acts { gap: 10px; margin-top: 16px; max-height: none; overflow: visible; }
+.act { font-size: 20px; font-weight: 650; padding: 12px 20px; border-radius: 12px; }
+.act.more { background: transparent; border: 1px dashed var(--line-2); color: var(--fg-3); font-weight: 550; }
+.act-note { font-size: 18px; color: var(--fg-2); }
+.node.expanded .act:not(.primary):not(.more) { font-size: 16px; padding: 8px 12px; }
+.col:has(> .node:nth-child(3)) .node { grid-template-columns: 140px 1fr; padding: 12px 16px 12px 12px; }
+.col:has(> .node:nth-child(3)) .node canvas.model { width: 140px; height: 140px; }
+.col:has(> .node:nth-child(3)) .node .name { font-size: 26px; }
+.col:has(> .node:nth-child(3)) .acts { max-height: none; margin-top: 10px; }
+.col:has(> .node:nth-child(3)) .act { font-size: 17px; padding: 9px 14px; }
+.map-empty b { font-size: 34px; }
+.map-empty span { font-size: 20px; }
+
+/* Plug in to add: small and dim */
+.shelf { opacity: .5; gap: 10px; border-top: 0; padding-top: 4px; }
+.shelf-k { font-size: 14px; letter-spacing: .06em; }
+.ghost { padding: 2px 10px 2px 2px; border: 0; }
+.ghost canvas.model { width: 40px; height: 40px; }
+.ghost b { font-size: 15px; }
+.ghost span { display: none; }
+
+/* Result: big photo or Live */
+.result-head .r-title { font-size: 24px !important; }
+.result-head .r-state { font-size: 15px; }
+.result-head .mini { font-size: 17px; padding: 8px 14px; margin-left: auto; }
+.result-head .r-meta { font-size: 17px; }
+.result-empty { font-size: 26px; }
+.answer { font-size: 24px; line-height: 1.35; max-height: 100px; }
+.answer[data-error="1"] { color: var(--amber); }
+
+/* Conversation strip: the last thing said and the reply, big */
+.voice-panel { display: grid; grid-template-columns: 170px 1fr 560px; grid-template-rows: 1fr auto; gap: 8px 28px; align-items: center; }
+.voice-k { grid-row: 1 / 3; font-size: 20px; font-weight: 700; color: var(--green); display: flex; flex-direction: column; gap: 6px; }
+.voice-k span { font-size: 15px; font-weight: 500; color: var(--fg-3); }
+.voice-k span[data-off="1"] { color: var(--amber); }
+.turns { overflow: hidden; display: block; padding: 0; }
+.last .said { font-size: 38px; font-weight: 650; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.last .said.hint, .turns > .said.hint { font-size: 32px; color: var(--fg-3); font-weight: 550; }
+.last.enter { animation: rise .5s ease-out both; }
+.reply-row { display: flex; gap: 16px; align-items: baseline; margin-top: 10px; min-width: 0; }
+.reply-row .did { flex: none; font-size: 17px; font-weight: 650; color: var(--green); padding: 4px 12px; border-radius: 10px; background: rgba(94, 230, 160, .1); }
+.reply-row .reply { margin: 0; padding: 0; font-size: 24px; color: var(--fg-2); line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.talk { margin: 0; gap: 12px; }
+.talk input { font-size: 22px; padding: 18px 20px; border-radius: 14px; }
+.talk button { font-size: 22px; padding: 18px 28px; border-radius: 14px; }
+.rules-strip { grid-column: 2 / 4; display: flex; align-items: center; gap: 10px; min-width: 0; }
+.rules-strip .rule-list { flex: 1; flex-direction: row; flex-wrap: nowrap; overflow: hidden; gap: 10px; }
+.rules-strip .ghost-btn { margin-left: auto; font-size: 16px; padding: 8px 16px; }
+.rules-strip .rule { padding: 6px 8px 6px 14px; border-radius: 999px; gap: 8px; flex: none; }
+.rules-strip .rule-text { font-size: 16px; white-space: nowrap; }
+.rules-strip .rule-state, .rules-strip .rule .t { display: none; }
+.rules-strip .mini { font-size: 14px; padding: 4px 10px; border-radius: 999px; }
+
+/* Rule modal and activity drawer */
+.overlay { position: absolute; inset: 0; z-index: 30; background: rgba(0, 0, 0, .55); display: grid; place-items: center; }
+.overlay[hidden] { display: none; }
+.sheet { width: 820px; max-height: 760px; display: flex; flex-direction: column; gap: 18px; padding: 26px 30px; border-radius: 22px; background: #1c1c1f; border: 1px solid var(--line-2); box-shadow: 0 30px 90px rgba(0, 0, 0, .6); }
+.sheet-head { display: flex; align-items: center; gap: 12px; }
+.sheet-head b { font-size: 28px; }
+.sheet-head > span { margin-left: auto; display: flex; gap: 10px; }
+.sheet-head .ghost-btn { margin-left: 0; font-size: 17px; padding: 8px 16px; }
+.sheet-head > .ghost-btn { margin-left: auto; }
+.rule-form { gap: 12px; margin: 0; }
+.rule-form select, .rule-form input { font-size: 20px; padding: 14px 16px; flex: 1 1 45%; }
+.rule-form button { font-size: 20px; padding: 14px 24px; }
+.drawer { place-items: stretch end; }
+.drawer .sheet { width: 720px; max-height: none; height: 100%; border-radius: 0; }
+.drawer .activity { flex: 1; overflow: auto; }
+.drawer .op { font-size: 18px; padding: 10px 12px; }
+.drawer .op { grid-template-columns: 100px 1fr 1fr 120px; }
+/* Card: model and name on top, the three big actions across the whole card */
+.node { grid-template-columns: 180px 1fr; grid-template-rows: auto auto 1fr; gap: 6px 22px; align-items: start; }
+.node .info { display: contents; }
+.node canvas.model { width: 180px; height: 180px; grid-row: 1 / 4; }
+.node-head { grid-column: 2; align-self: end; margin-top: 18px; }
+.node .name { grid-column: 2; }
+.node .stages { grid-column: 2; }
+.node .acts { grid-column: 1 / -1; margin-top: 8px; }
+.col:has(> .node:nth-child(3)) .node { grid-template-columns: 120px 1fr; }
+.col:has(> .node:nth-child(3)) .node canvas.model { width: 120px; height: 120px; }
+.result-head { min-height: 34px; }
+.col > .node { flex: none; }
+.node { grid-template-columns: 160px 1fr; padding: 14px 18px 16px 14px; }
+.node canvas.model { width: 160px; height: 160px; }
+.acts { gap: 8px; flex-wrap: nowrap; }
+.node.expanded .acts { flex-wrap: wrap; }
+.act { font-size: 19px; padding: 11px 16px; white-space: nowrap; }
+.act.more { font-size: 16px; padding: 11px 12px; margin-left: auto; }
+.rules-strip .rule-text br { display: none; }
+.stages span { font-size: 11px; letter-spacing: .02em; }
+/* More: the full list opens over the card instead of pushing its neighbours */
+.node { position: relative; }
+.node.expanded { z-index: 5; padding-bottom: 76px; }
+.node.expanded .acts { position: absolute; left: 12px; right: 12px; bottom: 12px; flex-wrap: wrap; gap: 8px; padding: 12px; border-radius: 16px; background: #232327; border: 1px solid var(--line-2); box-shadow: 0 20px 50px rgba(0, 0, 0, .55); }
+.result-head .mini { white-space: nowrap; }
+.result-head .r-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Actions: one line each, equal widths, never wrapped */
+.acts, .col:has(> .node:nth-child(3)) .acts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 76px; gap: 8px; }
+.acts:not(:has(.more)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.act, .act.more { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; margin: 0; min-width: 0; }
+.act.more { padding-left: 6px; padding-right: 6px; }
+.act-note { grid-column: 1 / -1; }
+.node.expanded .acts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.node.expanded .act:not(.primary):not(.more) { font-size: 15px; padding: 8px 6px; }
+.node .name { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rules-strip .rule-text { overflow: hidden; text-overflow: ellipsis; max-width: 560px; }
+.shelf-k, .ghost b { white-space: nowrap; }
+.rules-strip .rule-text .muted { display: none; }
+.rules-strip .rule-text br + b { margin-left: .4em; }
+/* Fit two cards per column with room to spare */
+.node { grid-template-columns: 136px 1fr; gap: 4px 20px; padding: 12px 16px 14px 12px; }
+.node canvas.model { width: 136px; height: 136px; }
+.node-head { margin-top: 10px; }
+.node .name { font-size: 30px; }
+.act { font-size: 18px; padding: 10px 8px; }
+.acts, .col:has(> .node:nth-child(3)) .acts { grid-template-columns: repeat(3, minmax(0, 1fr)) 70px; margin-top: 10px; }
+/* More opens every action in a centred sheet over the dashboard */
+.node.expanded { z-index: auto; padding-bottom: 14px; }
+.node.expanded .acts { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 980px; z-index: 40; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 28px; border-radius: 22px; background: #1c1c1f; border: 1px solid var(--line-2); box-shadow: 0 0 0 4000px rgba(0, 0, 0, .6), 0 30px 90px rgba(0, 0, 0, .6); bottom: auto; right: auto; }
+.node.expanded .acts .act, .node.expanded .act:not(.primary):not(.more) { font-size: 20px; padding: 14px 10px; }
+.node.expanded .act.more { grid-column: 1 / -1; justify-self: center; width: 220px; }
+.col:has(.node.expanded), .map-panel:has(.node.expanded) { z-index: 50; }
+.node .name { overflow-wrap: normal; font-size: 28px; }
+.node .name .word { white-space: nowrap; }
+/* Nothing connected: the four devices PhysicalOS knows wait as faint silhouettes around the prompt */
+.map-panel:has(#map-empty:not([hidden])) .shelf { position: absolute; left: 0; right: 0; bottom: 24px; justify-content: center; gap: 56px; opacity: .32; }
+.map-panel:has(#map-empty:not([hidden])) .shelf-k { display: none; }
+.map-panel:has(#map-empty:not([hidden])) .ghost { flex-direction: column; gap: 10px; padding: 0; }
+.map-panel:has(#map-empty:not([hidden])) .ghost canvas.model { width: 120px; height: 120px; background: transparent; }
+.map-panel:has(#map-empty:not([hidden])) .ghost b { font-size: 18px; }
+.map-panel:has(#map-empty:not([hidden])) .map-empty { inset: 60px 0 auto; }
+.map-panel:has(#map-empty:not([hidden])) .core { opacity: .5; }
+body[data-empty="1"] #new-rule { display: none; }

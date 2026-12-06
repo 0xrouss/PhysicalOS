@@ -4,6 +4,10 @@
 (() => {
     const { el, $, CUBE, image, api, action, ago } = window.Show;
     const wide = document.body.dataset.map !== 'column';
+    // The simple layout (/dashboard/1): big cards, three actions per device and the rest under More.
+    const simple = document.body.dataset.simple === '1';
+    const PRIMARY = ['vision.capture.v1', 'vision.preview.v1', 'vision.describe.v1', 'gesture:wave', 'arm.home.v1', 'arm.stop.v1', 'ui.display.v1'];
+    const SHORT = { 'vision.describe.v1': 'Describe', 'ui.display.v1': 'Message', 'vision.capture.v1': 'Photo', 'vision.preview.v1': 'Live', 'arm.stop.v1': 'Stop', 'arm.home.v1': 'Home' };
     const cards = new Map();
     const pending = new Set();
     let M = null;
@@ -77,7 +81,10 @@
             pending.add(result.operation_id);
             window.Show.refresh();
         } catch (error) {
-            toast(`${action(capability)} did not run: ${error.message}`);
+            const who = device.name || 'The device';
+            toast(!simple ? `${action(capability)} did not run: ${error.message}`
+                : /reserved|busy|conflict/i.test(error.message) ? `${who} is busy with something else. Try again in a moment.`
+                : `${who} could not do that right now. Check it is connected and try again.`);
         } finally {
             if (button) setTimeout(() => { button.classList.remove('running'); button.disabled = false; }, 900);
         }
@@ -165,7 +172,13 @@
             tag.hidden = !tag.textContent;
             tag.className = `tag${device.fresh ? ' new' : ''}`;
             node.querySelector('.since').textContent = device.online ? (device.since ? `up ${ago(m.now - device.since).replace(' ago', '')}` : 'online') : 'offline';
-            node.querySelector('.name').textContent = device.name;
+            const nameEl = node.querySelector('.name');
+            if (nameEl.dataset.name !== device.name) {
+                nameEl.dataset.name = device.name;
+                // Words never split at a hyphen: "B601-DM" stays on one line.
+                if (simple) nameEl.replaceChildren(...device.name.split(' ').flatMap((w, i) => [i ? ' ' : '', el('span', { class: 'word', text: w })]));
+                else nameEl.textContent = device.name;
+            }
             const transport = { usb: 'USB', serial: 'USB serial', network: 'Network', wifi: 'Wi-Fi', lan: 'Network', host: 'This computer' }[device.transport] || device.transport;
             node.querySelector('.meta').textContent = [device.hardware && device.hardware !== device.name ? device.hardware : '', transport, `${device.actions.length} actions`].filter(Boolean).join(' · ');
             const stages = node.querySelector('.stages');
@@ -174,16 +187,33 @@
             if (arriving) stages.replaceChildren(...m.arrival.stages.map(s => el('span', { class: s.done ? 'done' : '', text: s.label })));
             const acts = node.querySelector('.acts');
             const buttons = device.kind === 'Microphone' ? [] : buttonsFor(device);
-            const sig = JSON.stringify([buttons.map(b => [b.label, b.ready]), hot?.device_id === device.id ? hot.capability : '', live?.deviceId === device.id]);
+            let shown = buttons;
+            if (simple && buttons.length) {
+                const rank = b => { const k = b.gesture ? `gesture:${Object.values(b.args)[0]}` : b.name; const i = PRIMARY.indexOf(k); return i < 0 ? 99 : i; };
+                const sorted = buttons.slice().sort((a, b) => rank(a) - rank(b));
+                const gestures = sorted.filter(b => b.gesture);
+                let top = sorted.filter(b => rank(b) < 99).slice(0, 3);
+                if (top.length < 3 && gestures.length && !top.some(b => b.gesture)) top = [gestures[0], ...top].slice(0, 3);
+                for (const b of sorted) if (top.length < 3 && !top.includes(b)) top.push(b);
+                shown = entry.more ? [...top, ...sorted.filter(b => !top.includes(b))] : top;
+                shown = shown.map(b => ({ ...b, label: (!b.gesture && SHORT[b.name]) || b.label, primary: top.includes(b) }));
+                if (sorted.length > 3) shown.push({ more: true, label: entry.more ? 'Less' : 'More' });
+            }
+            const sig = JSON.stringify([shown.map(b => [b.label, b.ready]), hot?.device_id === device.id ? hot.capability : '', live?.deviceId === device.id]);
             if (acts.dataset.sig !== sig) {
                 acts.dataset.sig = sig;
-                acts.replaceChildren(...(buttons.length ? buttons.map(b => {
+                acts.replaceChildren(...(shown.length ? shown.map(b => {
+                    if (b.more) {
+                        const more = el('button', { type: 'button', class: 'act more', text: b.label });
+                        more.addEventListener('click', () => { entry.more = !entry.more; node.classList.toggle('expanded', entry.more); acts.dataset.sig = ''; renderMap(M); });
+                        return more;
+                    }
                     const isLive = b.name === 'vision.preview.v1' && live?.deviceId === device.id;
-                    const btn = el('button', { type: 'button', class: `act${b.gesture ? ' gesture' : ''}${hot?.device_id === device.id && hot.capability === b.name && !b.gesture ? ' hot' : ''}${isLive ? ' on' : ''}`,
-                                               disabled: !b.ready, title: `${b.name} ${JSON.stringify(b.args)}`, text: isLive ? 'Live on' : b.label });
+                    const btn = el('button', { type: 'button', class: `act${b.gesture && !b.primary ? ' gesture' : ''}${b.primary ? ' primary' : ''}${hot?.device_id === device.id && hot.capability === b.name && !b.gesture ? ' hot' : ''}${isLive ? ' on' : ''}`,
+                                               disabled: !b.ready, title: `${b.name} ${JSON.stringify(b.args)}`, text: isLive ? (simple ? 'Live on' : 'Live on') : b.label });
                     btn.addEventListener('click', () => (isLive ? stopLive() : run(device, b.name, b.args, btn)));
                     return btn;
-                }) : [el('span', { class: 'act-note', text: device.kind === 'Microphone' ? 'Voice input for OpenClaw' : 'No direct actions' })]));
+                }) : [el('span', { class: 'act-note', text: device.kind === 'Microphone' ? (simple ? 'Listening for your voice' : 'Voice input for OpenClaw') : 'No direct actions' })]));
             }
         });
         for (const [id, entry] of cards) if (!seen.has(id)) { entry.node.remove(); entry.view.destroy(); cards.delete(id); }
@@ -249,6 +279,13 @@
             physical_status: lastTurn && lastTurn.age < 6000,
             physical_when: m.rules.length > 0 || (m.alerts[0] && m.alerts[0].age < 8000),
         };
+        if (simple) {
+            const used = ['physical_execute', 'physical_list', 'physical_status', 'physical_when'].find(t => lit[t] && t !== 'physical_when') || (m.alerts[0]?.age < 8000 ? 'physical_when' : '');
+            const key = $('.counter.key');
+            key.classList.toggle('hot', !!used);
+            key.title = `The agent's whole surface: ${m.tools.join(', ')}`;
+            $('#tool-used').textContent = used || 'always';
+        }
         const tools = $('#tools');
         const sig = m.tools.map(t => t + !!lit[t]).join();
         if (tools.dataset.sig !== sig) {
@@ -277,9 +314,9 @@
         const head = $('#result-head');
         if (live && Date.now() < live.until) {
             const name = m.names.get(live.deviceId) || live.deviceId;
-            head.replaceChildren(el('span', { class: 'r-title' }, el('span', { class: 'rec' }), `Live · ${name}`),
-                el('span', { class: 'r-meta', text: live.detection && Date.now() - live.detection.at < 8000 ? `${live.detection.boxes.length} objects detected` : 'about 8 frames per second' }),
-                el('button', { type: 'button', class: 'mini', text: 'Close Live', onclick: stopLive }));
+            head.replaceChildren(...[el('span', { class: 'r-title' }, el('span', { class: 'rec' }), `Live · ${name}`),
+                simple && !(live.detection && Date.now() - live.detection.at < 8000) ? null : el('span', { class: 'r-meta', text: live.detection && Date.now() - live.detection.at < 8000 ? `${live.detection.boxes.length} objects detected` : 'about 8 frames per second' }),
+                el('button', { type: 'button', class: 'mini', text: 'Close Live', onclick: stopLive })].filter(Boolean));
             const detect = live.detectOp && m.operations.find(o => o.operation_id === live.detectOp);
             if (detect && detect.state === 'succeeded') { const r = resultOf(detect); live.detection = { ...r, at: Date.now() }; live.detectOp = null; }
             $('#answer').hidden = true;
@@ -288,17 +325,18 @@
         if (live) stopLive();
         const op = pickOp(m);
         if (!op) {
-            head.replaceChildren(el('span', { class: 'r-title', text: 'Result' }), el('span', { class: 'r-meta', text: 'Press an action on a device' }));
+            head.replaceChildren(...(simple ? [] : [el('span', { class: 'r-title', text: 'Result' }), el('span', { class: 'r-meta', text: 'Press an action on a device' })]));
+            if (simple) $('#result-empty').textContent = m.empty ? '' : 'Press Photo or Live';
             $('#result-empty').hidden = false; $('#answer').hidden = true;
             return;
         }
         $('#result-empty').hidden = true;
         const r = resultOf(op);
         const device = m.names.get(op.device_id) || op.device_id;
-        head.replaceChildren(el('span', { class: 'r-title', text: `${action(op.capability)} · ${device}` }),
-            el('span', { class: `r-state s-${op.state}`, text: STATE[op.state] || op.state }),
-            el('span', { class: 'r-meta', text: [clock(op.created_at), done(op.state) ? secs(op.created_at, op.finished_at) : ''].filter(Boolean).join(' · ') }));
-        const text = op.error ? op.error.message : r.answer || (r.lines ? r.lines.map(l => l.text).join(' · ') : '')
+        head.replaceChildren(...[el('span', { class: 'r-title', text: simple ? device : `${action(op.capability)} · ${device}` }),
+            simple && done(op.state) ? null : el('span', { class: `r-state s-${op.state}`, text: STATE[op.state] || op.state }),
+            simple ? null : el('span', { class: 'r-meta', text: [clock(op.created_at), done(op.state) ? secs(op.created_at, op.finished_at) : ''].filter(Boolean).join(' · ') })].filter(Boolean));
+        const text = op.error ? (simple ? humanFailure(op, m) : op.error.message) : (simple ? clean(r.answer) : r.answer) || (r.lines ? r.lines.map(l => l.text).join(' · ') : '')
             || (r.boxes ? (r.boxes.length ? r.boxes.map(b => `${b.label} ${Math.round(b.score * 100)}%`).join(' · ') : 'No objects found') : '');
         const answer = $('#answer');
         answer.hidden = !text;
@@ -382,6 +420,7 @@
         const input = $('#talk-text');
         const text = input.value.trim();
         if (!text) return;
+        if (window.Show.scene) { input.value = ''; return toast('This is a staged scene: nothing is sent.', false); }
         input.disabled = true;
         try {
             const response = await fetch('/api/operator/voice-input?speak=1', {
@@ -395,6 +434,7 @@
     });
     let voiceSig = null;
     function renderVoice(m) {
+        if (simple) return renderLastTurn(m);
         const turns = m.turns.slice(-8);
         const sig = turns.map(t => `${t.id}${t.reply}${t.calls.map(c => c.state)}`).join('|');
         if (sig === voiceSig) return;
@@ -405,8 +445,22 @@
             el('div', { class: 'said-row' }, el('span', { class: 't', text: clock(new Date(t.at).toISOString()) }), el('span', { class: 'said', text: t.said || '…' })),
             ...t.calls.map(c => el('div', { class: 'call' }, el('code', { text: 'physical_execute' }), el('span', { text: `${c.device} · ${c.label}` }), el('span', { class: `cs s-${c.state}`, text: STATE[c.state] || c.state }))),
             t.reply ? el('div', { class: 'reply', text: t.reply }) : el('div', { class: 'reply wait', text: 'OpenClaw is working…' })))
-            : [el('div', { class: 'empty-line', text: 'Say or type “¿qué ves?” to start.' })]));
+            : [el('div', { class: 'empty-line', text: 'Say or type “what do you see?” to start.' })]));
         list.scrollTop = list.scrollHeight;
+    }
+
+    function renderLastTurn(m) {
+        const t = m.turns[m.turns.length - 1];
+        const sig = t ? `${t.id}${t.reply}${t.calls.map(c => c.state)}` : (m.empty ? 'E' : '');
+        if (sig === voiceSig) return;
+        const fresh = voiceSig !== null && t && !voiceSig.startsWith(t.id);
+        voiceSig = sig;
+        const call = t?.calls[0];
+        $('#turns').replaceChildren(...(t ? [el('div', { class: `last${fresh ? ' enter' : ''}` },
+            el('div', { class: 'said', text: `“${t.said || '…'}”` }),
+            el('div', { class: 'reply-row' }, call ? el('span', { class: 'did', text: `${call.device} · ${call.label}` }) : null,
+                el('span', { class: `reply${t.reply ? '' : ' wait'}`, text: t.reply || 'OpenClaw is working…' })))]
+            : m.empty ? [] : [el('div', { class: 'said hint', text: 'Say “what do you see?”' })]));
     }
 
     // ---------- rules ----------
@@ -430,7 +484,8 @@
             (() => { const b = el('button', { type: 'button', class: 'mini', text: 'Cancel' }); b.addEventListener('click', async () => { b.disabled = true; try { await api(`/api/operator/rules/${encodeURIComponent(r.id)}`, undefined, 'DELETE'); } catch (error) { toast(error.message); } window.Show.refresh(); }); return b; })()));
         const fired = m.alerts.slice(0, 3).map(a => el('div', { class: `fired${a.age < 10000 ? ' now' : ''}` },
             el('span', { class: 'fire-k', text: a.age < 10000 ? 'FIRED' : 'Fired' }), el('span', { text: `${a.when.what || 'Condition met'} → ${a.then.map(t => t.label).join(', ')}` }), el('span', { class: 'muted', text: ago(a.age) })));
-        $('#rule-list').replaceChildren(...(items.length ? items : [el('div', { class: 'empty-line', text: 'No rules. Create one below or say “avísame cuando aparezca una persona”.' })]), ...fired);
+        if (simple) $('#rule-list').replaceChildren(...items, ...fired.slice(0, 1).filter(f => f.classList.contains('now')));
+        else $('#rule-list').replaceChildren(...(items.length ? items : [el('div', { class: 'empty-line', text: 'No rules. Create one below or say “tell me when a person appears”.' })]), ...fired);
     }
     $('#rule-form').addEventListener('submit', async event => {
         event.preventDefault();
@@ -441,13 +496,38 @@
         try {
             await api('/api/operator/rules', { when: { device_id: device, capability: 'vision.detect.v1', arguments: { source: 'frame' }, predicate: { type, label } }, then, language: 'es', idempotency_key: key() });
         } catch (error) { toast(error.message); }
+        $('#rule-modal')?.setAttribute('hidden', '');
         window.Show.refresh();
     });
+    for (const [open, target] of [['#new-rule', '#rule-modal'], ['#show-activity', '#activity-drawer']]) {
+        $(open)?.addEventListener('click', () => $(target).toggleAttribute('hidden'));
+    }
+    for (const close of document.querySelectorAll('[data-close]')) close.addEventListener('click', () => close.closest('.overlay').setAttribute('hidden', ''));
     $('#rule-then').addEventListener('change', () => { $('#rule-say').hidden = $('#rule-then').value !== 'say'; });
 
     // ---------- activity ----------
     let actSig = null;
+    // A failure that happens now becomes one short human sentence; old failures stay in the activity drawer.
+    const openedAt = Date.now();
+    const toldFailures = new Set();
+    const FAILED = new Set(['failed', 'expired', 'rejected']);
+    function humanFailure(op, m) {
+        const device = m.names.get(op.device_id) || 'The device';
+        if (op.state === 'expired') return `${device} did not answer in time. Check it is on and connected, then try again.`;
+        if (/^vision\./.test(op.capability)) return `${device} could not do that. Check the camera is connected and try again.`;
+        if (/^arm\./.test(op.capability)) return `${device} could not move. Check it is powered and has room, then try again.`;
+        return `${action(op.capability)} did not work on ${device}. Try again.`;
+    }
+    function tellFailures(m) {
+        for (const op of m.operations) {
+            if (!FAILED.has(op.state) || toldFailures.has(op.operation_id)) continue;
+            toldFailures.add(op.operation_id);
+            if (Date.parse(op.finished_at || op.created_at) > openedAt) toast(humanFailure(op, m));
+        }
+    }
+    let clearedAt = 0;
     function renderActivity(m) {
+        if (simple) return renderDrawer(m);
         const ops = m.operations.slice(0, 14);
         const sig = ops.map(o => o.operation_id + o.state).join();
         if (sig === actSig) return;
@@ -462,8 +542,58 @@
         }) : [el('div', { class: 'empty-line', text: 'Nothing has run yet.' })]));
     }
 
+    // Simple layout: the drawer groups repeats (five Live views in a row are one line) and Clear empties it in this browser only.
+    function renderDrawer(m) {
+        const groups = [];
+        for (const o of m.operations) {
+            if (Date.parse(o.created_at) <= clearedAt) continue;
+            const last = groups[groups.length - 1];
+            if (last && last.op.capability === o.capability && last.op.device_id === o.device_id && FAILED.has(last.op.state) === FAILED.has(o.state)) { last.count++; continue; }
+            if (groups.length === 30) break;
+            groups.push({ op: o, count: 1 });
+        }
+        const sig = groups.map(g => g.op.operation_id + g.op.state + g.count).join() + clearedAt;
+        if (sig === actSig) return;
+        actSig = sig;
+        $('#activity').replaceChildren(...(groups.length ? groups.map(({ op: o, count }) => {
+            const row = el('button', { type: 'button', class: `op${o.operation_id === selected ? ' sel' : ''}` },
+                el('span', { class: 't', text: clock(o.created_at) }), el('span', { class: 'op-a', text: `${action(o.capability)}${count > 1 ? ` ×${count}` : ''}` }),
+                el('span', { class: 'op-d', text: m.names.get(o.device_id) || o.device_id }),
+                el('span', { class: `cs s-${o.state}`, text: STATE[o.state] || o.state }));
+            row.addEventListener('click', () => { selected = o.operation_id; selectedAt = Date.now(); stopLive(); actSig = null; window.Show.refresh(); });
+            return row;
+        }) : [el('div', { class: 'empty-line', text: 'Nothing here yet.' })]));
+    }
+    $('#clear-activity')?.addEventListener('click', () => { clearedAt = Date.now(); actSig = null; if (M) renderDrawer(M); });
+
+    // Replies never show engine or model names, or a "Simulation:" prefix.
+    const ENGINE = /\b(MiniCPM[\w-]*|YOLO\w*|Gemma\w*|Qwen\w*|Llama\w*|GPT[\w.-]*|Claude|Gemini|ModelBest|OpenAI)\b/i;
+    function clean(text) {
+        if (!text) return text;
+        let t = String(text).replace(/^\s*Simulaci(on|ón)\s*:\s*/i, '').replace(/^\s*Simulat(ion|ed)\s*:\s*/i, '');
+        const seen = t.match(/detec\S*[^:]*:\s*([^.;]+)/i);
+        if (seen && ENGINE.test(t)) {
+            const labels = seen[1].split(/,|\by\b|\band\b/).map(x => x.trim()).filter(Boolean);
+            const a = w => (/^[aeiou]/i.test(w) ? `an ${w}` : `a ${w}`);
+            return labels.length ? `I see ${labels.map(a).join(' and ')}.` : 'I do not see anything.';
+        }
+        const kept = t.split(/(?<=[.;!?])\s+/).filter(x => !ENGINE.test(x));
+        return kept.join(' ').trim() || 'I could not look right now.';
+    }
+    // Simple layout: only what is connected counts and is shown; with nothing connected the dashboard is empty.
+    function visible(m) {
+        const devices = m.devices.filter(d => d.online || d.fresh);
+        const empty = !devices.length;
+        return { ...m, devices, capabilities: devices.reduce((n, d) => n + d.actions.length, 0),
+                 turns: empty ? [] : m.turns.map(t => ({ ...t, reply: clean(t.reply) })),
+                 rules: empty ? [] : m.rules, alerts: empty ? [] : m.alerts, operations: empty ? [] : m.operations,
+                 lastOp: empty ? null : m.lastOp, arrival: empty ? null : m.arrival, empty };
+    }
+
     function render(m) {
+        if (simple) { m = visible(m); if (m.empty && live) stopLive(); document.body.dataset.empty = m.empty ? '1' : ''; }
         M = m;
+        if (simple) tellFailures(m);
         renderTop(m);
         renderMap(m);
         renderResult(m);
