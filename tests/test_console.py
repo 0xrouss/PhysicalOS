@@ -472,3 +472,36 @@ def test_plugging_in_a_device_adds_inventory_not_mcp_tools(tmp_path):
         assert len(online(after)) == len(online(before)) + 2
         assert after["mcp_tools"] == before["mcp_tools"] == await served_tools()
     run(settings, exercise)
+
+
+def test_console_session_paused_by_a_restart_resumes_on_the_next_manual_action(tmp_path):
+    settings = settings_for(tmp_path)
+    state_cap = {"name": "arm.state.v1", "health": "ready", "input_schema": ARM["arm.state.v1"]["input_schema"],
+                 "output_schema": ARM["arm.state.v1"]["output_schema"]}
+
+    async def exercise(app, client, operator):
+        arm = Device(client, settings, "arm-01")
+        await arm.register([state_cap])
+        first = (await client.post("/api/operator/invoke", headers=operator, json=dict(
+            device_id="arm-01", capability="arm.state.v1", arguments={}, idempotency_key="before"))).json()
+        missions = app.state.runtime.missions
+        missions.recover()
+        assert missions.get(first["mission_id"])["status"] == "paused"
+        await arm.register([state_cap])
+        again = await client.post("/api/operator/invoke", headers=operator, json=dict(
+            device_id="arm-01", capability="arm.state.v1", arguments={}, idempotency_key="after"))
+        assert again.is_success, again.text
+        assert again.json()["mission_id"] == first["mission_id"]
+        assert missions.get(first["mission_id"])["status"] == "active"
+
+        # A mission someone named stays paused until they resume it.
+        named = missions.execute(execute_input.validate_python(dict(
+            action="mission.create", idempotency_key="agent", template_id="document_three_views",
+            fixture_id="three_faces_v1", goal_text="Agent mission", mode="physical")), client="mcp")
+        missions.recover()
+        await arm.register([state_cap])
+        blocked = await client.post("/api/operator/invoke", headers=operator, json=dict(
+            device_id="arm-01", capability="arm.state.v1", arguments={}, idempotency_key="named"))
+        assert not blocked.is_success
+        assert missions.get(named["mission_id"])["status"] == "paused"
+    run(settings, exercise)

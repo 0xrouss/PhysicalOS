@@ -16,16 +16,24 @@
         <img src="/brand/physicalos-logo-dark.svg" alt="PhysicalOS" width="273" height="51">
     </div>
     <div id="profile" class="profile" hidden></div>
+    <p id="headline" class="headline" aria-live="polite"></p>
     <div id="surface" class="surface" aria-live="polite"></div>
-    <div id="mission-bar" class="mission-bar"></div>
     <div class="top-right">
-        <span id="agent-activity"></span>
         <span id="link" class="link" data-state="off">Offline</span>
         <button id="present-toggle" class="ghost" type="button" aria-pressed="false" title="Presentation mode: larger type for a projector (P, or ?stage=1)">Present</button>
-        <button id="detail-toggle" class="ghost" type="button" aria-pressed="false" title="Show ids, epochs and raw data (D)">Details</button>
+        <button id="detail-toggle" class="ghost" type="button" aria-pressed="false" title="Operator tools, ids and raw data (D)">Details</button>
         <time id="clock"></time>
     </div>
 </header>
+<div class="pitch-row">
+    <p class="pitch-line">Plug in any hardware. OpenClaw learns what it can do. Same four MCP tools.</p>
+    <p id="tool-names" class="tool-names"></p>
+</div>
+<div class="operator-strip tech-block">
+    <span class="strip-label">Mission</span>
+    <div id="mission-bar" class="mission-bar"></div>
+    <span id="agent-activity" class="muted small"></span>
+</div>
 
 <section id="plug" class="plug" aria-live="polite"></section>
 
@@ -42,14 +50,12 @@
     </section>
 
     <section class="col stage-col" aria-labelledby="stage-title">
-        <div id="views" class="views"></div>
-        <section class="rules-wrap" aria-labelledby="rules-title">
-            <h2 id="rules-title" class="section-title">Rules</h2>
-            <div id="rules"></div>
-            <div id="rule-alerts" aria-live="polite"></div>
-        </section>
+        <div class="views-wrap tech-block">
+            <h2 class="section-title">Three-view check <span class="hint">operator tool</span></h2>
+            <div id="views" class="views"></div>
+        </div>
         <div class="stage-head">
-            <h2 id="stage-title" class="section-title">Result</h2>
+            <h2 id="stage-title" class="section-title">Now</h2>
             <div id="stage-tabs" class="tabs" role="tablist"></div>
         </div>
         <div id="spotlight" class="spotlight"></div>
@@ -57,7 +63,7 @@
 
     <section class="col feed-col">
         <div class="voice-wrap">
-            <h2 class="section-title">Voice <span id="voice-source" class="hint">StickS3 or console → OpenClaw</span></h2>
+            <h2 class="section-title">Conversation <span id="voice-source" class="hint"></span></h2>
             <div id="voice" class="voice"></div>
             <form id="talk" class="talk" autocomplete="off">
                 <input id="talk-text" type="text" maxlength="500" placeholder="Talk to the body" aria-label="Talk to the body" enterkeyhint="send">
@@ -68,12 +74,18 @@
             </form>
             <p id="talk-note" class="talk-note" aria-live="polite"></p>
         </div>
+        <section class="rules-wrap" aria-labelledby="rules-title">
+            <h2 id="rules-title" class="section-title">Rules</h2>
+            <div id="rules"></div>
+            <div id="rule-alerts" aria-live="polite"></div>
+        </section>
         <div class="log-wrap">
-            <h2 class="section-title">Actions <span id="log-count" class="count tech"></span></h2>
+            <h2 class="section-title">Activity <span id="log-count" class="count tech"></span></h2>
             <ol id="log" class="log"></ol>
         </div>
     </section>
 </main>
+<div id="tip" class="tip" role="tooltip" hidden></div>
 
 <div id="prompt" class="prompt" hidden role="dialog" aria-modal="false" aria-labelledby="prompt-text" aria-live="assertive">
     <div class="prompt-card">
