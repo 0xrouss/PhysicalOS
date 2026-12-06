@@ -31,7 +31,7 @@ def test_dashboards_are_served_with_their_assets(monkeypatch, tmp_path):
             assert page.status_code == 200 and page.headers["content-type"].startswith("text/html")
             assert "frame-ancestors 'none'" in page.headers["Content-Security-Policy"]
             assert settings.operator_token.encode() not in page.content
-            for asset in ("/dash/core.js", "/dash/dash.js", "/dash/dash.css", f"/dash/d{view}.css"):
+            for asset in ("/dash/core.js", "/dash/models.js", "/dash/dash.js", "/dash/dash.css", f"/dash/d{view}.css"):
                 assert asset.encode() in page.content
                 response = client.get(asset)
                 assert response.status_code == 200, asset

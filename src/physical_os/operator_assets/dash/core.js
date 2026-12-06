@@ -175,7 +175,7 @@
                                                         evidence: a.payload?.evidence_id }));
         const lastOp = (S.operations || [])[0];
         return {
-            operations: S.operations || [], names, mission: S.mission, profile: S.profile,
+            operations: S.operations || [], arms: S.arms || {}, names, mission: S.mission, profile: S.profile,
             now, devices, arrival, turns: list, photo, rules, alerts,
             tools: S.mcp_tools || [], capabilities: devices.reduce((n, d) => n + d.actions.length, 0),
             busy: lastOp && !['succeeded', 'failed', 'cancelled', 'expired', 'rejected'].includes(lastOp.state)

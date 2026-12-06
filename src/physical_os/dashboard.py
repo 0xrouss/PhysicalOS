@@ -18,7 +18,7 @@ from .storage import Problem
 router = APIRouter()
 ASSETS = Path(__file__).with_name("operator_assets") / "dash"
 VIEWS = ("1", "2")
-FILES = {"core.js": "text/javascript", "dash.js": "text/javascript", "dash.css": "text/css",
+FILES = {"core.js": "text/javascript", "dash.js": "text/javascript", "models.js": "text/javascript", "dash.css": "text/css",
          **{f"d{view}.css": "text/css" for view in VIEWS}}
 
 
