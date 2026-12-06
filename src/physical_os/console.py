@@ -18,6 +18,7 @@ from fastapi import APIRouter, Path, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import Field, JsonValue, ValidationError
 
+from .mcp_server import tool_catalog
 from .missions import CONSOLE_GOAL
 from .models import CLEAR, Contract, Id, ListInput, Text, execute_input
 from .rules import WhenRequest
@@ -232,6 +233,8 @@ def snapshot(runtime, after_event_id: int = 0) -> dict:
         "discovery": sorted(({k: v for k, v in item.items() if k != "_t"} for item in console.attachments.values()),
                             key=lambda item: item["first_seen_at"]),
         "last_agent_activity_at": last_agent["at"] if last_agent else None,
+        # The agent's whole surface: the same names MCP tools/list returns, however many devices are plugged in.
+        "mcp_tools": list(tool_catalog()),
     }
 
 

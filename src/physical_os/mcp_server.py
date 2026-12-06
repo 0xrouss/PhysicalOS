@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+from functools import cache
 
 from mcp.server import Server
 from mcp_types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool, ToolAnnotations
@@ -152,9 +153,11 @@ def validation_message(error, action=None):
     return text[:500]
 
 
-def build_mcp(runtime):
+@cache
+def tool_catalog() -> dict[str, Tool]:
+    """The fixed MCP surface. Plugging in devices adds inventory rows, never tools."""
     reads = ToolAnnotations(read_only_hint=True, open_world_hint=False)
-    tools = {
+    return {
         "physical_list": Tool(name="physical_list", description="List devices, capability health, declared schemas and busy resources.",
                               input_schema=ListInput.model_json_schema(), annotations=reads),
         "physical_execute": Tool(
@@ -209,6 +212,10 @@ def build_mcp(runtime):
             annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True),
         ),
     }
+
+
+def build_mcp(runtime):
+    tools = tool_catalog()
 
     async def list_tools(context, params):
         return ListToolsResult(tools=list(tools.values()))
