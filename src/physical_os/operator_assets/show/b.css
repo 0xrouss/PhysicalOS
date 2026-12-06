@@ -1,0 +1,66 @@
+.stage { background: #0f0f11; }
+.scene { position: absolute; inset: 0; opacity: 0; transition: opacity .9s ease; pointer-events: none; }
+.scene.on { opacity: 1; }
+
+.chrome { position: absolute; left: 80px; right: 80px; top: 60px; display: flex; justify-content: space-between; align-items: center; z-index: 5; }
+.logo { height: 40px; }
+.tally { display: flex; gap: 36px; font-size: 22px; color: var(--fg-2); align-items: baseline; }
+.tally b { font-size: 30px; color: var(--fg); font-weight: 650; margin-right: 8px; }
+.tally .tools b { color: var(--green); }
+.tally b.bump { animation: flash 1.6s ease-out; }
+
+/* Idle: one statement. */
+#scene-idle { display: grid; place-items: center; background: radial-gradient(1100px 700px at 50% 55%, rgba(94, 230, 160, .08), transparent 70%); }
+.statement { text-align: center; }
+.statement .cube { width: 150px; height: 150px; margin: 0 auto 56px; filter: drop-shadow(0 20px 60px rgba(94, 230, 160, .3)); }
+.statement h1 { margin: 0; font-size: 150px; font-weight: 700; letter-spacing: -.05em; line-height: 1; }
+.statement h1 em { font-style: normal; color: var(--green); }
+.statement h2 { margin: 26px 0 0; font-size: 64px; font-weight: 600; letter-spacing: -.03em; color: var(--fg-2); }
+.statement .roster { margin-top: 56px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; max-width: 1400px; }
+.statement .roster span { font-size: 24px; padding: 10px 20px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--fg-2); }
+.statement .hint { margin-top: 40px; font-size: 28px; color: var(--fg-3); }
+
+/* Arrival: a new device walking through its four stages. */
+#scene-arrival { background: radial-gradient(1200px 800px at 25% 40%, rgba(94, 230, 160, .10), transparent 70%); }
+.arrival { position: absolute; left: 140px; right: 140px; top: 200px; }
+.arrival h1.long { font-size: 124px; }
+.arrival .eyebrow { font-size: 26px; font-weight: 650; letter-spacing: .14em; text-transform: uppercase; color: var(--green); display: flex; align-items: center; gap: 16px; }
+.arrival .eyebrow .live-dot { font-size: 24px; }
+.arrival h1 { margin: 22px 0 0; font-size: 168px; font-weight: 750; letter-spacing: -.05em; line-height: .95; animation: rise .8s cubic-bezier(.3, .8, .2, 1) both; }
+.arrival .sub { margin-top: 22px; font-size: 36px; color: var(--fg-2); animation: rise .8s .15s cubic-bezier(.3, .8, .2, 1) both; }
+.track { margin-top: 80px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; }
+.step { position: relative; padding-top: 44px; }
+.step::before { content: ''; position: absolute; left: 0; right: 0; top: 13px; height: 4px; background: var(--line-2); }
+.step::after { content: ''; position: absolute; left: 0; top: 13px; height: 4px; width: 0; background: var(--green); transition: width .7s ease; }
+.step.done::after { width: 100%; }
+.step .dot { position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%; background: #0f0f11; border: 4px solid var(--line-2); z-index: 1; transition: all .4s; }
+.step.done .dot { background: var(--green); border-color: var(--green); box-shadow: 0 0 30px var(--green-glow); }
+.step.current .dot { border-color: var(--green); animation: breathe 1.6s infinite; }
+.step .label { font-size: 44px; font-weight: 650; letter-spacing: -.02em; color: var(--fg-3); transition: color .4s; }
+.step.done .label, .step.current .label { color: var(--fg); }
+.step .time { margin-top: 8px; font-size: 22px; color: var(--fg-3); font-family: var(--mono); }
+.unlocked { margin-top: 64px; display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+.unlocked .k { font-size: 24px; color: var(--fg-3); margin-right: 10px; }
+.unlocked span.a { font-size: 30px; padding: 12px 22px; border-radius: 14px; background: rgba(94, 230, 160, .1); border: 1px solid rgba(94, 230, 160, .3); animation: rise .5s ease-out both; }
+.footnote { margin-top: 56px; font-size: 26px; color: var(--fg-3); }
+.footnote b { color: var(--green); font-weight: 650; }
+
+/* Voice: the photo behind, the conversation as subtitles. */
+#scene-voice { background: #0b0b0c; }
+.backdrop { position: absolute; inset: 0; }
+.backdrop canvas { position: absolute; inset: 0; width: 1920px; height: 1080px; }
+.backdrop::after { content: ''; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(11, 11, 12, .55) 0%, rgba(11, 11, 12, 0) 22%, rgba(11, 11, 12, .2) 45%, rgba(11, 11, 12, .92) 78%, #0b0b0c 100%); }
+.backdrop.empty { background: radial-gradient(1000px 700px at 50% 35%, rgba(94, 230, 160, .09), transparent 70%); }
+.subtitles { position: absolute; left: 140px; right: 140px; bottom: 90px; }
+.subtitles .line { animation: rise .7s cubic-bezier(.3, .8, .2, 1) both; }
+.subtitles .who { font-size: 24px; font-weight: 650; letter-spacing: .14em; text-transform: uppercase; color: var(--fg-2); margin-bottom: 14px; }
+.subtitles .said { font-size: 92px; font-weight: 700; letter-spacing: -.035em; line-height: 1.02; text-shadow: 0 4px 40px rgba(0, 0, 0, .6); }
+.subtitles .did { margin-top: 34px; display: flex; align-items: center; gap: 18px; font-size: 32px; flex-wrap: wrap; }
+.subtitles .did code { font-family: var(--mono); font-size: 28px; padding: 8px 16px; border-radius: 10px; background: var(--green); color: #0b0b0c; font-weight: 600; }
+.subtitles .did .arrow { color: var(--fg-3); }
+.subtitles .did .state { font-size: 22px; color: var(--fg-3); text-transform: uppercase; letter-spacing: .1em; }
+.subtitles .reply { margin-top: 30px; max-width: 1500px; font-size: 44px; line-height: 1.3; color: rgba(245, 245, 245, .88); font-weight: 500;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.subtitles .reply::before { content: 'OpenClaw'; display: block; font-size: 24px; font-weight: 650; letter-spacing: .14em; text-transform: uppercase; color: var(--green); margin-bottom: 12px; }
+.caption { position: absolute; right: 80px; top: 130px; font-size: 22px; color: var(--fg-2); text-align: right; z-index: 2; }
+.step:last-child::before, .step:last-child::after { display: none; }
